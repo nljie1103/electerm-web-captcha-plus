@@ -1,0 +1,35 @@
+{
+  "name": "electerm-web-login-mfa",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Self-hosted CAPTCHA, email OTP and TOTP login extension for Electerm Web",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "esbuild form.jsx --format=esm --outfile=form.js",
+    "prepare": "npm run build",
+    "test": "node --test test/*.test.js",
+    "test:browser": "node --test test/browser.js"
+  },
+  "dependencies": {
+    "nodemailer": "10.6.3",
+    "otpauth": "9.6.0"
+  },
+  "optionalDependencies": {
+    "@napi-rs/canvas": "0.1.65",
+    "captcha-canvas": "3.4.0",
+    "node-puzzle": "2.0.2"
+  },
+  "devDependencies": {
+    "esbuild": "^0.27.0",
+    "playwright": "1.64.1",
+    "smtp-server": "^3.21.9"
+  },
+  "allowScripts": {
+    "esbuild": true,
+    "skia-canvas": true
+  }
+}
