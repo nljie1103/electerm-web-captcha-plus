@@ -75,7 +75,7 @@ export function createForm ({ React, Input, Button }) {
           setPending(result);setCaptcha(null);setAnswers({})
         } else if (result) {
           setError(result === 'incorrectPassword' ? 'incorrectVerification' : result)
-          if (!pending && captcha?.type !== 'none') await refresh()
+          if (!pending) await refresh()
         }
       } finally { submitting.current = false;setSending(false) }
     }

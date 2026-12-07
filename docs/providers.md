@@ -129,8 +129,8 @@ The backend uses the GT4 validation API and computes the HMAC-SHA256 sign_token 
 1. Configure CAPTCHA_SETTINGS_DIR as a private persistent host directory, enable host authentication, sign in and open /captcha-settings/ (include BASE_PATH if set).
 2. Enter provider fields in the corresponding expandable panel. Saved secrets are not returned to the browser; leave blank to keep or explicitly clear them.
 3. Check configuration validates required fields and formats, not a real vendor response. The authenticated settings page does not yet run live vendor challenges.
-4. In an isolated test instance, select one provider, save and restart. Verify real HTTPS login, invalid/expired/replayed proofs, and normal session creation before enabling it in production.
-5. Back up settings.sqlite and settings.key as a unit while stopped, keep host recovery access, then configure the production instance. All selected providers are mandatory. Saving takes effect after restart.
+4. In an isolated test instance, select one provider, save. Verify real HTTPS login, invalid/expired/replayed proofs, and normal session creation before enabling it in production.
+5. Back up settings.sqlite and settings.key as a unit while stopped, keep host recovery access, then configure the production instance. All selected providers are mandatory. Saving takes effect immediately for new logins.
 
 See [environment options](../.env.example). Persisted settings override the environment defaults. Vendor scripts run in the public login document, so trust the provider. A successful client callback alone does not grant access, and provider failures do not automatically bypass verification.
 

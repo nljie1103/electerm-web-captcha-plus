@@ -134,7 +134,7 @@ for (const type of ['image', 'slider', 'image,altcha']) {
   })
 }
 
-test('native host session opens visual settings, saves multiple providers and activates after restart', { timeout: 60000 }, async t => {
+test('native host session opens visual settings, saves multiple providers and activates without restart', { timeout: 60000 }, async t => {
   const dir=await mkdtemp(join(tmpdir(),'electerm-captcha-settings-browser-'))
   t.after(()=>rm(dir,{recursive:true,force:true}))
   for (const name of ['dist','package.json','node_modules']) await symlink(join(host,name),join(dir,name),name==='package.json'?'file':'dir')
@@ -194,10 +194,9 @@ test('native host session opens visual settings, saves multiple providers and ac
   await page.getByRole('button',{name:'Check configuration',exact:true}).click()
   await page.getByText(/Configuration validation passed/).waitFor()
   await page.getByRole('button',{name:'Save configuration',exact:true}).click()
-  await page.getByText('Encrypted configuration saved. Restart Electerm Web.',{exact:true}).waitFor()
-  assert.equal((await(await page.request.get(base+'/captcha-settings/api')).json()).restartRequired,true)
-  await stop()
-  base=await start()
+  await page.getByText('Encrypted configuration saved and active.',{exact:true}).waitFor()
+  assert.equal((await(await page.request.get(base+'/captcha-settings/api')).json()).restartRequired,false)
+  assert.equal((await page.request.get(base+'/api/get-constants')).status(),200)
   await page.context().clearCookies()
   await page.goto(base+'/')
   await page.getByPlaceholder('Password',{exact:true}).fill(password)

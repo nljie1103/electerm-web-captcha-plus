@@ -40,8 +40,8 @@ function render () {
   for(const [id,cn,en] of [['title','登录安全设置','Login security'],['captchaTitle','验证码','CAPTCHA providers'],['mfaTitle','二次验证','Two-factor verification'],['authTitle','保存与验证','Review and save'],['recoveryTitle','恢复码','Recovery codes'],['check','检查配置','Check configuration'],['save','保存配置','Save configuration'],['restore','恢复上一版','Restore previous'],['recovery','生成恢复码','Generate recovery codes']])$(id).textContent=tr(cn,en)
   $('language').textContent=zh?'English':'中文'
   $('captchaHint').textContent=tr('可同时启用多个验证码，所有选中项必须通过。厂商密钥在服务端加密保存。','Enable one or more providers; every selected provider must pass. Secrets are encrypted on the server.')
-  $('activation').textContent=snapshot.restartRequired?tr('有待生效的配置。请重启 Electerm Web 后检查登录。','Saved changes are pending. Restart Electerm Web and verify login.'):tr('保存不会立即改变正在运行的认证策略；需重启宿主生效。保留主机恢复权限。','Saving does not change the running policy. Restart the host to activate it. Keep host recovery access.')
-  $('recoveryHint').textContent=tr('启用 TOTP 并重启后可生成一次性恢复码。新生成会使旧码失效。当前剩余：','After enabling TOTP and restarting, generate one-use recovery codes. New codes replace old ones. Remaining: ')+snapshot.recoveryCount
+  $('activation').textContent=snapshot.restartRequired?tr('运行版本与保存版本不一致，请联系主机管理员。','Running revision differs from saved revision. Contact the host administrator.'):tr('保存后立即应用于新登录，现有登录会话不受影响。保留主机恢复权限。','Changes apply immediately to new logins; existing sessions are unaffected. Keep host recovery access.')
+  $('recoveryHint').textContent=tr('启用 TOTP 后可生成一次性恢复码。新生成会使旧码失效。当前剩余：','After enabling TOTP, generate one-use recovery codes. New codes replace old ones. Remaining: ')+snapshot.recoveryCount
   $('providers').replaceChildren();$('providerDetails').replaceChildren();$('mfa').replaceChildren();$('auth').replaceChildren()
   for(const [id,en,cn] of providers)checkbox($('providers'),tr(cn,en),selected.has(id),on=>{if(on)selected.add(id);else selected.delete(id);mark('CAPTCHA_TYPE',[...selected].join(',')||'none');render()})
   if(selected.has('slider')){
@@ -106,7 +106,7 @@ const errors={
  'email-unavailable':['邮件发送失败，请检查 SMTP','Email delivery failed; check SMTP'],
  'email-rate-limited':['发送过于频繁，请稍后重试','Email rate limited'],
  'reauth-rate-limited':['验证过于频繁，请稍后重试','Too many verification attempts'],
- 'restart-required':['先重启宿主应用','Restart the host first']
+ 'restart-required':['运行策略与保存策略不一致','Running policy does not match saved policy']
 }
 async function post (path,data) {
   const r=await fetch('api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify(data)})
@@ -119,7 +119,7 @@ function reset (value) {snapshot=value;patch={};restore=false;selected=new Set(v
 $('settings').addEventListener('submit',e=>e.preventDefault())
 $('language').addEventListener('click',()=>{zh=!zh;if(snapshot)render()})
 $('check').addEventListener('click',()=>run(async()=>{const r=await post('check',body());message(tr('配置格式检查通过。','Configuration validation passed. ')+(r.emailConfirmation?tr('需要邮箱绑定确认。','Email confirmation required. '):'')+(r.totpConfirmation?tr('需要 TOTP 动态码。','TOTP confirmation required. '):'')+tr('不代表厂商线上验证已通过。','This is not a live vendor verification.'))}))
-$('save').addEventListener('click',()=>run(async()=>{if(!confirm(tr('保存配置，重启宿主后生效。继续？','Save configuration, effective after host restart?')))return;reset(await post('save',body()));message(tr('配置已加密保存，请重启 Electerm Web。','Encrypted configuration saved. Restart Electerm Web.'))}))
+$('save').addEventListener('click',()=>run(async()=>{if(!confirm(tr('保存并立即应用于新登录？','Save and apply immediately to new logins?')))return;reset(await post('save',body()));message(tr('配置已加密保存并立即生效。','Encrypted configuration saved and active.'))}))
 $('restore').addEventListener('click',()=>{if(!snapshot||!snapshot.hasPrevious)return;restore=true;patch={};clearProofs();render()})
 $('recovery').addEventListener('click',()=>run(async()=>{if(!confirm(tr('旧恢复码将立即失效，继续？','Replace all previous recovery codes?')))return;const r=await post('recovery',{revision:snapshot.revision,password,totpCode});$('codes').textContent=r.codes.join('\n');$('codes').hidden=false;password='';totpCode='';$('password').value='';$('totpCode').value='';snapshot.recoveryCount=r.codes.length;message(tr('请离线保存恢复码，仅显示这一次。','Store these codes offline; they are shown only once.'))}))
 try{const r=await fetch('api',{cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);reset(await r.json())}catch(e){$('settings').hidden=true;message(tr('无法读取配置，请先登录 Electerm Web。','Cannot load settings. Sign in to Electerm Web first.')+' '+e.message,true)}

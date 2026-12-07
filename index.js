@@ -15,23 +15,34 @@ const assets = ['css/tac.css', 'js/tac.min.js', 'images/logo.png', 'images/dun.j
 export function createExtension (env = process.env, options) {
   const bootstrap = { ...env }
   const managed = readManagedSettings(bootstrap)
-  env = managed.env
-  const consumeRecoveryCode = managed.revision === null ? options?.consumeRecoveryCode : (code, secret) => {
-    const store = openSecurityStore(bootstrap.CAPTCHA_SETTINGS_DIR)
-    try {
-      if (store.read().revision !== managed.revision) return false
-      return store.consumeRecoveryCode(secret, code)
-    } finally { store.close() }
+  const securityState = options?.securityState || {}
+  const prepare = (effective, revision) => {
+    const consumeRecoveryCode = revision === null ? options?.consumeRecoveryCode : (code, secret) => {
+      const store = openSecurityStore(bootstrap.CAPTCHA_SETTINGS_DIR)
+      try {
+        if (store.read().revision !== revision) return false
+        return store.consumeRecoveryCode(secret, code)
+      } finally { store.close() }
+    }
+    return { env: effective, revision, mfa: createLoginMfa(effective, { ...options, securityState, consumeRecoveryCode }) }
   }
-  const mfa = createLoginMfa(env, { ...options, consumeRecoveryCode })
-  if (!mfa.active && managed.revision === null) return {}
-  const base = (env.BASE_PATH || '').replace(/\/$/, '')
+  let current = prepare(managed.env, managed.revision)
+  const managedMode = managed.revision !== null
+  if (!current.mfa.active && !managedMode) return {}
+  const base = (bootstrap.BASE_PATH || '').replace(/\/$/, '')
+  const requestPolicy = new WeakMap()
+  const runtime = {
+    revision: () => current.revision,
+    prepare,
+    activate: next => { current = next }
+  }
   return {
-    ...(mfa.active ? { login: {
+    ...((current.mfa.active || managedMode) ? { login: {
       clientFile: fileURLToPath(new URL('form.js', import.meta.url)),
       async challenge (req, res) {
         // All public actions pass through the host's origin check.
         res.set('Cache-Control', 'no-store')
+        const { mfa, env } = current
         const key = browserKey(req)
         if (req.body?.action === 'verify') {
           const result = await mfa.verifyCaptchaPart(req, Date.now(), key)
@@ -46,12 +57,19 @@ export function createExtension (env = process.env, options) {
         }
         return mfa.challenge(req, res)
       },
-      beforePassword (req) {
-        return req.body?.challengeId !== undefined
+      async beforePassword (req, signal) {
+        const policy = current
+        requestPolicy.set(req, policy)
+        const { mfa } = policy
+        const ready = req.body?.challengeId !== undefined
           ? mfa.hasPending(req, Date.now())
-          : mfa.verifyCaptcha(req, Date.now(), browserKey(req))
+          : await mfa.verifyCaptcha(req, Date.now(), browserKey(req))
+        return ready === true && current === policy && !signal?.aborted
       },
-      verify (req, res) {
+      verify (req, res, signal) {
+        const policy = requestPolicy.get(req)
+        if (policy !== current || signal?.aborted) return false
+        const { mfa } = policy
         if (req.body?.mfaAction !== undefined) return mfa.sendAlternativeEmail(req, res, Date.now())
         if (req.body?.challengeId !== undefined) return mfa.verify(req, Date.now())
         if (mfa.email || mfa.totp) return mfa.start(req, res, Date.now())
@@ -59,9 +77,9 @@ export function createExtension (env = process.env, options) {
       }
     } } : {}),
     appExtend (app, requireSession) {
-      mountSettings(app, requireSession, bootstrap, managed.revision, options)
+      mountSettings(app, requireSession, bootstrap, runtime, options)
       // Only fixed public assets; no directory traversal or server files.
-      if (!(env.CAPTCHA_TYPE || '').split(',').includes('tianai')) return
+      if (!managedMode && !(current.env.CAPTCHA_TYPE || '').split(',').includes('tianai')) return
       for (const file of assets) {
         app.get('/api/login/captcha-assets/' + file, (req, res) => {
           res.set('Cache-Control', 'no-store').set('Access-Control-Allow-Origin', '*')

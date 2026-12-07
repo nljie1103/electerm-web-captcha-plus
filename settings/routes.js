@@ -42,8 +42,8 @@ export function readManagedSettings (env) {
   } finally { store.close() }
 }
 
-export function mountSettings (app, requireSession, bootstrap, runningRevision, options = {}) {
-  if (runningRevision === null) return
+export function mountSettings (app, requireSession, bootstrap, runtime, options = {}) {
+  if (runtime.revision() === null) return
   // The host's requireSession is a no-op when host authentication is off.
   // Require the actual host process to use the same authentication settings.
   if (!['1','true'].includes(process.env.ENABLE_AUTH) || process.env.SERVER_PASS !== bootstrap.SERVER_PASS) throw new Error('Managed settings require matching host authentication')
@@ -97,6 +97,7 @@ export function mountSettings (app, requireSession, bootstrap, runningRevision, 
       else settings[key] = String(effective[key] ?? '')
     }
     for (const key of ['ENABLE_TOTP','ENABLE_EMAIL_2FA']) settings[key] = enabled(settings[key]) ? '1' : '0'
+    const runningRevision = runtime.revision()
     return { revision, runningRevision, restartRequired: revision !== runningRevision, settings, configuredSecrets, hasPrevious: store.hasPrevious(), tianaiConfigured: !!bootstrap.TIANAI_TOKEN, recoveryCount: store.recoveryCount(), authEnabled: true }
   }
   function candidate (store, body) {
@@ -160,8 +161,12 @@ export function mountSettings (app, requireSession, bootstrap, runningRevision, 
       if (enabled(effective.ENABLE_TOTP) && (!enabled(before.ENABLE_TOTP)||before.TOTP_SECRET!==effective.TOTP_SECRET)) {
         if (typeof body.totpCode!=='string' || !/^\d{6}$/.test(body.totpCode) || createTotp(effective.TOTP_SECRET).validate({token:body.totpCode,window:1})===null) return err(res,422,'totp-confirmation-required')
       }
+      // Prepare all providers before committing. No awaits between durable
+      // revision commit and publication of the new immutable policy.
+      const next = runtime.prepare(effective, body.revision + 1)
       if (restore) store.restore(body.revision)
       else store.save(body.revision,body.patch)
+      runtime.activate(next)
       enrollment.clear()
       res.json(snapshot(store))
     } catch(e) { failed(res,e) } finally { store?.close() }
@@ -172,7 +177,7 @@ export function mountSettings (app, requireSession, bootstrap, runningRevision, 
       store=open()
       const current=store.read()
       const effective={...bootstrap,...current.value}
-      if(current.revision!==req.body.revision||current.revision!==runningRevision)return err(res,409,'restart-required')
+      if(current.revision!==req.body.revision||current.revision!==runtime.revision())return err(res,409,'restart-required')
       if(!enabled(effective.ENABLE_TOTP)||typeof req.body.totpCode!=='string'||!/^\d{6}$/.test(req.body.totpCode)||createTotp(effective.TOTP_SECRET).validate({token:req.body.totpCode,window:1})===null)return err(res,422,'totp-confirmation-required')
       res.json({codes:store.generateRecoveryCodes(current.revision,effective.TOTP_SECRET)})
     }catch(e){failed(res,e)}finally{store?.close()}
