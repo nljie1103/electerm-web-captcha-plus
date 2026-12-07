@@ -33,7 +33,7 @@ async function fixture (t, dir, options={}, overrides={}) {
   if(auth.challenge)app.post('/api/login/challenge',auth.challenge)
   const beforeAuth=process.env.ENABLE_AUTH, beforePassword=process.env.SERVER_PASS
   process.env.ENABLE_AUTH=env.ENABLE_AUTH; process.env.SERVER_PASS=env.SERVER_PASS
-  try { ext.appExtend(app,auth.requireSession) } finally {
+  try { await ext.appExtend(app,auth.requireSession) } finally {
     if(beforeAuth===undefined)delete process.env.ENABLE_AUTH;else process.env.ENABLE_AUTH=beforeAuth
     if(beforePassword===undefined)delete process.env.SERVER_PASS;else process.env.SERVER_PASS=beforePassword
   }

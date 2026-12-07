@@ -1,6 +1,6 @@
 {
   "name": "electerm-web-captcha-plus",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Multi-provider CAPTCHA, email OTP and TOTP login extension for Electerm Web",
@@ -9,16 +9,18 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "esbuild form.jsx --bundle --format=esm --outfile=form.js --loader:.css=text",
-    "prepare": "npm run build",
+    "build": "esbuild form.jsx --bundle --format=esm --outfile=form.js --loader:.css=text && esbuild settings/test-frame.jsx --bundle --format=esm --outfile=settings/test-frame.js --define:process.env.NODE_ENV=\\\"production\\\"",
+    "prepare": "npm run build && npm run setup",
     "test": "node --test test/*.test.js",
-    "test:browser": "node --test test/browser.js"
+    "test:browser": "node --test test/browser.js",
+    "setup": "node scripts/install-runtime.js"
   },
   "dependencies": {
     "altcha": "3.8.0",
     "altcha-lib": "2.10.0",
     "nodemailer": "10.6.3",
     "otpauth": "9.6.0",
+    "qrcode": "1.5.4",
     "tencentcloud-sdk-nodejs-captcha": "4.1.347"
   },
   "optionalDependencies": {
@@ -30,6 +32,8 @@
   "devDependencies": {
     "esbuild": "0.28.1",
     "playwright": "1.64.1",
+    "react": "19.2.6",
+    "react-dom": "19.2.6",
     "smtp-server": "^3.21.9"
   },
   "allowScripts": {

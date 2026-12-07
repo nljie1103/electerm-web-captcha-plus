@@ -66,9 +66,10 @@ public final class TianaiService {
                 reply(exchange, 405, Map.of("ok", false)); return;
             }
             String path = exchange.getRequestURI().getPath();
-            if (!Set.of("/generate", "/verify").contains(path)) {
+            if (!Set.of("/generate", "/verify", "/health").contains(path)) {
                 reply(exchange, 404, Map.of("ok", false)); return;
             }
+            if (path.equals("/health")) { reply(exchange, 200, Map.of("ok", true)); return; }
             try {
                 byte[] bytes = exchange.getRequestBody().readNBytes(LIMIT + 1);
                 if (bytes.length > LIMIT) {
@@ -136,6 +137,16 @@ public final class TianaiService {
             try { service.captcha.close(); } catch (Exception ignored) { }
         }));
         server.start();
-        System.out.println("Tianai 1.5.6 ready");
+        System.out.println("TIANAI_READY " + server.getAddress().getPort());
+        System.out.flush();
+        // Managed child exits even when its Node parent is killed abruptly.
+        if ("1".equals(System.getenv("TIANAI_MANAGED"))) {
+            Thread parent = new Thread(() -> {
+                try { while (System.in.read() != -1) {} } catch (IOException ignored) {}
+                System.exit(0);
+            }, "parent-lifetime");
+            parent.setDaemon(true);
+            parent.start();
+        }
     }
 }

@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { SMTPServer } from 'smtp-server'
 
-export async function openMailbox (dir) {
+export async function openMailbox (dir, { allowTest = false } = {}) {
   const key = join(dir, 'smtp.key')
   const cert = join(dir, 'smtp.pem')
   execFileSync('openssl', [
@@ -23,6 +23,10 @@ export async function openMailbox (dir) {
       stream.on('error', done)
       stream.on('end', () => {
         const match = message.match(/Your sign-in code: (\d{6})/)
+        if (session.secure && allowTest && message.includes('This is a requested configuration test. No login code is included.')) {
+          inbox.testReceived = true
+          return done()
+        }
         if (!session.secure || !match) return done(new Error('Expected email code over TLS'))
         inbox.code = match[1]
         inbox.recipient = session.envelope.rcptTo[0].address

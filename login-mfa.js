@@ -50,7 +50,7 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
   const mfaMode = parseMfaMode(env.MFA_MODE)
   const alternativeMfa = email && totp && mfaMode === 'any'
   const active = types.length > 0 || email || totp
-  if (active && !env.ENABLE_AUTH) throw new Error('MFA requires ENABLE_AUTH')
+  if (active && !['1','true'].includes(env.ENABLE_AUTH)) throw new Error('MFA requires ENABLE_AUTH')
   const cloudTypes = new Set(['tencent', 'geetest', 'turnstile', 'hcaptcha', 'recaptcha'])
   const idleCloud = types.length > 0 && types.every(p => cloudTypes.has(p))
   const idleLifetime = 30 * minute
@@ -228,10 +228,10 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
           : [{ provider, key: provider, subtype: tianaiTypes[randomInt(tianaiTypes.length)] }])
       // The browser gets a lightweight Tianai waiting descriptor. The
       // authenticated settings test and legacy API keep eager generation.
-      const independent = !!browserKey && (requirements.length > 1 || types.includes('tianai'))
+      const independent = !!browserKey && (requirements.length > 1 || (types.includes('tianai') || types.includes('slider')))
       for (const requirement of requirements) {
-        if (browserKey && requirement.provider === 'tianai') {
-          parts.push({ type: 'tianai', id: token(), deferred: true, ...(requirement.key !== 'tianai' ? { answerKey: requirement.key, subtype: requirement.subtype } : {}) })
+        if (browserKey && ['tianai','slider'].includes(requirement.provider)) {
+          parts.push({ type: requirement.provider, id: token(), deferred: true, ...(requirement.key !== 'tianai' ? { answerKey: requirement.key, subtype: requirement.subtype } : {}) })
           continue
         }
         const { part, answer } = await generatePart(requirement, id, requirements.length === 1 ? id : id + '-' + requirement.key)

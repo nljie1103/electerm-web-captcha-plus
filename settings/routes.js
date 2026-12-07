@@ -5,18 +5,23 @@ import { realpathSync, existsSync } from 'node:fs'
 import { openSecurityStore, managedSecurityFields, validate } from './store.js'
 import { createEmailEnrollment, needsEmailEnrollment } from './email-enrollment.js'
 import { createLoginMfa, createTotp } from '../login-mfa.js'
-import { Secret } from 'otpauth'
+import { Secret, TOTP } from 'otpauth'
+import QRCode from 'qrcode'
+import { loginGuardDefaults } from './login-guard.js'
+import { credentialStatus, savedCommercialCredentials } from './credential-status.js'
+import { sendSmtpTest, smtpFailure } from '../smtp.js'
+import { parseCaptchaTypes } from '../captcha/types.js'
 
 const route = '/captcha-settings'
 const files = Object.fromEntries(['index.html', 'settings.js', 'settings.css', 'fields.js'].map(name => [name, fileURLToPath(new URL(name, import.meta.url))]))
 const secrets = new Set(['SMTP_PASS', 'TOTP_SECRET', 'TENCENT_SECRET_KEY', 'TENCENT_SECRET_ID', 'TENCENT_APP_SECRET', 'GEETEST_KEY', 'TURNSTILE_SECRET_KEY', 'HCAPTCHA_SECRET_KEY', 'RECAPTCHA_API_KEY'])
-const defaults = { CAPTCHA_TYPE: 'none', TIANAI_TYPE: 'SLIDER', TIANAI_MODE: 'random', TENCENT_REGION: 'cn', ENABLE_EMAIL_2FA: '0', SMTP_PORT: '587', ENABLE_TOTP: '0', MFA_MODE: 'all', RECAPTCHA_MIN_SCORE: '0.5' }
+const defaults = { ...loginGuardDefaults, ENABLE_IP_WHITELIST:'0', IP_WHITELIST:'', CAPTCHA_TYPE: 'none', TIANAI_TYPE: 'SLIDER', TIANAI_MODE: 'random', TENCENT_REGION: 'cn', ENABLE_EMAIL_2FA: '0', SMTP_PORT: '587', ENABLE_TOTP: '0', MFA_MODE: 'all', RECAPTCHA_MIN_SCORE: '0.5' }
 const digest = value => createHash('sha256').update(value).digest()
 const enabled = value => ['1', 'true'].includes(value)
 const object = v => v && typeof v === 'object' && !Array.isArray(v)
 const sessionBinding = req => (req.headers.cookie || '').split(';').map(s => s.trim()).find(s => /^electerm_session=[a-f0-9]{64}$/.test(s))
 
-export function readManagedSettings (env) {
+export function readManagedSettings (env, options) {
   if (!env.CAPTCHA_SETTINGS_DIR) return { env, revision: null }
   if (!env.ENABLE_AUTH || !env.SERVER_PASS?.trim()) throw new Error('CAPTCHA_SETTINGS_DIR requires host authentication')
   if (!['1','true'].includes(env.ENABLE_AUTH)) throw new Error('Managed CAPTCHA settings require ENABLE_AUTH=1')
@@ -37,7 +42,7 @@ export function readManagedSettings (env) {
   try {
     const { revision, value } = store.read()
     const effective = { ...env, ...value }
-    createLoginMfa(effective)
+    createLoginMfa(effective, options)
     return { env: effective, revision }
   } finally { store.close() }
 }
@@ -48,6 +53,8 @@ export function mountSettings (app, requireSession, bootstrap, runtime, options 
   // Require the actual host process to use the same authentication settings.
   if (!['1','true'].includes(process.env.ENABLE_AUTH) || process.env.SERVER_PASS !== bootstrap.SERVER_PASS) throw new Error('Managed settings require matching host authentication')
   const dir = bootstrap.CAPTCHA_SETTINGS_DIR
+  const tests = new Map()
+  let testStarts = [], testBusy = 0
   const enrollment = createEmailEnrollment({ send: options.sendEnrollment })
   let attempts = []
   let proofAttempts = []
@@ -60,7 +67,7 @@ export function mountSettings (app, requireSession, bootstrap, runtime, options 
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer',
       'X-Frame-Options': 'DENY',
-      'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+      'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-src 'self'; frame-ancestors 'none'"
     })
     next()
   }
@@ -87,7 +94,7 @@ export function mountSettings (app, requireSession, bootstrap, runtime, options 
     proofAttempts.push(now)
     next()
   }
-  function snapshot (store) {
+  function snapshot (store, req) {
     const { revision, value } = store.read()
     const effective = { ...defaults, ...bootstrap, ...value }
     const settings = {}
@@ -96,9 +103,9 @@ export function mountSettings (app, requireSession, bootstrap, runtime, options 
       if (secrets.has(key)) configuredSecrets[key] = !!effective[key]
       else settings[key] = String(effective[key] ?? '')
     }
-    for (const key of ['ENABLE_TOTP','ENABLE_EMAIL_2FA']) settings[key] = enabled(settings[key]) ? '1' : '0'
+    for (const key of ['ENABLE_TOTP','ENABLE_EMAIL_2FA','ENABLE_IP_WHITELIST']) settings[key] = enabled(settings[key]) ? '1' : '0'
     const runningRevision = runtime.revision()
-    return { revision, runningRevision, restartRequired: revision !== runningRevision, settings, configuredSecrets, hasPrevious: store.hasPrevious(), tianaiConfigured: !!bootstrap.TIANAI_TOKEN, recoveryCount: store.recoveryCount(), authEnabled: true }
+    return { credentialStatus:credentialStatus(bootstrap,value), ipStatus:runtime.ipStatus(req), revision, runningRevision, restartRequired: revision !== runningRevision, settings, configuredSecrets, hasPrevious: store.hasPrevious(), tianaiConfigured: runtime.tianaiMode === 'managed' || !!bootstrap.TIANAI_TOKEN, tianaiMode: runtime.tianaiMode, recoveryCount: store.recoveryCount(), authEnabled: true }
   }
   function candidate (store, body) {
     const current = store.read()
@@ -110,7 +117,7 @@ export function mountSettings (app, requireSession, bootstrap, runtime, options 
     const before = { ...bootstrap, ...current.value }
     const next = restore ? store.readPrevious() : { ...current.value, ...body.patch }
     const effective = { ...bootstrap, ...next }
-    createLoginMfa(effective, options)
+    runtime.prepare(effective,current.revision+1)
     return { before, effective, restore }
   }
   function failed (res, error) {
@@ -129,10 +136,97 @@ export function mountSettings (app, requireSession, bootstrap, runtime, options 
   for (const name of ['settings.js','settings.css','fields.js']) app.get(route+'/'+name, ...protect, (req,res) => res.sendFile(files[name]))
   app.get(route+'/api', ...protect, (req,res) => {
     let store
-    try { store=open(); res.json(snapshot(store)) } catch { err(res,503,'storage-unavailable') } finally { store?.close() }
+    try { store=open(); res.json(snapshot(store,req)) } catch { err(res,503,'storage-unavailable') } finally { store?.close() }
   })
-  app.post(route+'/api/seed', ...protect, reauthorize, (req,res) => {
-    res.json({ secret:new Secret({size:20}).base32 })
+  app.get(route+'/api/audit', ...protect, (req,res) => {
+    let store
+    try { store=open();res.json({entries:store.listAudit(req.query.before===undefined?Number.MAX_SAFE_INTEGER:Number(req.query.before),req.query.limit===undefined?50:Number(req.query.limit))}) }
+    catch(e){err(res,e instanceof TypeError?400:503,'audit-unavailable')}finally{store?.close()}
+  })
+  app.post(route+'/api/reveal-provider', ...protect, reauthorize, proofLimit, (req,res)=>{
+    let store
+    try{
+      store=open();const saved=store.read()
+      if(saved.revision!==req.body.revision)return err(res,409,'revision-conflict')
+      const credentials=savedCommercialCredentials(req.body.provider,saved.value)
+      store.recordAudit('provider-secret-reveal',saved.revision)
+      res.json({credentials})
+    }catch(e){failed(res,e)}finally{store?.close()}
+  })
+  let smtpBusy=false,lastSmtp=0
+  app.post(route+'/api/smtp-test', ...protect, reauthorize, async(req,res)=>{
+    if(smtpBusy||Date.now()-lastSmtp<15000)return err(res.set('Retry-After','15'),429,'test-rate-limited')
+    let store,effective,revision
+    try{
+      store=open();const saved=store.read();revision=saved.revision
+      if(revision!==req.body.revision)return err(res,409,'revision-conflict')
+      const patch=req.body.patch||{}
+      if(!object(patch)||Object.keys(patch).some(k=>!['SMTP_HOST','SMTP_PORT','SMTP_USER','SMTP_PASS','SMTP_FROM','AUTH_EMAIL'].includes(k)))return err(res,400,'invalid-configuration')
+      validate(patch);effective={...bootstrap,...saved.value,...patch}
+      store.recordAudit('smtp-test-start',revision)
+    }catch(e){return failed(res,e)}finally{store?.close()}
+    smtpBusy=true;lastSmtp=Date.now()
+    let success=false
+    try{await (options.testEmail||sendSmtpTest)(effective);success=true;res.json({ok:true})}
+    catch(e){err(res,503,smtpFailure(e))}
+    finally{smtpBusy=false;try{const s=open();try{s.recordAudit(success?'smtp-test-success':'smtp-test-failure',revision)}finally{s.close()}}catch{}}
+  })
+  // Tests run in a separate engine and cannot issue Electerm sessions.
+  app.post(route+'/api/test/start', ...protect, async (req,res) => {
+    const body=req.body
+    if(!req.is('application/json')||!object(body)||!Number.isSafeInteger(body.revision)||typeof body.provider!=='string')return err(res,400,'invalid-test-request')
+    const binding=sessionBinding(req), now=Date.now()
+    for(const [key,entry] of tests)if(entry.expires<=now)tests.delete(key)
+    testStarts=testStarts.filter(t=>t>now-60000)
+    if(testBusy>=4||testStarts.length>=30||tests.get(binding)?.busy||(!tests.has(binding)&&tests.size>=64))return err(res.set('Retry-After','5'),429,'test-rate-limited')
+    let store,effective
+    try{
+      store=open()
+      const saved=store.read()
+      if(saved.revision!==body.revision)return err(res,409,'revision-conflict')
+      effective={...bootstrap,...saved.value,ENABLE_EMAIL_2FA:'0',ENABLE_TOTP:'0',ENABLE_IP_WHITELIST:'0'}
+      if(body.provider){if(parseCaptchaTypes(body.provider).length!==1)return err(res,400,'invalid-test-request');effective.CAPTCHA_TYPE=body.provider}
+      if(!parseCaptchaTypes(effective.CAPTCHA_TYPE).length)return err(res,400,'test-no-provider')
+    }catch(e){return failed(res,e)}finally{store?.close()}
+    let engine
+    try{engine=runtime.testEngine(effective)}catch(e){return failed(res,e)}
+    const entry={engine,revision:body.revision,expires:now+30*60000,busy:true}
+    tests.set(binding,entry);testStarts.push(now);testBusy++
+    try{
+      await runtime.ready(effective)
+      if(runtime.revision()!==entry.revision||tests.get(binding)!==entry)return err(res,409,'revision-conflict')
+      req.body={}
+      await engine.challenge(req,res,binding)
+    }catch{if(!res.headersSent)err(res,503,'test-provider-unavailable')}
+    finally{entry.busy=false;testBusy--;if(res.statusCode!==200&&tests.get(binding)===entry)tests.delete(binding)}
+  })
+  app.post(route+'/api/test/action', ...protect, async (req,res) => {
+    const binding=sessionBinding(req),entry=tests.get(binding),body=req.body
+    if(!req.is('application/json')||!object(body)||!['verify','retry','finish','cancel'].includes(body.action))return err(res,400,'invalid-test-request')
+    if(!entry||entry.expires<=Date.now()||entry.revision!==runtime.revision()||entry.revision!==body.revision)return err(res,410,'test-expired')
+    if(entry.busy)return err(res,409,'test-busy')
+    if(body.action==='cancel'){tests.delete(binding);return res.json({ok:true})}
+    entry.busy=true
+    try{
+      if(body.action==='verify'){
+        const result=await entry.engine.verifyCaptchaPart(req,Date.now(),binding)
+        if(entry.revision!==runtime.revision()||tests.get(binding)!==entry)return err(res,410,'test-expired')
+        const {status,...data}=result
+        return res.status(status).json(data)
+      }
+      if(body.action==='retry')return await entry.engine.challenge(req,res,binding)
+      tests.delete(binding)
+      const ok=await entry.engine.verifyCaptcha(req,Date.now(),binding)
+      if(entry.revision!==runtime.revision())return err(res,410,'test-expired')
+      return ok===true?res.json({verified:true}):err(res,401,'test-proof-rejected')
+    }catch{if(!res.headersSent)err(res,503,'test-provider-unavailable')}finally{entry.busy=false}
+  })
+  app.post(route+'/api/seed', ...protect, reauthorize, proofLimit, async (req,res) => {
+    try {
+      const secret = new Secret({size:20})
+      const uri = new TOTP({issuer:'Electerm Web',label:'Administrator',secret,algorithm:'SHA1',digits:6,period:30}).toString()
+      res.json({secret:secret.base32,qr:await QRCode.toDataURL(uri,{width:200,margin:2})})
+    } catch {err(res,503,'qr-unavailable')}
   })
   app.post(route+'/api/check', ...protect, reauthorize, (req,res) => {
     let store
@@ -151,11 +245,15 @@ export function mountSettings (app, requireSession, bootstrap, runtime, options 
       res.json({id:result.id,expiresIn:result.expiresIn})
     } catch { err(res,503,'email-unavailable') }
   })
-  app.post(route+'/api/save', ...protect, reauthorize, proofLimit, (req,res) => {
+  app.post(route+'/api/save', ...protect, reauthorize, proofLimit, async (req,res) => {
     let store
     try {
       store=open()
       const body=req.body
+      const { effective: checked }=candidate(store,body)
+      store.close();store=null
+      await runtime.ready(checked)
+      store=open()
       const { before,effective,restore }=candidate(store,body)
       if (needsEmailEnrollment(before,effective) && !enrollment.verify(req,body.revision,effective,body.emailId,body.emailCode)) return err(res,422,'email-confirmation-required')
       if (enabled(effective.ENABLE_TOTP) && (!enabled(before.ENABLE_TOTP)||before.TOTP_SECRET!==effective.TOTP_SECRET)) {
@@ -168,7 +266,8 @@ export function mountSettings (app, requireSession, bootstrap, runtime, options 
       else store.save(body.revision,body.patch)
       runtime.activate(next)
       enrollment.clear()
-      res.json(snapshot(store))
+      tests.clear()
+      res.json(snapshot(store,req))
     } catch(e) { failed(res,e) } finally { store?.close() }
   })
   app.post(route+'/api/recovery', ...protect, reauthorize, proofLimit, (req,res) => {

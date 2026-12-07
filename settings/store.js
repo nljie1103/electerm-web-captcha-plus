@@ -3,17 +3,20 @@ import { mkdirSync, lstatSync, readFileSync, writeFileSync, existsSync } from 'n
 import { resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { parseTianaiTypes, parseTianaiMode, parseMfaMode } from '../captcha/tianai-policy.js'
+import { loginGuardDefaults, validateLoginGuardField } from './login-guard.js'
+import { parseWhitelist } from './ip-whitelist.js'
 import { parseCaptchaTypes } from '../captcha/types.js'
 
 const recoveryDigest = (secret, code) => createHash('sha256').update(JSON.stringify(['electerm-plus/recovery/v1', secret, code])).digest('hex')
 const validRecoveryCode = code => typeof code === 'string' && code.length === 32 && !/[^a-f0-9]/.test(code)
 
-const auditEvents = new Set(['settings-save', 'settings-restore', 'recovery-generate', 'recovery-use', 'login-success', 'login-whitelist-success', 'login-failure', 'logout', 'smtp-test-start', 'smtp-test-success', 'smtp-test-failure', 'provider-secret-reveal', 'email-enrollment-send', 'email-enrollment-verified'])
+const auditEvents = new Set(['settings-save', 'settings-restore', 'recovery-generate', 'recovery-use', 'login-success', 'login-whitelist-success', 'login-failure', 'login-ip-ban', 'login-global-pause', 'logout', 'smtp-test-start', 'smtp-test-success', 'smtp-test-failure', 'provider-secret-reveal', 'email-enrollment-send', 'email-enrollment-verified'])
 const maxAuditEntries = 10000
 const aad = Buffer.from('electerm-web-captcha-plus/security-settings/v1')
 const secretFields = new Set(['SMTP_PASS', 'TOTP_SECRET', 'TENCENT_SECRET_KEY', 'TENCENT_SECRET_ID', 'TENCENT_APP_SECRET', 'GEETEST_KEY', 'TURNSTILE_SECRET_KEY', 'HCAPTCHA_SECRET_KEY', 'RECAPTCHA_API_KEY'])
 const fields = new Set([
-  'CAPTCHA_TYPE', 'ENABLE_EMAIL_2FA', 'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER',
+  ...Object.keys(loginGuardDefaults),
+  'ENABLE_IP_WHITELIST', 'IP_WHITELIST', 'CAPTCHA_TYPE', 'ENABLE_EMAIL_2FA', 'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER',
   'SMTP_PASS', 'SMTP_FROM', 'AUTH_EMAIL', 'ENABLE_TOTP', 'TOTP_SECRET',
   'TENCENT_REGION', 'TENCENT_APP_ID', 'TENCENT_SECRET_ID', 'TENCENT_SECRET_KEY', 'TENCENT_APP_SECRET',
   'GEETEST_ID', 'GEETEST_KEY', 'TIANAI_TYPE', 'TIANAI_MODE', 'MFA_MODE', 'TURNSTILE_SITE_KEY', 'TURNSTILE_SECRET_KEY', 'TURNSTILE_HOSTNAME', 'HCAPTCHA_SITE_KEY', 'HCAPTCHA_SECRET_KEY', 'RECAPTCHA_PROJECT_ID', 'RECAPTCHA_SITE_KEY', 'RECAPTCHA_API_KEY', 'RECAPTCHA_HOSTNAME', 'RECAPTCHA_MIN_SCORE'
@@ -26,12 +29,14 @@ export function validate (value) {
     if (!fields.has(key) || typeof v !== 'string' || v.length > 4096 || [0, 10, 13].some(code => v.includes(String.fromCharCode(code)))) {
       throw new TypeError('Invalid settings field')
     }
+    validateLoginGuardField(key, v)
     if (key === 'TENCENT_REGION' && !['cn', 'intl'].includes(v)) throw new TypeError('Invalid Tencent region')
     if (key === 'TIANAI_TYPE') parseTianaiTypes(v)
     if (key === 'TIANAI_MODE') parseTianaiMode(v)
     if (key === 'MFA_MODE') parseMfaMode(v)
+    if (key === 'IP_WHITELIST') parseWhitelist(v)
     if (key === 'CAPTCHA_TYPE') parseCaptchaTypes(v)
-    if (['ENABLE_EMAIL_2FA', 'ENABLE_TOTP'].includes(key) && !['0', '1'].includes(v)) throw new TypeError('Invalid flag')
+    if (['ENABLE_EMAIL_2FA', 'ENABLE_TOTP', 'ENABLE_IP_WHITELIST'].includes(key) && !['0', '1'].includes(v)) throw new TypeError('Invalid flag')
     if (key === 'SMTP_PORT' && !/^[0-9]{1,5}$/.test(v)) throw new TypeError('Invalid port')
     if (key === 'SMTP_PORT' && (+v < 1 || +v > 65535)) throw new TypeError('Invalid port')
   }

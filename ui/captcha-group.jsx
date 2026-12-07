@@ -4,6 +4,7 @@ import NativeCaptcha from './native-captcha.jsx'
 import TencentCaptcha from './tencent-captcha.jsx'
 import GeeTestCaptcha from './geetest-captcha.jsx'
 import CloudCaptcha from './cloud-captcha.jsx'
+import WaitingCard from './waiting-card.jsx'
 import { turnstileErrorText } from './turnstile-errors.js'
 
 export function captchaParts (challenge) {
@@ -63,16 +64,16 @@ export default function CaptchaGroup ({challenge, answers, setAnswers, lang, pro
       const error=code=>{clear(key);if(progress&&challenge.type==='multiple')progress.markPartFailed?.(key,code);else onError(code)}
       const common={challenge:part,lang,disabled,onProof:proof=>update(key,proof),onError:error,onReset:()=>clear(key),onRefresh,refreshLabel:zh?'刷新验证码':'Refresh verification'}
       let content
-      if(progress?.verified.includes(key))content=<span role='status'>✓ {zh?'验证成功':'Verified'}</span>
-      else if(progress?.pending===key)content=<span role='status'>{zh?'正在验证…':'Verifying…'}</span>
-      else if(progress?.failedParts?.includes(key)||part.deferred)content=<><span>{turnstileErrorText(progress?.partErrors?.[key],lang)||(part.deferred?'':zh?'此项验证失败或过期':'This verification failed or expired')}</span><Button disabled={disabled||!!progress?.pending||!!progress?.retrying||progress?.retryAt>Date.now()} onClick={()=>{setDrafts(prev=>({...prev,[key]:undefined}));progress.retryPart(key)}}>{part.deferred?(zh?'点击进行验证':'Click to verify'):(zh?'重试此项':'Retry this CAPTCHA')}</Button></>
-      else if(part.type==='image')content=<><img src={part.image} alt={name} style={{maxWidth:'100%',justifySelf:'center'}}/><Input aria-label={zh?'请输入图片中的字符':'Enter the characters in the image'} value={(progress?drafts[key]:answers[key])||''} autoComplete='off' maxLength={5} disabled={disabled} onChange={e=>progress?setDrafts(prev=>({...prev,[key]:e.target.value})):update(key,e.target.value)}/>{progress&&<Button disabled={disabled||!drafts[key]} onClick={()=>update(key,drafts[key])}>{zh?'验证':'Verify characters'}</Button>}</>
+      if(progress?.verified.includes(key))content=<WaitingCard type={part.type} lang={lang} state='verified'/>
+      else if(progress?.pending===key||progress?.retrying===key)content=<WaitingCard type={part.type} lang={lang} state='loading'/>
+      else if(progress?.failedParts?.includes(key)||part.deferred)content=<WaitingCard type={part.type} lang={lang} state={progress?.failedParts?.includes(key)?'failed':'waiting'} message={turnstileErrorText(progress?.partErrors?.[key],lang)} disabled={disabled||!!progress?.pending||!!progress?.retrying||progress?.retryAt>Date.now()} onClick={()=>{setDrafts(prev=>({...prev,[key]:undefined}));progress.retryPart(key)}}/>
+      else if(part.type==='image')content=<><div style={{display:'flex',gap:8,alignItems:'center',width:'100%',maxWidth:330,justifySelf:'center'}}><Input aria-label={zh?'请输入图片中的字符':'Enter the characters in the image'} value={(progress?drafts[key]:answers[key])||''} autoComplete='off' maxLength={5} disabled={disabled} onChange={e=>progress?setDrafts(prev=>({...prev,[key]:e.target.value})):update(key,e.target.value)}/><img src={part.image} alt={name} style={{width:'42%',maxWidth:150,borderRadius:3}}/></div>{progress&&<Button disabled={disabled||!drafts[key]} onClick={()=>update(key,drafts[key])}>{zh?'验证':'Verify characters'}</Button>}</>
       else if(part.type==='slider')content=<><Slider part={part} lang={lang} disabled={disabled} value={progress?drafts[key]:answers[key]} setValue={v=>progress?setDrafts(prev=>({...prev,[key]:v})):update(key,v)}/>{progress&&<Button disabled={disabled||!partComplete(part,{slider:drafts[key]})} onClick={()=>update(key,drafts[key])}>{zh?'验证':'Verify slider'}</Button>}</>
       else if(part.type==='altcha')content=<AltchaCaptcha {...common}/>
       else if(part.type==='tencent')content=<TencentCaptcha {...common}/>
       else if(part.type==='geetest')content=<GeeTestCaptcha {...common}/>
       else if(part.type==='tianai')content=<CloudCaptcha {...common} onRefresh={()=>progress?.markPartFailed?.(key)} verified={false}/>
-      else content=<NativeCaptcha {...common} mode={document.documentElement.dataset.theme==='dark'?'dark':'light'}/>
+      else content=<NativeCaptcha {...common} mode={(document.querySelector('.login-page')?.dataset.theme||document.documentElement.dataset.theme)==='dark'?'dark':'light'}/>
       return <div key={part.id} style={{display:'grid',gap:6,width:'100%',minWidth:0}}><span style={{fontSize:12,opacity:.8}}>{name}{part.subtype?' · '+part.subtype:''}</span>{content}</div>
     })}
   </div>

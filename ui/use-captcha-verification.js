@@ -2,7 +2,7 @@ import { turnstileErrorText } from './turnstile-errors.js'
 import { useEffect, useRef, useState } from './host.js'
 import { captchaParts, answerKey, partComplete } from './captcha-group.jsx'
 
-export default function useCaptchaVerification (challenge, answers, setAnswers, onFailure, onWaitingExpired, url) {
+export default function useCaptchaVerification (challenge, answers, setAnswers, onFailure, onWaitingExpired, url, request = fetch) {
   const [progress, setProgress] = useState({ id: null, verified: [], pending: null, failed: false, receipt: null, expires: 0 })
   const active = useRef(null)
   const callbacks = useRef(onFailure)
@@ -81,7 +81,7 @@ export default function useCaptchaVerification (challenge, answers, setAnswers, 
     }
     async function verify () {
       try {
-        const response = await fetch(url('/api/login/challenge'), {
+        const response = await request(url('/api/login/challenge'), {
           method: 'POST',
           cache: 'no-store',
           headers: { 'Content-Type': 'application/json' },
@@ -164,7 +164,7 @@ export default function useCaptchaVerification (challenge, answers, setAnswers, 
     instance.retrying = key
     setProgress({ ...instance })
     try {
-      const response = await fetch(url('/api/login/challenge'), {
+      const response = await request(url('/api/login/challenge'), {
         method: 'POST',
         cache: 'no-store',
         headers: { 'Content-Type': 'application/json' },

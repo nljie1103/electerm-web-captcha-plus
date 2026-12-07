@@ -13,7 +13,7 @@ An independent login-verification extension for the original [Electerm Web](http
 | image | Local character PNG (captcha-canvas / Skia) |
 | slider | Legacy local slider (weak bot resistance; compatibility only) |
 | altcha | Local proof of work |
-| tianai | Self-hosted Tianai companion, fixed SDK |
+| tianai | Embedded Tianai 1.5.6, fixed SDK |
 | tencent | Tencent Cloud CAPTCHA (CN / international) |
 | geetest | GeeTest GT4 |
 | turnstile | Cloudflare Turnstile |
@@ -45,15 +45,15 @@ export const extensions = [createExtension()]
 
 Only one login extension can be registered at present. Keep any unrelated app extensions in the array.
 
-In the host environment configure `ENABLE_AUTH=1`, a strong private `SERVER_PASS`, `PUBLIC_ORIGIN` for HTTPS deployments and, for example, `CAPTCHA_TYPE=image,altcha`. See [.env.example](.env.example) for every provider setting. Rebuild/start the host as its README describes. Native character/slider rendering requires platform-supported canvas binaries and fonts. Tianai requires the separately deployed [private companion service](services/tianai/README.md).
+In the host environment configure `ENABLE_AUTH=1`, a strong private `SERVER_PASS`, `PUBLIC_ORIGIN` for HTTPS deployments and, for example, `CAPTCHA_TYPE=image,altcha`. See [.env.example](.env.example) for every provider setting. Rebuild/start the host as its README describes. Native character/slider rendering requires platform-supported canvas binaries and fonts. Tianai is embedded. npm ci checks Java 21 or installs a checksum-verified private runtime, then the extension starts the local service on demand. Existing external deployments remain supported; see the [Tianai guide](services/tianai/README.md).
 
 ## Visual settings
 
 Set `CAPTCHA_SETTINGS_DIR` to a persistent, absolute, private directory (e.g. `/var/lib/electerm-captcha`) in the host environment. The host process must own the directory (mode 0700) and have `ENABLE_AUTH=1` with a strong `SERVER_PASS`. Never place it under a web-served static directory. With this setting, the extension works even if all CAPTCHA and MFA features are initially off.
 
-Sign in to Electerm Web, then open `/captcha-settings/` (prefix with the host's `BASE_PATH`, if set). The management page uses the host's existing session; it has no separate account. It provides provider checkboxes and fields, email enrollment, TOTP enrollment, recovery codes, a configuration check and rollback to the previous saved revision. The configuration check validates parameters, not live vendor verification. No third-party CAPTCHA scripts are loaded in the authenticated management page.
+Sign in to Electerm Web, then open `/captcha-settings/` (prefix with the host's `BASE_PATH`, if set). The management page uses the host's existing session; it has no separate account. It provides provider configuration, IP allowlist, temporary IP bans, global login pause, independent provider and SMTP tests, email enrollment, local TOTP enrollment QR codes, recovery codes, audit records, explicit saved commercial credential reveal, configuration checks and rollback. Vendor scripts execute in an opaque-origin test frame; trusted local CAPTCHA tests use a restricted local frame. A configuration check is not live vendor verification.
 
-Every save requires the current host password and confirmation of newly enabled or changed email/TOTP credentials. Secrets already stored are masked; leave the field blank to retain the old value, or explicitly clear it. Keep the host recovery route available. Saving atomically activates a new policy for new logins without restarting the host. Existing authenticated sessions remain valid. Outstanding CAPTCHA challenges, receipts and pending MFA from the prior policy are invalidated. Recovery codes can be generated after activation; a new set invalidates the previous one. Saved settings take precedence over environment defaults. Always keep `CAPTCHA_SETTINGS_DIR` pointing to the same volume on restart.
+Every save requires the current host password and confirmation of newly enabled or changed email/TOTP credentials. Secrets are masked by default; leave the field blank to retain it, explicitly clear it, or reveal saved commercial provider credentials after reauthentication with an audit event. Keep the host recovery route available. Saving atomically activates a new policy for new logins without restarting the host. Existing authenticated sessions remain valid. Outstanding CAPTCHA challenges, receipts and pending MFA from the prior policy are invalidated. Recovery codes can be generated after activation; a new set invalidates the previous one. Saved settings take precedence over environment defaults. Always keep `CAPTCHA_SETTINGS_DIR` pointing to the same volume on restart.
 
 Back up the directory as a unit while the host is stopped: `settings.sqlite` and `settings.key`. A missing key must be restored from backup; do not delete the key or database to work around a startup error. In a lockout, stop the host, restrict it to local access, and restore a known-good backup or use a deliberate host-only recovery procedure. Do not remove the settings directory configuration on a public server. This store is separate from the Plus project's database and is not an automatic migration.
 
@@ -76,3 +76,9 @@ Set `ELECTERM_WEB_DIR` to a built compatible checkout. Run `npm test` and `npm r
 ## License and credits
 
 MIT, preserving the original Electerm MFA example license. The local Tianai browser SDK retains its upstream license in [assets/tianai/LICENSE](assets/tianai/LICENSE). The original authentication contribution was [electerm-web#39](https://github.com/electerm/electerm-web/pull/39); the official extension API was introduced in [#41](https://github.com/electerm/electerm-web/pull/41).
+
+## v0.3.0 — Plus 6.3.6-plus.70 synchronization
+
+Password input with adjacent arrow submit, uniform verification states, embedded Tianai, visual IP policy, optional per-source failure bans and global login pause, independent verification tests, SMTP delivery tests, local TOTP QR enrollment and audit. The host retains its own backoff and sessions. The extension counts login requests reaching the official beforePassword hook, not requests rejected earlier by the host. Both new ban policies are off by default. Keep host recovery access.
+
+The default configuration directory is a private captcha-plus subdirectory of DB_PATH. Existing externally configured Tianai services remain supported. This is a development version, not the entire Plus application. Native settings registration, session revocation, and multi-user permissions require additional upstream APIs. Live commercial account checks and mixed commercial/ALTCHA independent background tests remain unverified. Test commercial providers individually before deploying. Local login combinations are not subject to the management test-frame limitation.

@@ -1,3 +1,4 @@
+import WaitingCard from './waiting-card.jsx'
 import React from './host.js'
 import { useEffect, useRef, useState } from './host.js'
 import { Spin } from './host.js'
@@ -82,7 +83,7 @@ export default function GeeTestCaptcha ({ challenge, lang, disabled, onProof, on
   }, [challenge, lang])
   return (
     <div className='plus-geetest-native' inert={disabled ? true : undefined}>
-      {loading && <Spin size='small' />}
+      {loading && <WaitingCard type={'geetest'} lang={lang} state='loading'/>}
       <div ref={root} />
     </div>
   )

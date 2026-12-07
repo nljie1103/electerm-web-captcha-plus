@@ -1,5 +1,6 @@
 import React from './host.js'
 import { useEffect, useMemo, useRef, useState } from './host.js'
+import WaitingCard from './waiting-card.jsx'
 import { Button, assetUrl } from './host.js'
 
 // Tianai/Tencent/GeeTest retain opaque-origin frames. Only the native
@@ -35,7 +36,7 @@ const send = (kind, proof) => {
   parent.postMessage({nonce: config.nonce, kind, proof}, config.targetOrigin);
 };
 const fail = () => { status.textContent = config.language === 'zh' ? '验证加载失败，请刷新' : 'Verification unavailable; refresh'; send('error'); };
-const ready = () => { if (!settled) { clearTimeout(timer); start.disabled = false; } };
+const ready = () => { if (!settled) { clearTimeout(timer); start.disabled = false; parent.postMessage({nonce: config.nonce, kind: 'ready'}, config.targetOrigin); } };
 const launch = fn => () => {
   if (settled) return;
   try { fn(); } catch { fail(); }
@@ -91,6 +92,7 @@ export default function CloudCaptcha ({ challenge, lang, disabled, onProof, onEr
   handlers.current = { onProof, onError, onRefresh }
   useEffect(() => {
     setFailed(false)
+    setLoading(true)
     setOpened(false)
     const receive = event => {
       if (event.source !== frame.current?.contentWindow || event.origin !== 'null' || event.data?.nonce !== nonce) return
@@ -128,7 +130,7 @@ export default function CloudCaptcha ({ challenge, lang, disabled, onProof, onEr
     return () => window.removeEventListener('keydown', close)
   }, [opened])
   const doc = useMemo(() => local ? frameDocument(challenge, nonce, lang) : undefined, [challenge, nonce, lang, local])
-  if (failed) return <Button size='small' disabled={disabled} onClick={onRefresh}>{refreshLabel}</Button>
+  if (failed) return <WaitingCard type={challenge.type} lang={lang} state='failed' disabled={disabled} onClick={onRefresh}/>
   if (verified) return <span role='status'>{lang === 'zh' ? '验证数据已提交' : 'Verification data submitted'}</span>
-  return <iframe style={{ width: 322, maxWidth: '100%', height: 324, border: 0, background: 'transparent' }} ref={frame} title={lang === 'zh' ? '天爱验证码' : 'Tianai CAPTCHA'} sandbox='allow-scripts' srcDoc={doc} inert={disabled ? true : undefined} />
+  return <div style={{display:'grid',justifyItems:'center',width:'100%'}}>{loading&&<WaitingCard type='tianai' lang={lang} state='loading'/>}<iframe style={{ width: 322, maxWidth: '100%', height: 324, border: 0, background: 'transparent' }} ref={frame} title={lang === 'zh' ? '天爱验证码' : 'Tianai CAPTCHA'} sandbox='allow-scripts' srcDoc={doc} inert={disabled ? true : undefined} /></div>
 }

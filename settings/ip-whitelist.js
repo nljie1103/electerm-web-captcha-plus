@@ -1,0 +1,94 @@
+import { BlockList, isIP } from 'node:net'
+
+// Canonicalize mapped IPv4 addresses as IPv4. No ports, zones or hostnames.
+export function normalizeIp (value) {
+  if (typeof value !== 'string' || value.includes('%')) return null
+  const family = isIP(value)
+  if (family === 4) return value
+  if (family !== 6) return null
+  const ip = new URL('http://[' + value + ']/').hostname.slice(1, -1)
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(ip)
+  if (mapped) {
+    const a = parseInt(mapped[1], 16)
+    const b = parseInt(mapped[2], 16)
+    return [a >> 8, a & 255, b >> 8, b & 255].join('.')
+  }
+  return ip
+}
+
+export function parseWhitelist (value = '') {
+  if (typeof value !== 'string' || value.length > 4096) throw new TypeError('Invalid IP whitelist')
+  if (!value.trim()) return []
+  const entries = value.split(',').map(item => item.trim())
+  if (entries.length > 128 || entries.some(item => !item)) throw new TypeError('Invalid IP whitelist')
+  const seen = new Set()
+  return entries.map(item => {
+    const [address, prefix, ...extra] = item.split('/')
+    const ip = normalizeIp(address)
+    if (!ip || extra.length) throw new TypeError('Invalid IP whitelist address')
+    const family = isIP(ip)
+    const bits = family === 4 ? 32 : 128
+    // Mapped IPv6 literals are accepted as individual IPv4 addresses only.
+    if (prefix !== undefined && (isIP(address) !== family || !/^[0-9]{1,3}$/.test(prefix) || Number(prefix) < 1 || Number(prefix) > bits)) throw new TypeError('Invalid IP whitelist prefix')
+    const length = prefix === undefined ? bits : Number(prefix)
+    const key = ip + '/' + length
+    if (seen.has(key)) throw new TypeError('Duplicate IP whitelist address')
+    seen.add(key)
+    return { ip, family, length }
+  })
+}
+
+const forwarded = ['forwarded', 'x-forwarded-for', 'x-real-ip', 'cf-connecting-ip', 'true-client-ip']
+
+// Host-only trust boundary. A web setting must never make a proxy trusted.
+export function createIpSource (env) {
+  const mode = env.PLUS_LOGIN_IP_SOURCE || 'disabled'
+  if (!['disabled', 'direct', 'trusted-proxy'].includes(mode)) throw new TypeError('Invalid login IP source')
+  const proxies = new Set()
+  if (mode === 'trusted-proxy') {
+    const values = String(env.PLUS_TRUSTED_PROXY_IPS || '').split(',').map(v => v.trim())
+    if (values.length > 32 || values.some(v => !normalizeIp(v))) throw new TypeError('Trusted proxies require exact IP addresses')
+    for (const value of values) proxies.add(normalizeIp(value))
+  }
+  const resolve = req => {
+    const peer = normalizeIp(req.socket?.remoteAddress)
+    if (!peer || mode === 'disabled') return null
+    if (mode === 'direct') {
+      // Unexpected forwarding headers are evidence of a different topology.
+      if (forwarded.some(name => Object.hasOwn(req.headers || {}, name))) return null
+      return peer
+    }
+    if (!proxies.has(peer)) return null
+    // The trusted proxy MUST overwrite, not append, this one header. Reject
+    // missing, multiple, duplicate or malformed values. Never trust other headers.
+    const raw = req.rawHeaders
+    if (!Array.isArray(raw)) return null
+    const values = []
+    for (let i = 0; i < raw.length; i += 2) {
+      if (raw[i].toLowerCase() === 'x-forwarded-for') values.push(raw[i + 1])
+    }
+    if (values.length !== 1 || values[0] !== req.headers?.['x-forwarded-for']) return null
+    const ip = normalizeIp(values[0])
+    if (!ip || proxies.has(ip)) return null
+    return ip
+  }
+  return { mode, resolve }
+}
+
+export function createIpWhitelist (env, source = createIpSource(env)) {
+  const flag = env.ENABLE_IP_WHITELIST || '0'
+  if (!['0', '1', 'false', 'true'].includes(flag)) throw new TypeError('Invalid IP whitelist flag')
+  const enabled = ['1', 'true'].includes(flag)
+  const entries = parseWhitelist(env.IP_WHITELIST)
+  if (enabled && (!entries.length || !env.ENABLE_AUTH || source.mode === 'disabled')) throw new TypeError('IP whitelist requires authentication, entries and a trusted IP source')
+  const lists = { 4: new BlockList(), 6: new BlockList() }
+  for (const { ip, family, length } of entries) lists[family].addSubnet(ip, length, family === 4 ? 'ipv4' : 'ipv6')
+  const matches = req => {
+    if (!enabled) return null
+    const ip = source.resolve(req)
+    if (!ip) return null
+    const family = isIP(ip)
+    return lists[family].check(ip, family === 4 ? 'ipv4' : 'ipv6') ? ip : null
+  }
+  return { enabled, matches }
+}
