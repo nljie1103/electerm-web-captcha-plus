@@ -202,3 +202,14 @@ test('persistent authenticator time steps survive reopening and retain per-ident
     assert.equal(store.consumeTotpStep(a,100),false)
   }finally{store.close()}
 })
+
+test('registers the native settings link only when managed settings exist', async t => {
+  const dir = await temporary(t)
+  const env = { ENABLE_AUTH: '1', SERVER_PASS: password, CAPTCHA_TYPE: 'none' }
+  const ext = createExtension({ ...env, CAPTCHA_SETTINGS_DIR: dir })
+  assert.deepEqual(ext.settings, [{
+    id: 'captcha-plus', title: { en: 'Login Security', zh: '登录安全' }, path: '/captcha-settings/'
+  }])
+  assert.equal(createExtension(env).settings, undefined)
+  assert.equal(createExtension({ ...env, CAPTCHA_TYPE: 'altcha' }).settings, undefined)
+})

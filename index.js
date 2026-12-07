@@ -72,6 +72,13 @@ export function createExtension (env = process.env, options) {
     activate: next => { guard.configure(next.env); current = next }
   }
   return {
+    // Official Settings extension API (#43). Older hosts ignore this metadata.
+    // Only advertise a page when the authenticated management routes exist.
+    ...(managedMode ? { settings: [{
+      id: 'captcha-plus',
+      title: { en: 'Login Security', zh: '登录安全' },
+      path: '/captcha-settings/'
+    }] } : {}),
     ...(active ? { login: {
       clientFile: fileURLToPath(new URL('form.js', import.meta.url)),
       async challenge (req, res) {

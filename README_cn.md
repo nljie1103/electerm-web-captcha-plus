@@ -4,7 +4,7 @@
 
 基于官方 Electerm Web 登录扩展接口，将 Electerm Web Plus 的验证码能力拆分为独立扩展。保持原版登录页面和终端，不修改宿主认证源码，不包含多用户功能。
 
-**v0.5.2 开发预览版：同步 Plus .72 登录安全修复，保持独立轻量部署。**
+**v0.5.3 开发预览版：同步 Plus .72 登录安全修复，保持独立轻量部署。**
 
 支持字符验证码、ALTCHA、天爱、腾讯云、极验 GT4、Cloudflare Turnstile、hCaptcha、Google reCAPTCHA Enterprise，以及为官方示例保留的旧版滑块。
 
@@ -14,12 +14,12 @@
 
 ## 安装、升级与卸载
 
-要求 Node.js 24+、已构建且支持官方登录扩展接口的 Electerm Web（测试基线 6.3.6 / `0ea3040`）。无需重新构建宿主或启动额外容器。
+要求 Node.js 24+、已构建且支持官方登录扩展接口的 Electerm Web（测试基线 6.3.6 / `0ea3040`）。无需修改宿主源码或启动额外容器。原生菜单需要已合并 [官方 PR #43](https://github.com/electerm/electerm-web/pull/43) 的宿主（提交 `f9bca38` 或兼容的更新版本）；旧宿主仍可直接访问后台，若需要新菜单则须安装或构建新版官方宿主。
 
 停止宿主并备份配置后，在宿主同级目录执行：
 
 ```sh
-git clone --branch v0.5.2 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git && cd electerm-web-captcha-plus && npm ci --include=dev && node scripts/manage-host.js install /absolute/path/to/electerm-web
+git clone --branch v0.5.3 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git && cd electerm-web-captcha-plus && npm ci --include=dev && node scripts/manage-host.js install /absolute/path/to/electerm-web
 ```
 
 替换最后的路径为宿主实际目录。安装器仅在不存在 `config.js` 时创建注册文件；如果已有自定义配置，则保留原文件，并提示手动将扩展添加至现有数组。不要删除其他扩展：
@@ -31,7 +31,7 @@ export const extensions = [createExtension()]
 
 宿主保持 `ENABLE_AUTH=1`、私有强密码 `SERVER_PASS`、HTTPS 的 `PUBLIC_ORIGIN`，重启后登录并打开管理页。全部启动配置见 [.env.example](.env.example)。
 
-升级前停机、备份配置数据库与密钥，在原扩展目录执行 `git fetch --tags && git checkout v0.5.2 && npm ci --include=dev`，然后重启宿主。卸载执行 `node scripts/manage-host.js uninstall /absolute/path/to/electerm-web`，仅移除安装器生成的注册文件，自定义配置需要手动删除本扩展注册。数据库、密钥、终端数据全部保留。卸载后扩展认证不再生效，请保留宿主认证及受控访问，避免在公网直接操作。
+升级前停机、备份配置数据库与密钥，在原扩展目录执行 `git fetch --tags && git checkout v0.5.3 && npm ci --include=dev`，然后重启宿主。卸载执行 `node scripts/manage-host.js uninstall /absolute/path/to/electerm-web`，仅移除安装器生成的注册文件，自定义配置需要手动删除本扩展注册。数据库、密钥、终端数据全部保留。卸载后扩展认证不再生效，请保留宿主认证及受控访问，避免在公网直接操作。
 
 天爱为可选功能：安装扩展不再自动下载 Java。需要天爱时先安装 Java 21+ 或执行 `npm run setup` 准备校验过的私有运行时。内置 JAR 在启用或测试天爱时启动，不需要独立容器。字符与旧版滑块需要受支持的 canvas 二进制和字体。详见[天爱配置](services/tianai/README.md)。
 
@@ -39,13 +39,17 @@ export const extensions = [createExtension()]
 
 默认使用宿主 DB_PATH 下的 captcha-plus 私有子目录，也可在宿主环境设置 `CAPTCHA_SETTINGS_DIR=/var/lib/electerm-captcha`（必须是绝对的、持久化的私有目录，宿主进程可写，权限 0700；不能放在静态资源目录下）。继续启用 `ENABLE_AUTH=1` 并设置强登录密码。即使初始未启用任何验证码，后台仍可使用。
 
-登录 Electerm Web 后打开 `/captcha-settings/`；如果设置了 `BASE_PATH=/terminal`，则打开 `/terminal/captcha-settings/`。不需要第二套登录账号。
+登录 Electerm Web 后，在支持新接口的宿主中点击 **设置 → 登录安全**，自动在新标签页打开独立后台，无需手动注册菜单。旧宿主仍可直接访问 `/captcha-settings/`；如果设置了 `BASE_PATH=/terminal`，则打开 `/terminal/captcha-settings/`。不需要第二套登录账号。
 
 后台支持多个验证码、内置天爱、IP 白名单、单 IP 临时封禁、全局暂停登录、厂商参数与已保存密钥查看、SMTP 实际发送测试、邮箱绑定、TOTP 绑定二维码、一次性恢复码、安全审计、独立验证码测试、配置检查及恢复上一版。商业验证码默认在管理页面加载官方原生 SDK，测试前提示信任风险；测试后应刷新页面再执行敏感操作。天爱仍使用受限本地 iframe，无额外隔离容器。配置格式检查不等于真实厂商验证。
 
 密钥加密保存，常规读取不返回原值；留空保持原值，可显式清除。已保存的商业厂商密钥只能在已登录且重新验证宿主密码后查看，操作记入审计。修改需重新输入当前登录密码，新绑定邮箱及 TOTP 需确认验证码。**保存后立即生效，无需重启宿主。** 已登录会话保持有效，旧验证码挑战、验证回执及未完成的二次验证失效。恢复码可在启用 TOTP 后生成。
 
 请始终保留主机恢复权限，保持同一个配置目录持久挂载。停机备份整个目录（包括 `settings.sqlite` 和 `settings.key`）。密钥丢失时从备份恢复，不要直接删除数据库或在公网取消配置目录以绕过认证。本扩展的配置库与 Plus 独立，不会自动迁移旧库。
+
+## v0.5.3 — 接入官方设置扩展接口
+
+自动注册 [官方 PR #43](https://github.com/electerm/electerm-web/pull/43) 提供的中英文登录安全菜单，仅在经过认证的持久化管理后台可用时注册。保留旧宿主直接访问方式，使用现有会话与 BASE_PATH，不修改宿主源码，也不需要手动配置菜单。
 
 ## v0.5.2 — 持久化安全与资源管理
 
@@ -83,7 +87,7 @@ export const extensions = [createExtension()]
 - 采用官方宿主原生登录表单组件及中英文界面，不维护第二套 React 或终端。
 - 验证码由服务端核验；全部验证通过、且宿主密码正确才允许建立会话。密钥不下发到浏览器。
 - 商业厂商脚本运行在登录页面，必须信任供应商。实际商业密钥和域名仍需独立联调，不能用测试密钥生产上线。
-- 支持独立的可视化管理页面、加密配置和恢复码。原版设置菜单暂未提供扩展入口。挑战和限流保存在单进程内存中；TOTP 必须使用持久化安全配置，不再允许扩展退回内存防重放。不支持未经验证的多实例部署。宿主固定退避和会话由官方接口控制，扩展 429 响应仍可能被宿主计入失败退避。
+- 支持独立的可视化管理页面、加密配置和恢复码。支持官方原生设置菜单注册，但独立后台仍在新标签页打开，不是嵌入式原生 React 页面。挑战和限流保存在单进程内存中；TOTP 必须使用持久化安全配置，不再允许扩展退回内存防重放。不支持未经验证的多实例部署。宿主固定退避和会话由官方接口控制，扩展 429 响应仍可能被宿主计入失败退避。
 - 宿主的自身安全性与本扩展独立；保持主机恢复权限，先测试再启用。
 
 ## 测试

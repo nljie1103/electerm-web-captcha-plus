@@ -186,7 +186,28 @@ test('native host session opens visual settings, saves multiple providers and ac
   await page.getByPlaceholder('Password',{exact:true}).fill(password)
   const authorized=page.waitForResponse(r=>r.url()===base+'/api/get-constants'&&r.status()===200)
   await page.getByRole('button',{name:'Sign in',exact:true}).click()
-  await authorized
+  const constants = await (await authorized).json()
+  if (process.env.EXPECT_SETTINGS_LINK === '1') {
+    assert.deepEqual(constants.settingsLinks, [{id:'captcha-plus',title:{en:'Login Security',zh:'登录安全'},path:'/captcha-settings/'}])
+    await page.waitForFunction(()=>window.store?.configLoaded && window.store?.logined)
+    await page.locator('.sidebar-bar .anticon-setting').click()
+    const link=page.locator('nav.preferences-nav').getByRole('link',{name:/^(Login Security|登录安全)$/})
+    await link.waitFor()
+    assert.equal(await link.getAttribute('target'),'_blank')
+    assert.equal(await link.evaluate(el=>el.href),base+'/captcha-settings/')
+    const opened=page.waitForEvent('popup')
+    await link.click()
+    const popup=await opened
+    await popup.getByRole('heading',{name:'Login security',exact:true}).waitFor({timeout:15000})
+    assert.equal(popup.url(),base+'/captcha-settings/')
+    assert.equal(page.url(),base+'/')
+    assert.ok(await page.evaluate(()=>window.store.logined))
+    await popup.close()
+    console.log('PASS native Settings sidebar, same-session popup and BASE_PATH')
+  } else if (process.env.EXPECT_SETTINGS_LINK === '0') {
+    assert.equal(constants.settingsLinks,undefined)
+    console.log('PASS legacy host ignores settings metadata')
+  }
   await page.goto(base+'/captcha-settings/')
   await page.getByRole('heading',{name:'Login security',exact:true}).waitFor({timeout:15000})
   await page.locator('.console-metric').first().waitFor()
