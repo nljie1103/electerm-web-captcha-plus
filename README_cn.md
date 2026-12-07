@@ -10,6 +10,8 @@
 
 `CAPTCHA_TYPE=image,altcha` 可同时启用多个类型。所有选中验证码必须通过，失败的单项可以独立重试。邮箱与 TOTP 可同时启用；`MFA_MODE=all` 要求全部通过，`any` 允许二选一。
 
+[商业验证码密钥申请教程](docs/providers.zh-CN.md) · [English guide](docs/providers.md)
+
 ## 安装
 
 使用 Node.js 24+ 和支持登录扩展的官方 Electerm Web（已测试 6.3.6）。将本扩展克隆至宿主同级目录：

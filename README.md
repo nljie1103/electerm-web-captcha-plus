@@ -22,6 +22,8 @@ An independent login-verification extension for the original [Electerm Web](http
 
 Select one or several with `CAPTCHA_TYPE=image,altcha`. All selected providers must pass; a browser batch supports per-part verification and retry. Email OTP and TOTP are optional. With both enabled, `MFA_MODE=all` requires both; `any` allows either. Default CAPTCHA is off.
 
+[Commercial CAPTCHA credential guide](docs/providers.md) · [简体中文](docs/providers.zh-CN.md)
+
 ## Installation
 
 Requires Node.js 24+ and an Electerm Web checkout containing the login-extension API (tested with 6.3.6 commit `0ea3040`). Install this repository beside your Electerm Web checkout:

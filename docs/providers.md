@@ -1,0 +1,137 @@
+# Commercial CAPTCHA provider setup
+
+[简体中文](providers.zh-CN.md) · [Project home](../README.md)
+
+This guide explains how to obtain the credentials used by CAPTCHA Plus. It is adapted from the original Plus provider guide, with key acquisition paths reviewed against vendor documentation on December 7, 2026. Real commercial account acceptance, costs, regional eligibility and quotas are not certified. Check the provider's console before enabling billing.
+
+Prepare the actual HTTPS hostname and an authenticated Electerm Web installation. Set PUBLIC_ORIGIN to the actual HTTPS origin. Use a separate test instance, keep host recovery access, and never put secrets in Git, screenshots or client-side code. A hostname field contains only the hostname (not the scheme, path, port or trailing slash).
+
+| Provider | Selection | Console |
+| --- | --- | --- |
+| Cloudflare Turnstile | turnstile | [Cloudflare](https://dash.cloudflare.com/) |
+| Google reCAPTCHA Enterprise | recaptcha | [Google Cloud](https://console.cloud.google.com/) |
+| hCaptcha | hcaptcha | [hCaptcha](https://dashboard.hcaptcha.com/) |
+| Tencent Cloud CAPTCHA | tencent | [China](https://console.cloud.tencent.com/captcha) / [International](https://console.tencentcloud.com/captcha) |
+| GeeTest GT4 | geetest | [Getting started](https://docs.geetest.com/gt4/overview/guide/beginner) |
+
+Local image, legacy slider and ALTCHA require no vendor account. See the [Tianai companion service](../services/tianai/README.md) for self-hosted Tianai.
+
+## Cloudflare Turnstile
+
+1. Sign in to Cloudflare and open Turnstile. Create a widget and give it a recognizable name.
+2. Add the real login hostname under hostname management. Managed mode is recommended; a visual challenge is not guaranteed every time.
+3. Copy the widget's Sitekey and Secret key. Moving your DNS to Cloudflare is not required.
+4. Enter the fields below in the Turnstile panel. Use actual keys: fixed vendor test keys are rejected by this extension for login protection.
+
+| Console field | Extension field |
+| --- | --- |
+| Sitekey | TURNSTILE_SITE_KEY |
+| Secret key (private) | TURNSTILE_SECRET_KEY |
+| Login hostname | TURNSTILE_HOSTNAME |
+
+The backend requires successful Siteverify, the configured hostname, action login, and the specific challenge ID in cdata. [Create a widget](https://developers.cloudflare.com/turnstile/get-started/widget-management/dashboard/) · [Server-side validation](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/).
+
+## Google reCAPTCHA Enterprise
+
+The extension uses the Enterprise assessments API (also branded Google Cloud Fraud Defense), with a website Checkbox key. The site key and Google Cloud API key are distinct. Do not use a legacy SiteVerify secret.
+
+### 1. Choose a Google Cloud project
+
+Open the [project selector](https://console.cloud.google.com/projectselector2/home/dashboard), create or choose a project, and record the project ID (not the display name or numeric project number). Keep the same project selected throughout. Review billing and quota requirements.
+
+### 2. Enable the API
+
+Open [reCAPTCHA Enterprise API](https://console.cloud.google.com/apis/library/recaptchaenterprise.googleapis.com) and enable it in that project. The service name is recaptchaenterprise.googleapis.com.
+
+### 3. Create the website key
+
+Open [reCAPTCHA management](https://console.cloud.google.com/security/recaptcha). Create a key for Web, add the exact login hostname, and keep domain validation enabled. In the challenge options choose a Checkbox key. Do not choose a score-only or invisible key. Check the created key type and copy its Key ID, not a legacy secret.
+
+### 4. Create a Google Cloud API key
+
+Open [APIs & Services → Credentials](https://console.cloud.google.com/apis/credentials) in the same project. Choose Create credentials → API key. Restrict the key to reCAPTCHA Enterprise API. If the service is absent, return to step 2.
+
+Restrict application access to a stable server egress IP when available. HTTP referrer restrictions are not suitable for this backend call. In a test environment with dynamic egress, protect the key and restrict its API scope. Do not substitute OAuth credentials or service account JSON.
+
+### 5. Map the fields
+
+| Console field | Extension field |
+| --- | --- |
+| Project ID | RECAPTCHA_PROJECT_ID |
+| Website Checkbox Key ID | RECAPTCHA_SITE_KEY |
+| Google Cloud API key (private) | RECAPTCHA_API_KEY |
+| Login hostname | RECAPTCHA_HOSTNAME |
+| Minimum risk score | RECAPTCHA_MIN_SCORE (default 0.5, allowed 0.1–1.0 in 0.1 increments) |
+
+Start with the default threshold. The extension explicitly renders the checkbox with action LOGIN and submits an assessment with expectedAction LOGIN. It requires a valid token, matching hostname and action, and a finite score at or above the configured threshold.
+
+| Symptom | Check |
+| --- | --- |
+| Invalid key type | Web Checkbox key; not the API key or score key |
+| Domain error | Actual login hostname in the site key |
+| Frontend success, login denied | Enabled API, matching project, API key restrictions, quota, risk score |
+| Widget does not load | Browser access to Google and backend access to recaptchaenterprise.googleapis.com |
+
+[Create website keys](https://docs.cloud.google.com/recaptcha/docs/create-key-website) · [Checkbox integration](https://docs.cloud.google.com/recaptcha/docs/instrument-web-pages-with-checkbox) · [Create assessments](https://docs.cloud.google.com/recaptcha/docs/create-assessment-website) · [API keys](https://docs.cloud.google.com/docs/authentication/api-keys).
+
+## hCaptcha
+
+1. Register or sign in to the [dashboard](https://dashboard.hcaptcha.com/), then choose the applicable plan.
+2. Create a site in Sites, configure the real hostname, and copy the Sitekey.
+3. Obtain the verification Secret from the account's secret management settings. Rotating it can affect other applications using that secret.
+4. Check domain allowlisting in the site's settings. If enabled, include the login hostname and check detected-domain status.
+5. Enter the public UUID Sitekey and the matching private secret. Fixed test keys are not accepted.
+
+| Console field | Extension field |
+| --- | --- |
+| Sitekey | HCAPTCHA_SITE_KEY |
+| Secret (private) | HCAPTCHA_SECRET_KEY |
+
+Backend verification sends the expected sitekey and checks the Siteverify verdict. [Developer docs](https://docs.hcaptcha.com/) · [Domain allowlisting](https://docs.hcaptcha.com/domain-allowlisting).
+
+## Tencent Cloud CAPTCHA
+
+1. Choose the account region: [China](https://console.cloud.tencent.com/captcha) or [international](https://console.tencentcloud.com/captcha). Do not mix region-specific application IDs or API credentials.
+2. Activate CAPTCHA as applicable and create a Web application, set the business scenario and actual domain whitelist. Copy CaptchaAppId and AppSecretKey from the CAPTCHA list.
+3. In [CAM](https://console.cloud.tencent.com/cam/user), create a dedicated sub-account with only the necessary CAPTCHA verification permissions. Tencent's verification guide discusses QcloudCaptchaFullAccess; narrow permissions further when possible. Use the appropriate regional console.
+4. Create the API credentials in [API key management](https://console.cloud.tencent.com/cam/capi). Copy SecretId and SecretKey. These are separate from the CAPTCHA application's two credentials.
+5. Configure all fields. If interaction is required every time, review the application's security policy, choose a slider challenge and disable provider-side intelligent/no-interaction bypass where appropriate. The extension cannot infer physical interaction from a successful ticket.
+6. CaptchaAppId encrypted authentication (aidEncrypted) is not supported by this implementation. Do not enable it for this integration. The extension disables automatic checking and rejects disaster-recovery tickets and invalid verification results.
+
+| Console field | Extension field |
+| --- | --- |
+| Account region | TENCENT_REGION (cn or intl) |
+| CaptchaAppId (numeric application ID, not account APPID) | TENCENT_APP_ID |
+| AppSecretKey (private) | TENCENT_APP_SECRET |
+| API SecretId (private) | TENCENT_SECRET_ID |
+| API SecretKey (private) | TENCENT_SECRET_KEY |
+
+China uses TJCaptcha.js and captcha.tencentcloudapi.com; international uses TJNCaptcha-global.js and captcha.intl.tencentcloudapi.com. Both use DescribeCaptchaResult. Behind a proxy the backend uses the direct peer IP; verify that the actual network topology works. Reload the browser when changing region.
+
+[Quick start](https://cloud.tencent.com/document/product/1110/36839) · [Web integration](https://cloud.tencent.com/document/product/1110/36841) · [Verification API](https://cloud.tencent.com/document/product/1110/36926) · [CAM and verification](https://cloud.tencent.com/document/product/1110/75489) · [International Web](https://www.tencentcloud.com/document/product/1159/49680) · [International API](https://www.tencentcloud.com/document/api/1159/50367).
+
+## GeeTest GT4
+
+1. Follow the [GT4 getting-started guide](https://docs.geetest.com/gt4/overview/guide/beginner), complete registration and any applicable approval.
+2. In the product console create a Web business scenario using the fourth-generation CAPTCHA.
+3. Configure the appropriate policy and domains. Open deployment configuration/check to obtain that scenario's captcha_id and captcha_key.
+4. Enter the matching pair. Do not use GT3 credentials or keys from another scenario.
+
+| Console field | Extension field |
+| --- | --- |
+| captcha_id | GEETEST_ID |
+| captcha_key (private) | GEETEST_KEY |
+
+The backend uses the GT4 validation API and computes the HMAC-SHA256 sign_token using captcha_key. [GT4 integration handbook](https://docs.geetest.com/gt4/handbook/) · [Server integration](https://docs.geetest.com/gt4/deploy/server/).
+
+## Configure and test in CAPTCHA Plus
+
+1. Configure CAPTCHA_SETTINGS_DIR as a private persistent host directory, enable host authentication, sign in and open /captcha-settings/ (include BASE_PATH if set).
+2. Enter provider fields in the corresponding expandable panel. Saved secrets are not returned to the browser; leave blank to keep or explicitly clear them.
+3. Check configuration validates required fields and formats, not a real vendor response. The authenticated settings page does not yet run live vendor challenges.
+4. In an isolated test instance, select one provider, save and restart. Verify real HTTPS login, invalid/expired/replayed proofs, and normal session creation before enabling it in production.
+5. Back up settings.sqlite and settings.key as a unit while stopped, keep host recovery access, then configure the production instance. All selected providers are mandatory. Saving takes effect after restart.
+
+See [environment options](../.env.example). Persisted settings override the environment defaults. Vendor scripts run in the public login document, so trust the provider. A successful client callback alone does not grant access, and provider failures do not automatically bypass verification.
+
+If login fails after a change, use host access to stop the service, restrict access to a trusted network, and restore a known-good complete configuration backup. Never remove authentication or delete the encryption key on a public instance. See the [installation and recovery guide](../README.md).
