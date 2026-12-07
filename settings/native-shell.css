@@ -141,3 +141,11 @@ button:focus-visible,a:focus-visible{outline:2px solid var(--primary);outline-of
   .console-layout .plus-security-footer-row>.ant-space{margin-left:auto}
 }
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+
+/* One credential field for every settings category and the global save action. */
+.console-global-auth{display:grid;grid-template-columns:minmax(150px,1fr) minmax(180px,320px);align-items:center;gap:7px 14px;margin-bottom:12px;padding-bottom:12px;border-bottom:1px solid var(--border)}
+.console-global-auth label{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:600}
+.console-global-auth label svg{color:var(--primary);flex:none}
+.console-global-auth .plus-security-muted{grid-column:1/-1}
+.console-save-reason{font-size:12px;color:var(--text-dark);margin-bottom:9px}
+@media(max-width:600px){.console-global-auth{grid-template-columns:minmax(0,1fr);gap:5px;margin-bottom:8px;padding-bottom:8px}.console-global-auth .plus-security-muted{font-size:11px}}

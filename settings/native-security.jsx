@@ -6,6 +6,7 @@ import { Alert, Button, Checkbox, Collapse, Input, QRCode, Radio, Select, Space,
 import { Secret, TOTP } from 'otpauth'
 import NativeTest from './native-test.jsx'
 import {Glyph, sections, Overview} from './console-ui.jsx'
+import { deploymentDescriptions } from './deployment-descriptions.js'
 
 
 import { providers, providerFields, emailFields, requiresTotpConfirmation, validTotpProof, providerProgress } from '../ui/security-form-fields.js'
@@ -136,9 +137,17 @@ export default function SecuritySettings ({lang}) {
   const emailReady = !!emailEnrollment && /^[0-9]{6}$/.test(emailProof)
   const needsTotpProof = requiresTotpConfirmation(data?.policy, patch)
   const dirty = Object.keys(patch).length > 0
-  const canSave = !!data && dirty && !busy && !nativeSdkLoaded && !!password && !restoreRequirements && (!whitelistEnabled || (ipSourceReady && whitelistEntries.length > 0)) && (!selectedProviders.includes('tianai') || !invalidTianai) &&
-    (!mfaEnabled || policy.ENABLE_EMAIL_2FA === '1' || policy.ENABLE_TOTP === '1') && (!needsEmailProof || emailReady) &&
-    (!needsTotpProof || (validTotpProof(totpProof) && (!Object.hasOwn(patch, 'TOTP_SECRET') || !!enrollmentUri)))
+  const saveBlock = !data || !dirty ? '' : nativeSdkLoaded
+    ? t('Reload the page after commercial testing before making changes.', '商业验证码测试后请刷新页面再修改。')
+    : restoreRequirements ? t('Complete or cancel the restore first.', '请先完成或取消配置恢复。')
+    : !password ? t('Enter your current login password below to save all changes.', '请在下方输入当前登录密码，即可一次保存所有修改。')
+    : whitelistEnabled && (!ipSourceReady || !whitelistEntries.length) ? t('Complete the IP whitelist and trusted IP source in Access protection.', '请在访问防护中完善 IP 白名单和可信 IP 来源。')
+    : selectedProviders.includes('tianai') && invalidTianai ? t('Select at least one Tianai verification type.', '请至少选择一种天爱验证码。')
+    : mfaEnabled && policy.ENABLE_EMAIL_2FA !== '1' && policy.ENABLE_TOTP !== '1' ? t('Select at least one second factor.', '请选择至少一种二次验证方式。')
+    : needsEmailProof && !emailReady ? t('Complete email binding in Two-factor authentication.', '请在二次验证栏目完成邮箱绑定。')
+    : needsTotpProof && (!validTotpProof(totpProof) || (Object.hasOwn(patch, 'TOTP_SECRET') && !enrollmentUri)) ? t('Complete authenticator enrollment in Two-factor authentication.', '请在二次验证栏目完成身份验证器绑定。')
+    : ''
+  const canSave = !!data && dirty && !busy && !saveBlock
   const resetField = key => {
     if (emailFields.some(([field]) => field === key)) {
       setEmailEnrollment(null)
@@ -292,7 +301,9 @@ export default function SecuritySettings ({lang}) {
       const detail = await response.json().catch(() => null)
       setMessage({
         type: 'error',
-        text: detail?.error === 'invalid-ip-whitelist'
+        text: detail?.error === 'incorrect-password' ? t('Incorrect administrator password. Please try again.', '管理员密码不正确，请重新输入。')
+          : detail?.error === 'reauth-rate-limited' ? t('Too many authentication attempts. Try again in one minute.', '验证次数过多，请一分钟后重试。')
+          : detail?.error === 'invalid-ip-whitelist'
           ? t('Invalid IP whitelist or missing trusted IP source. Check the addresses and server configuration.', 'IP 白名单地址或网段不合法，或服务器未配置可信 IP 来源，请检查后重试。')
           : detail?.error === 'tianai-not-configured'
             ? t('Tianai runtime unavailable. Check the built-in runtime or external service.', '天爱运行环境不可用，请检查内置组件或外部服务。')
@@ -439,11 +450,7 @@ export default function SecuritySettings ({lang}) {
           {data && (
             <>
               {activeSection==='overview'&&<><Overview data={data} t={t} navigate={navigate}/><Alert className='console-guidance' type='info' showIcon message={t('Changes apply to the next login immediately.', '保存后立即生效，下次登录采用新验证策略。')} description={t('Sensitive changes require the administrator password. New email and authenticator bindings require proof. Keep host recovery access.', '敏感操作需要当前管理员密码，新增邮箱及身份验证器绑定须验证。请保留主机恢复权限。')}/></>}
-              <section className='plus-security-section console-credentials' hidden={activeSection==='overview'}>
-                <div className='plus-security-heading'><h3><Glyph name='key'/>{t('Confirm administrator credentials','确认管理员凭据')}</h3></div>
-                <Input.Password aria-label={t('Current Electerm password','当前 Electerm 登录密码')} autoComplete='current-password' value={password} onChange={e=>setPassword(e.target.value)} disabled={busy||nativeSdkLoaded} />
-                <p className='plus-security-muted'>{t('Required for saving, SMTP tests, revealing saved secrets and recovery code replacement.','保存配置、SMTP 测试、显示已保存密钥及替换恢复码时需要当前密码。')}</p>
-              </section>
+
 
               <section className='plus-security-section' hidden={activeSection!=='network'}>
                 <div className='plus-security-heading'>
@@ -655,7 +662,7 @@ export default function SecuritySettings ({lang}) {
               <section className='plus-security-section' hidden={activeSection!=='deployment'}>
                 <div className='plus-security-heading'><h3>{t('Host settings','宿主启动参数')}</h3><Tag>{t('Read only','只读')}</Tag></div>
                 <p className='plus-security-muted'>{t('Change these parameters on the host. Private paths and credentials are hidden.','这些参数需在宿主修改，私有路径和密钥不会显示。')}</p>
-                <div className='plus-security-grid'>{Object.entries(data.deployment||{}).map(([key,item])=><div className='plus-security-field' key={key}><label>{key}</label><Input aria-label={key} readOnly value={Object.hasOwn(item,'value')?item.value||t('Unset','未设置'):item.configured?t('Configured (hidden)','已配置（隐藏）'):t('Unset','未设置')}/></div>)}</div>
+                <div className='plus-security-grid'>{Object.entries(data.deployment||{}).map(([key,item])=><div className='plus-security-field' key={key}><label>{key}</label><Input aria-label={key} readOnly value={Object.hasOwn(item,'value')?item.value||t('Unset','未设置'):item.configured?t('Configured (hidden)','已配置（隐藏）'):t('Unset','未设置')}/><span className='plus-security-field-meta'>{deploymentDescriptions[key] && t(...deploymentDescriptions[key])}</span></div>)}</div>
                 <div className='plus-security-heading'><h3>{t('Tianai runtime','天爱运行环境')}</h3><Tag>{data.tianaiService?.mode==='embedded'?(data.tianaiService.running?t('Running','运行中'):t('Not running','未运行')):t('External','外部服务')}</Tag></div>
                 <p className='plus-security-muted'>{t('Managed Java starts on demand and stops after five minutes without provider activity. Reload to check current status.','内置 Java 按需启动，五分钟无厂商操作后自动释放。刷新配置可查看最新状态。')}</p>
               </section>
@@ -683,6 +690,12 @@ export default function SecuritySettings ({lang}) {
             </>
           )}
           <div className='plus-security-footer'>
+            {data && <div className='console-global-auth'>
+              <label htmlFor='global-admin-password'><Glyph name='key' size={16}/><span>{t('Current Electerm password','当前 Electerm 登录密码')}</span></label>
+              <Input.Password id='global-admin-password' aria-label={t('Current Electerm password','当前 Electerm 登录密码')} autoComplete='current-password' value={password} onChange={e=>setPassword(e.target.value)} disabled={busy||nativeSdkLoaded} placeholder={t('Enter once for all sections','输入一次，适用于所有栏目')} />
+              <span className='plus-security-muted'>{t('Shared by all sections. Save all drafts together; the password is cleared after saving.','所有栏目共用此密码，一次保存全部草稿；保存成功后自动清空密码。')}</span>
+            </div>}
+            {saveBlock && <div className='console-save-reason' role='status'>{saveBlock}</div>}
             {message && <Alert type={message.type} showIcon message={message.text} />}
             <div className='plus-security-footer-row'>
               <span className='plus-security-muted'><span className={'console-dirty-dot '+(dirty?'dirty':'')}/>{dirty ? t('Unsaved changes · '+Object.keys(patch).length, '有未保存的修改 · '+Object.keys(patch).length) : t('No unsaved changes', '暂无未保存修改')}</span>
