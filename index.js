@@ -51,7 +51,9 @@ export function createExtension (env = process.env, options) {
         return store.consumeTotpStep(secret, step)
       } finally { store.close() }
     }
-    return { env: effective, revision, whitelist: createIpWhitelist(effective, ipSource), mfa: createLoginMfa(effective, { ...options, securityState, consumeRecoveryCode, consumeTotpStep }) }
+    const mfa = createLoginMfa(effective, { ...options, securityState, consumeRecoveryCode, consumeTotpStep })
+    if (mfa.totp && revision === null) throw new Error('TOTP requires persistent CAPTCHA_SETTINGS_DIR')
+    return { env: effective, revision, whitelist: createIpWhitelist(effective, ipSource), mfa }
   }
   let current = prepare(managed.env, managed.revision)
   const managedMode = managed.revision !== null
@@ -66,7 +68,7 @@ export function createExtension (env = process.env, options) {
     ipStatus: req => ({ source: ipSource.mode, currentIp: ipSource.resolve(req), matched: !!current.whitelist.matches(req) }),
     testEngine: effective => createLoginMfa(effective, {...options, securityState: { usedProofs: securityState.usedProofs }}),
     tianaiMode: local ? 'managed' : 'external',
-    tianaiStatus:()=>local?{mode:'embedded',available:existsSync(jar)&&!!findJava()}:{mode:'external',available:!!bootstrap.TIANAI_TOKEN||!!options.tianaiProvider},
+    tianaiStatus:()=>local?{mode:'embedded',available:existsSync(jar)&&!!findJava(),running:local.running()}:{mode:'external',available:!!bootstrap.TIANAI_TOKEN||!!options.tianaiProvider},
     activate: next => { guard.configure(next.env); current = next }
   }
   return {

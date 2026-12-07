@@ -10,6 +10,7 @@ import QRCode from 'qrcode'
 import { loginGuardDefaults } from './login-guard.js'
 import { credentialStatus, savedCommercialCredentials } from './credential-status.js'
 import { sendSmtpTest, smtpFailure } from '../smtp.js'
+import { deploymentFieldStatus } from './deployment-fields.js'
 import { parseCaptchaTypes } from '../captcha/types.js'
 
 const route = '/captcha-settings'
@@ -121,7 +122,7 @@ export function mountSettings (app, requireSession, bootstrap, runtime, options 
     }
     for (const key of ['ENABLE_TOTP','ENABLE_EMAIL_2FA','ENABLE_IP_WHITELIST']) settings[key] = enabled(settings[key]) ? '1' : '0'
     const runningRevision = runtime.revision()
-    return { credentialStatus:credentialStatus(bootstrap,value), ipStatus:runtime.ipStatus(req), revision, runningRevision, restartRequired: revision !== runningRevision, settings, configuredSecrets, hasPrevious: store.hasPrevious(), tianaiConfigured: runtime.tianaiMode === 'managed' || !!bootstrap.TIANAI_TOKEN, tianaiMode: runtime.tianaiMode, tianaiService:runtime.tianaiStatus(), recoveryCount: store.recoveryCount(), authEnabled: true }
+    return { deployment:deploymentFieldStatus(bootstrap), credentialStatus:credentialStatus(bootstrap,value), ipStatus:runtime.ipStatus(req), revision, runningRevision, restartRequired: revision !== runningRevision, settings, configuredSecrets, hasPrevious: store.hasPrevious(), tianaiConfigured: runtime.tianaiMode === 'managed' || !!bootstrap.TIANAI_TOKEN, tianaiMode: runtime.tianaiMode, tianaiService:runtime.tianaiStatus(), recoveryCount: store.recoveryCount(), authEnabled: true }
   }
   function candidate (store, body) {
     const current = store.read()

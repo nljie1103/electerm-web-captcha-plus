@@ -61,6 +61,9 @@ test('settings requires host auth; CSRF, wrong password, bad keys and concurrent
   assert.match(await page.text(),/CAPTCHA Plus/)
   const snap=await(await f.req('/captcha-settings/api')).json()
   assert.equal(snap.revision,0)
+  assert.deepEqual(snap.deployment.SERVER_PASS,{configured:true,hostOnly:true})
+  assert.equal(snap.deployment.CAPTCHA_SETTINGS_DIR.value,undefined)
+  assert.equal(JSON.stringify(snap.deployment).includes(password),false)
   const patch={CAPTCHA_TYPE:'image,altcha',GEETEST_KEY:'fixture-private-provider-secret'}
   const body={revision:0,patch,password}
   assert.equal((await f.req('/captcha-settings/api/save',body,{origin:'https://other.example'})).status,403)

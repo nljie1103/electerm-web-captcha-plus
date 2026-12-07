@@ -1,6 +1,6 @@
 {
   "name": "electerm-web-captcha-plus",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "private": true,
   "type": "module",
   "description": "Multi-provider CAPTCHA, email OTP and TOTP login extension for Electerm Web",
@@ -13,7 +13,8 @@
     "prepare": "npm run build",
     "test": "node --test test/*.test.js",
     "test:browser": "node --test test/browser.js",
-    "setup": "node scripts/install-runtime.js"
+    "setup": "node scripts/install-runtime.js",
+    "test:runtime": "node test/runtime-lifecycle.js"
   },
   "dependencies": {
     "altcha": "3.8.0",

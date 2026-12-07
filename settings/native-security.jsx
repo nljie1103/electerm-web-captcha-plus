@@ -652,6 +652,13 @@ export default function SecuritySettings ({lang}) {
                 <Button disabled={busy || data.restartRequired || data.policy.ENABLE_TOTP !== '1' || dirty || !password || !validTotpProof(recoveryProof)} onClick={generateRecovery}>{t('Generate / replace recovery codes', '生成 / 替换恢复码')}</Button>
                 {recoveryCodes.length > 0 && <Alert type='warning' message={t('Copy these codes now; shown once and each works once.', '请立即保存恢复码，仅展示一次，每个仅可使用一次。')} description={<pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{recoveryCodes.join(String.fromCharCode(10))}</pre>} />}
               </section>
+              <section className='plus-security-section' hidden={activeSection!=='deployment'}>
+                <div className='plus-security-heading'><h3>{t('Host settings','宿主启动参数')}</h3><Tag>{t('Read only','只读')}</Tag></div>
+                <p className='plus-security-muted'>{t('Change these parameters on the host. Private paths and credentials are hidden.','这些参数需在宿主修改，私有路径和密钥不会显示。')}</p>
+                <div className='plus-security-grid'>{Object.entries(data.deployment||{}).map(([key,item])=><div className='plus-security-field' key={key}><label>{key}</label><Input aria-label={key} readOnly value={Object.hasOwn(item,'value')?item.value||t('Unset','未设置'):item.configured?t('Configured (hidden)','已配置（隐藏）'):t('Unset','未设置')}/></div>)}</div>
+                <div className='plus-security-heading'><h3>{t('Tianai runtime','天爱运行环境')}</h3><Tag>{data.tianaiService?.mode==='embedded'?(data.tianaiService.running?t('Running','运行中'):t('Not running','未运行')):t('External','外部服务')}</Tag></div>
+                <p className='plus-security-muted'>{t('Managed Java starts on demand and stops after five minutes without provider activity. Reload to check current status.','内置 Java 按需启动，五分钟无厂商操作后自动释放。刷新配置可查看最新状态。')}</p>
+              </section>
               <section className='plus-security-section' hidden={activeSection!=='audit'}>
                 <div className='plus-security-heading'><h3>{t('Security audit and recovery', '安全审计与配置恢复')}</h3></div>
                 <p className='plus-security-muted'>{t('Saved revision', '已保存版本')}: {data.revision} · {t('Running revision', '运行版本')}: {data.runningRevision}</p>

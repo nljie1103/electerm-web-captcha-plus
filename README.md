@@ -4,7 +4,7 @@
 
 An independent login-verification extension for the original [Electerm Web](https://github.com/electerm/electerm-web). Based on the official [login MFA example](https://github.com/electerm/electerm-web-login-mfa) and the evolved CAPTCHA modules of [Electerm Web Plus](https://github.com/nljie1103/electerm-web-plus).
 
-**v0.5.1 development preview — Plus .72 login-security updates, independent lightweight deployment.** No changes to the host authentication source or renderer are required. The extension supplies a bilingual form through the official login-extension API. It does not implement multi-user accounts or replace the terminal UI.
+**v0.5.2 development preview — Plus .72 login-security updates, independent lightweight deployment.** No changes to the host authentication source or renderer are required. The extension supplies a bilingual form through the official login-extension API. It does not implement multi-user accounts or replace the terminal UI.
 
 ## Providers
 
@@ -31,7 +31,7 @@ Requires Node.js 24+ and a built Electerm Web checkout supporting the official l
 Stop the host and back up its configuration, then run beside the host checkout:
 
 ```sh
-git clone --branch v0.5.1 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git && cd electerm-web-captcha-plus && npm ci --include=dev && node scripts/manage-host.js install /absolute/path/to/electerm-web
+git clone --branch v0.5.2 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git && cd electerm-web-captcha-plus && npm ci --include=dev && node scripts/manage-host.js install /absolute/path/to/electerm-web
 ```
 
 Replace the last path. The installer creates a registration file only when host `config.js` is absent. Existing custom files are preserved; in that case register manually, retaining unrelated extensions:
@@ -43,7 +43,7 @@ export const extensions = [createExtension()]
 
 Keep host `ENABLE_AUTH=1`, a strong private `SERVER_PASS`, and HTTPS `PUBLIC_ORIGIN`. Restart the host and open the settings page. See [.env.example](.env.example) for configuration.
 
-To upgrade, stop the host, back up the database and key, and run `git fetch --tags && git checkout v0.5.1 && npm ci --include=dev` in the existing extension directory before restarting. To uninstall, run `node scripts/manage-host.js uninstall /absolute/path/to/electerm-web`. It removes only its own generated registration; custom configurations require manual removal of this extension entry. Data and keys are preserved. Extension protections cease after host restart; retain host authentication and controlled access.
+To upgrade, stop the host, back up the database and key, and run `git fetch --tags && git checkout v0.5.2 && npm ci --include=dev` in the existing extension directory before restarting. To uninstall, run `node scripts/manage-host.js uninstall /absolute/path/to/electerm-web`. It removes only its own generated registration; custom configurations require manual removal of this extension entry. Data and keys are preserved. Extension protections cease after host restart; retain host authentication and controlled access.
 
 Java is optional. Installation no longer downloads a runtime. Before enabling Tianai, install Java 21+ or run `npm run setup` to prepare a checksum-verified private runtime. The bundled service starts when Tianai is enabled or tested. No separate container is needed. Native image/legacy slider rendering requires compatible canvas binaries and fonts. See the [Tianai guide](services/tianai/README.md).
 
@@ -66,7 +66,7 @@ Back up the directory as a unit while the host is stopped: `settings.sqlite` and
 - Challenges and receipts are short-lived, source-bound and single-use. Browser batches additionally use a separate HttpOnly cookie; this cookie does not authorize HTTP or WebSocket.
 - Third-party CAPTCHA scripts run in the login document and must be trusted. The authenticated UI is loaded in a fresh document after vendor-script login; this is not isolation from the vendor script during login.
 - Provider credentials stay in server configuration. Configure real domains, keys, HTTPS and a private recovery route before enabling commercial providers. Never use test keys for production protection.
-- Challenge state and rate limits are process-local; TOTP replay state persists with managed settings, otherwise it is process-local; clustering, production load and real vendor services are not certified. Keep host recovery access. The optional visual settings page supports encrypted persisted configuration and recovery codes. A native settings-menu extension API is not yet available in the host; the page uses a separate same-origin URL.
+- Challenge state and rate limits are process-local; TOTP requires persistent managed settings and persists replay state; clustering, production load and real vendor services are not certified. Keep host recovery access. The optional visual settings page supports encrypted persisted configuration and recovery codes. A native settings-menu extension API is not yet available in the host; the page uses a separate same-origin URL.
 - Host security is separate from this extension. The upstream lock file at the tested commit required a glob lock regeneration in the isolated fixture; no host source patches were made.
 
 ## Tests
@@ -76,6 +76,12 @@ Set `ELECTERM_WEB_DIR` to a built compatible checkout. Run `npm test` and `npm r
 ## License and credits
 
 MIT, preserving the original Electerm MFA example license. The local Tianai browser SDK retains its upstream license in [assets/tianai/LICENSE](assets/tianai/LICENSE). The original authentication contribution was [electerm-web#39](https://github.com/electerm/electerm-web/pull/39); the official extension API was introduced in [#41](https://github.com/electerm/electerm-web/pull/41).
+
+## v0.5.2 — Runtime and persistent security
+
+TOTP now requires persistent private settings storage; the normal host installation creates it automatically. Programmatic callers must explicitly provide CAPTCHA_SETTINGS_DIR. The managed Tianai Java service shuts down after five minutes without provider activity, then restarts on the next request. A read-only Deployment page shows allowlisted host settings and runtime status without exposing passwords, tokens or private paths. An optional real Java lifecycle test is available via `npm run test:runtime`.
+
+Session revocation, continuous IP validation for whitelist-authenticated sessions, and coordination with the host's fixed login backoff still require host support. See the [upstream interface proposal](docs/host-extension-api.md). The proposal is not an available host API.
 
 ## v0.5.1 — Security console UI
 

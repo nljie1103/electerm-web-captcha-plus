@@ -1,6 +1,7 @@
 import React from 'react'
 
 const paths = {
+  deployment: <><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 17.5h.01M11 7.5h6M11 17.5h6"/></>,
   overview: <><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></>,
   captcha: <><path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/><path d="m9 12 2 2 4-4"/></>,
   mfa: <><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/></>,
@@ -21,7 +22,8 @@ export const sections = [
   ['captcha','CAPTCHA','人机验证','Configure and test verification providers','配置并测试验证码平台'],
   ['mfa','Two-factor authentication','二次验证','Manage email, authenticator and recovery codes','管理邮箱、身份验证器与恢复码'],
   ['network','Access protection','访问防护','Manage trusted IP addresses and login limits','管理可信 IP 与登录失败限制'],
-  ['audit','Audit & recovery','审计与恢复','Review security events and restore previous settings','查看安全事件与恢复历史配置']
+  ['audit','Audit & recovery','审计与恢复','Review security events and restore previous settings','查看安全事件与恢复历史配置'],
+  ['deployment','Deployment','部署环境','Inspect host settings and runtime status','查看主机配置与运行状态']
 ]
 export function Overview({data,t,navigate}) {
   const policy=data.policy

@@ -191,6 +191,11 @@ test('native host session opens visual settings, saves multiple providers and ac
   await page.getByRole('heading',{name:'Login security',exact:true}).waitFor({timeout:15000})
   await page.locator('.console-metric').first().waitFor()
   assert.equal(await page.locator('.console-metric').count(),4)
+  await navigate('Deployment')
+  assert.equal(await page.getByRole('textbox',{name:'SERVER_PASS',exact:true}).inputValue(),'Configured (hidden)')
+  assert.equal(await page.getByRole('textbox',{name:'CAPTCHA_SETTINGS_DIR',exact:true}).inputValue(),'Configured (hidden)')
+  assert.equal(await page.getByRole('textbox',{name:'SERVER_PASS',exact:true}).getAttribute('readonly'),'')
+
   await navigate('CAPTCHA')
   const providerSelect=page.getByRole('combobox',{name:'CAPTCHA providers',exact:true})
   await providerSelect.click()

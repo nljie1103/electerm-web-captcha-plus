@@ -5,6 +5,8 @@ import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { makeCaptcha } from '../login-captcha.js'
 import { TOTP, Secret } from 'otpauth'
 import { host } from './host.js'
@@ -24,6 +26,10 @@ async function fixture (t, options, overrides) {
   await once(server, 'listening')
   const port = server.address().port
   const settings = { ...env, PORT: port, ...overrides }
+  if (settings.ENABLE_TOTP === '1') {
+    settings.CAPTCHA_SETTINGS_DIR = await mkdtemp(join(tmpdir(),'ext-auth-totp-'))
+    t.after(()=>rm(settings.CAPTCHA_SETTINGS_DIR,{recursive:true,force:true}))
+  }
   const { login } = createExtension(settings, options)
   const auth = createBrowserAuth(settings, '/app', { loginExtension: login })
   const { getWss } = expressWs(app, server, { wsOptions: { verifyClient: auth.verifyClient } })
@@ -67,6 +73,7 @@ const currentTotp = () => testTotp.generate()
 test('TOTP matches RFC 6238 SHA-1 test vector (six digits)', () => {
   assert.equal(testTotp.generate({ timestamp: 59000 }), '287082')
   assert.throws(() => createExtension({ ...env, ...totpEnv, TOTP_SECRET: 'ABC' }), /TOTP_SECRET/)
+  assert.throws(() => createExtension({ ...env, ...totpEnv }), /persistent CAPTCHA_SETTINGS_DIR/)
   assert.throws(() => createExtension({ ...env, ...totpEnv, ENABLE_AUTH: '' }), /ENABLE_AUTH/)
   assert.throws(() => createExtension({ ...env, ENABLE_EMAIL_2FA: 'true' }), /SMTP_HOST/)
   assert.throws(() => createExtension({ ...env, CAPTCHA_TYPE: 'unknown' }), /CAPTCHA_TYPE/)

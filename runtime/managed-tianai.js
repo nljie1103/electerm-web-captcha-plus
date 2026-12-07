@@ -4,19 +4,33 @@ import { readFileSync } from 'node:fs'
 import { findJava, jar } from './java.js'
 import { createTianai } from '../captcha/tianai.js'
 import { tianaiTypes } from '../captcha/tianai-policy.js'
-export function createManagedTianai () {
+export function createManagedTianai ({ idleMs = 5 * 60 * 1000 } = {}) {
   let child, adapter, starting, lastFailure=0
   let closed=false
+  let idleTimer, active=0
+  function releaseChild () {
+    adapter=null
+    if(child){const proc=child;child=null;proc.stdin.end();proc.kill()}
+  }
+  function clearIdle(){clearTimeout(idleTimer);idleTimer=null}
+  function scheduleIdle(){
+    clearIdle()
+    if(closed||active||starting||!child)return
+    idleTimer=setTimeout(()=>{if(!active&&!starting)releaseChild()},idleMs)
+    idleTimer.unref()
+  }
+  function running(){return !!child && child.exitCode===null && !child.killed}
   function stop () {
     closed=true
-    adapter=null
-    if(child){child.stdin.end();child.kill();child=null}
+    clearIdle()
+    releaseChild()
   }
   async function ensure () {
     if(closed)throw new Error('Tianai stopped')
-    if(adapter&&child&&child.exitCode===null&&!child.killed)return adapter
+    if(adapter&&running()){scheduleIdle();return adapter}
     if(starting)return starting
     if(Date.now()-lastFailure<5000)throw new Error('Tianai startup cooling down')
+    clearIdle()
     starting=(async()=>{
       const java=findJava()
       if(!java)throw new Error('Tianai runtime missing; run npm run setup')
@@ -48,8 +62,12 @@ export function createManagedTianai () {
       // The parent pipe also closes on abrupt parent death.
       proc.unref();proc.stdin.unref?.();proc.stdout.unref?.();proc.stderr.unref?.()
       return adapter
-    })().catch(err=>{lastFailure=Date.now();if(child){child.stdin.end();child.kill();child=null}adapter=null;throw err}).finally(()=>{starting=null})
+    })().catch(err=>{lastFailure=Date.now();if(child){child.stdin.end();child.kill();child=null}adapter=null;throw err}).finally(()=>{starting=null;scheduleIdle()})
     return starting
   }
-  return {ensure,stop,generate:async type=>(await ensure()).generate(type),verify:async(id,proof)=>{const active=adapter;if(!active||!child||child.exitCode!==null)return false;return active.verify(id,proof)}}
+  async function use(fn){
+    active++;clearIdle()
+    try{return await fn()}finally{active--;scheduleIdle()}
+  }
+  return {ensure,stop,running,generate:type=>use(async()=> (await ensure()).generate(type)),verify:(id,proof)=>use(async()=>{const current=adapter;if(!current||!running())return false;return current.verify(id,proof)})}
 }
