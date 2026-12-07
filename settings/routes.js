@@ -13,7 +13,7 @@ import { sendSmtpTest, smtpFailure } from '../smtp.js'
 import { parseCaptchaTypes } from '../captcha/types.js'
 
 const route = '/captcha-settings'
-const files = Object.fromEntries(['index.html', 'settings.js', 'settings.css', 'fields.js'].map(name => [name, fileURLToPath(new URL(name, import.meta.url))]))
+const files = Object.fromEntries(['native.html', 'native.js', 'native.css'].map(name => [name, fileURLToPath(new URL(name, import.meta.url))]))
 const secrets = new Set(['SMTP_PASS', 'TOTP_SECRET', 'TENCENT_SECRET_KEY', 'TENCENT_SECRET_ID', 'TENCENT_APP_SECRET', 'GEETEST_KEY', 'TURNSTILE_SECRET_KEY', 'HCAPTCHA_SECRET_KEY', 'RECAPTCHA_API_KEY'])
 const defaults = { ...loginGuardDefaults, ENABLE_IP_WHITELIST:'0', IP_WHITELIST:'', CAPTCHA_TYPE: 'none', TIANAI_TYPE: 'SLIDER', TIANAI_MODE: 'random', TENCENT_REGION: 'cn', ENABLE_EMAIL_2FA: '0', SMTP_PORT: '587', ENABLE_TOTP: '0', MFA_MODE: 'all', RECAPTCHA_MIN_SCORE: '0.5' }
 const digest = value => createHash('sha256').update(value).digest()
@@ -67,7 +67,7 @@ export function mountSettings (app, requireSession, bootstrap, runtime, options 
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer',
       'X-Frame-Options': 'DENY',
-      'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-src 'self'; frame-ancestors 'none'"
+      'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-src 'self'; frame-ancestors 'none'"
     })
     next()
   }
@@ -105,7 +105,7 @@ export function mountSettings (app, requireSession, bootstrap, runtime, options 
     }
     for (const key of ['ENABLE_TOTP','ENABLE_EMAIL_2FA','ENABLE_IP_WHITELIST']) settings[key] = enabled(settings[key]) ? '1' : '0'
     const runningRevision = runtime.revision()
-    return { credentialStatus:credentialStatus(bootstrap,value), ipStatus:runtime.ipStatus(req), revision, runningRevision, restartRequired: revision !== runningRevision, settings, configuredSecrets, hasPrevious: store.hasPrevious(), tianaiConfigured: runtime.tianaiMode === 'managed' || !!bootstrap.TIANAI_TOKEN, tianaiMode: runtime.tianaiMode, recoveryCount: store.recoveryCount(), authEnabled: true }
+    return { credentialStatus:credentialStatus(bootstrap,value), ipStatus:runtime.ipStatus(req), revision, runningRevision, restartRequired: revision !== runningRevision, settings, configuredSecrets, hasPrevious: store.hasPrevious(), tianaiConfigured: runtime.tianaiMode === 'managed' || !!bootstrap.TIANAI_TOKEN, tianaiMode: runtime.tianaiMode, tianaiService:runtime.tianaiStatus(), recoveryCount: store.recoveryCount(), authEnabled: true }
   }
   function candidate (store, body) {
     const current = store.read()
@@ -131,9 +131,9 @@ export function mountSettings (app, requireSession, bootstrap, runtime, options 
   const base = (bootstrap.BASE_PATH || '').replace(/\/$/, '')
   app.get(route, ...protect, (req,res) => {
     if (!req.path.endsWith('/')) return res.redirect(302, base + route + '/')
-    res.sendFile(files['index.html'])
+    res.sendFile(files['native.html'])
   })
-  for (const name of ['settings.js','settings.css','fields.js']) app.get(route+'/'+name, ...protect, (req,res) => res.sendFile(files[name]))
+  for (const name of ['native.js','native.css']) app.get(route+'/'+name, ...protect, (req,res) => res.sendFile(files[name]))
   app.get(route+'/api', ...protect, (req,res) => {
     let store
     try { store=open(); res.json(snapshot(store,req)) } catch { err(res,503,'storage-unavailable') } finally { store?.close() }
@@ -242,8 +242,9 @@ export function mountSettings (app, requireSession, bootstrap, runtime, options 
     try {
       const result=await enrollment.start(req,req.body.revision,effective)
       if (result.status!==200) return err(res.set('Retry-After','60'),result.status,'email-rate-limited')
+      try{const a=open();try{a.recordAudit('email-enrollment-send',req.body.revision)}finally{a.close()}}catch{}
       res.json({id:result.id,expiresIn:result.expiresIn})
-    } catch { err(res,503,'email-unavailable') }
+    } catch(e) { err(res,503,smtpFailure(e)) }
   })
   app.post(route+'/api/save', ...protect, reauthorize, proofLimit, async (req,res) => {
     let store
@@ -265,6 +266,7 @@ export function mountSettings (app, requireSession, bootstrap, runtime, options 
       if (restore) store.restore(body.revision)
       else store.save(body.revision,body.patch)
       runtime.activate(next)
+      if(needsEmailEnrollment(before,effective)){try{store.recordAudit('email-enrollment-verified',store.read().revision)}catch{}}
       enrollment.clear()
       tests.clear()
       res.json(snapshot(store,req))

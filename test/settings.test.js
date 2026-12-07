@@ -52,7 +52,7 @@ test('settings requires host auth; CSRF, wrong password, bad keys and concurrent
   const dir=await temporary(t)
   const f=await fixture(t,dir)
   assert.equal((await f.req('/captcha-settings/')).status,401)
-  assert.equal((await f.req('/captcha-settings/settings.js')).status,401)
+  assert.equal((await f.req('/captcha-settings/native.js')).status,401)
   const login=await f.req('/api/login',{password})
   assert.equal(login.status,200);f.setCookie(login)
   const page=await f.req('/captcha-settings/')

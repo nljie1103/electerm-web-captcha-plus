@@ -1,7 +1,6 @@
-import WaitingCard from './waiting-card.jsx'
 import React from './host.js'
+import CaptchaStatus from './captcha-status.jsx'
 import { useEffect, useRef, useState } from './host.js'
-import { Spin } from './host.js'
 
 let loadingSdk
 let loadedRegion
@@ -79,7 +78,7 @@ export default function TencentCaptcha ({ challenge, lang, disabled, onProof, on
   }, [challenge, lang])
   return (
     <div className='plus-tencent-native' inert={disabled ? true : undefined}>
-      {busy && <WaitingCard type={'tencent'} lang={lang} state='loading'/>}
+      {busy && <CaptchaStatus type={'tencent'} lang={lang} state='loading' />}
       <div className='plus-tencent-embed' ref={root} />
     </div>
   )

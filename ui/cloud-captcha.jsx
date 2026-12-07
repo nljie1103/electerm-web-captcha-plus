@@ -1,7 +1,9 @@
 import React from './host.js'
+import CaptchaStatus from './captcha-status.jsx'
 import { useEffect, useMemo, useRef, useState } from './host.js'
-import WaitingCard from './waiting-card.jsx'
-import { Button, assetUrl } from './host.js'
+import { Button } from './host.js'
+import { CheckCircleOutlined, SafetyOutlined, CloseOutlined } from './icons.jsx'
+import { assetUrl } from './host.js'
 
 // Tianai/Tencent/GeeTest retain opaque-origin frames. Only the native
 // provider challenge is visible; the hosted wrapper is transparent.
@@ -92,7 +94,7 @@ export default function CloudCaptcha ({ challenge, lang, disabled, onProof, onEr
   handlers.current = { onProof, onError, onRefresh }
   useEffect(() => {
     setFailed(false)
-    setLoading(true)
+    setLoading(local)
     setOpened(false)
     const receive = event => {
       if (event.source !== frame.current?.contentWindow || event.origin !== 'null' || event.data?.nonce !== nonce) return
@@ -102,7 +104,7 @@ export default function CloudCaptcha ({ challenge, lang, disabled, onProof, onEr
         setLoading(false)
       } else if (event.data.kind === 'cancel') {
         setOpened(false)
-        handlers.current.onError()
+        if (local) handlers.current.onError()
       } else if (event.data.kind === 'error') {
         setOpened(false)
         setFailed(true)
@@ -130,7 +132,8 @@ export default function CloudCaptcha ({ challenge, lang, disabled, onProof, onEr
     return () => window.removeEventListener('keydown', close)
   }, [opened])
   const doc = useMemo(() => local ? frameDocument(challenge, nonce, lang) : undefined, [challenge, nonce, lang, local])
-  if (failed) return <WaitingCard type={challenge.type} lang={lang} state='failed' disabled={disabled} onClick={onRefresh}/>
-  if (verified) return <span role='status'>{lang === 'zh' ? '验证数据已提交' : 'Verification data submitted'}</span>
-  return <div style={{display:'grid',justifyItems:'center',width:'100%'}}>{loading&&<WaitingCard type='tianai' lang={lang} state='loading'/>}<iframe style={{ width: 322, maxWidth: '100%', height: 324, border: 0, background: 'transparent' }} ref={frame} title={lang === 'zh' ? '天爱验证码' : 'Tianai CAPTCHA'} sandbox='allow-scripts' srcDoc={doc} inert={disabled ? true : undefined} /></div>
+  if (failed) return <CaptchaStatus type={challenge.type} lang={lang} state='failed' disabled={disabled} onClick={onRefresh} />
+  if (verified) return <span className='plus-captcha-complete' role='status'><CheckCircleOutlined /> {lang === 'zh' ? '验证数据已提交' : 'Verification data submitted'}</span>
+  if (local) return <div className='plus-tianai-widget'>{loading && <CaptchaStatus type='tianai' lang={lang} state='loading' />}<iframe className='plus-tianai-inline' ref={frame} title={lang === 'zh' ? '天爱验证码' : 'Tianai CAPTCHA'} sandbox='allow-scripts' srcDoc={doc} inert={disabled ? true : undefined} /></div>
+  return null // Other providers use their native components.
 }

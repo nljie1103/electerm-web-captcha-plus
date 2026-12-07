@@ -1,0 +1,260 @@
+.plus-captcha-group
+  display flex
+  flex-direction column
+  align-items center
+  gap 10px
+  width 100%
+  margin-top 12px
+  .plus-captcha-part
+    display flex
+    flex-direction column
+    align-items center
+    gap 6px
+    width 100%
+    min-width 0
+  .plus-captcha-name, .plus-captcha-progress
+    font-size 12px
+    color var(--text)
+    opacity .75
+  .plus-character-row
+    display flex
+    align-items center
+    gap 8px
+    width 100%
+    max-width 330px
+    .ant-input
+      min-width 0
+      flex 1
+    button:not(.ant-btn)
+      border 0
+      padding 0
+      background transparent
+      cursor pointer
+      flex 0 0 150px
+      max-width 42%
+      &:disabled
+        cursor default
+    img
+      display block
+      width 100%
+      height auto
+      border-radius 3px
+  .plus-native-captcha
+    display flex
+    flex-direction column
+    align-items center
+    max-width 100%
+    width 100%
+    gap 4px
+  .plus-native-captcha-widget
+    max-width 100%
+  .plus-native-turnstile .plus-native-captcha-widget
+    width 100%
+    max-width 330px
+  .plus-tianai-inline
+    display block
+    width 322px
+    max-width 100%
+    height 324px
+    border 0
+    background transparent
+  .plus-captcha-complete
+    display inline-flex
+    gap 6px
+    align-items center
+    color var(--success)
+  .plus-captcha-refresh
+    align-self center
+    padding 0
+.plus-captcha-overlay
+  position fixed
+  inset 0
+  z-index 2147483000
+  background rgba(0,0,0,.35)
+  > iframe
+    display block
+    width 100%
+    height 100%
+    border 0
+    background transparent
+  .plus-captcha-close
+    position absolute
+    top 12px
+    right 12px
+  .plus-captcha-loading
+    position absolute
+    top 50%
+    left 50%
+    transform translate(-50%,-50%)
+    color white
+    pointer-events none
+
+@media (max-width: 360px)
+  .plus-captcha-group
+    .plus-tianai-inline
+      width 322px
+      max-width none
+      transform scale(.8)
+      transform-origin top center
+      margin-bottom -65px
+
+.plus-captcha-failed
+  color var(--error)
+  font-size 13px
+
+.plus-tencent-native
+  display flex
+  flex-direction column
+  align-items center
+  max-width 100%
+  width 100%
+  gap 6px
+  .plus-tencent-embed
+    width 100%
+    max-width 360px
+
+.plus-captcha-group
+  .plus-captcha-status
+    display flex
+    align-items center
+    gap 8px
+    min-height 52px
+    width 100%
+    max-width 330px
+    border 1px solid var(--main-light)
+    border-radius 4px
+    padding 8px 10px
+    box-sizing border-box
+    small
+      margin-left auto
+      font-size 10px
+      color var(--text)
+      opacity .75
+.plus-geetest-native
+  max-width 100%
+  display flex
+  flex-direction column
+  align-items center
+
+// Vendor iframe is the official control, not our own wrapper. Remove browser
+// frame borders, baseline whitespace and inherited white wrapper backgrounds.
+.plus-native-captcha-widget
+  line-height 0
+  background transparent
+  > div
+    background transparent
+  iframe
+    display block
+    border 0
+    vertical-align top
+.plus-native-recaptcha .plus-native-captcha-widget
+  // Google's anchor document uses the default color scheme even when its
+  // actual widget theme is dark. Match the embedded document's scheme so
+  // Chromium does not paint an opaque light canvas in the transparent edges.
+  // The SDK theme option still controls the actual checkbox colors.
+  iframe
+    color-scheme normal
+  > div > div
+    background transparent
+    line-height 0
+
+.plus-native-hcaptcha .plus-native-captcha-widget
+  iframe
+    color-scheme normal
+
+.plus-captcha-part-error
+  display flex
+  align-items center
+  justify-content center
+  flex-wrap wrap
+  gap 6px
+  font-size 13px
+
+// hCaptcha's dark checkbox still paints a one-pixel light outline.
+// Clip only that outer outline of the embedded waiting widget, not its
+// contents or the vendor's challenge overlay appended elsewhere.
+.login-page[data-theme='dark'] .plus-native-hcaptcha .plus-native-captcha-widget iframe
+  clip-path inset(1px round 3px)
+
+.plus-verification-card
+  display flex
+  align-items center
+  gap 12px
+  width 100%
+  max-width 330px
+  min-height 72px
+  padding 12px
+  box-sizing border-box
+  border 1px solid var(--border, rgba(127,127,127,.35))
+  border-radius 6px
+  background var(--main-light)
+  color var(--text)
+  font inherit
+  text-align left
+  &:is(button)
+    cursor pointer
+    &:hover:not(:disabled), &:focus-visible
+      border-color var(--primary)
+    &:disabled
+      cursor default
+      opacity .65
+  .plus-verification-icon
+    flex 0 0 28px
+    display grid
+    place-items center
+    font-size 23px
+    color var(--primary)
+  .plus-verification-checkbox
+    display block
+    width 26px
+    height 26px
+    box-sizing border-box
+    border 2px solid var(--text)
+    border-radius 4px
+    opacity .65
+  .plus-verification-copy
+    flex 1
+    min-width 0
+    font-size 14px
+    small
+      display block
+      font-size 11px
+      opacity .8
+      overflow-wrap anywhere
+  .plus-verification-brand
+    display flex
+    flex 0 0 62px
+    flex-direction column
+    align-items center
+    gap 3px
+    font-size 24px
+    opacity .8
+    small
+      font-size 10px
+      text-align center
+    img
+      width 28px
+      height 28px
+      object-fit contain
+.plus-verification-verified .plus-verification-icon
+  color var(--success)
+.plus-verification-failed .plus-verification-icon
+  color var(--error)
+.plus-altcha-native, .plus-tianai-widget
+  display flex
+  flex-direction column
+  align-items center
+  gap 4px
+  max-width 100%
+  width 100%
+
+// Keep the official ALTCHA control aligned with the other verification cards.
+.plus-altcha-native > div
+  width 100%
+  max-width 330px
+.plus-altcha-native altcha-widget
+  display block
+  width 100%
+  --altcha-max-width: 330px
+  --altcha-border-radius: 6px
+  --altcha-padding: 12px

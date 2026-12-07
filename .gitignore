@@ -4,3 +4,6 @@ form.js
 
 .runtime/
 settings/test-frame.js
+
+settings/native.js
+settings/test-frame.css

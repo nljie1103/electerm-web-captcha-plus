@@ -1,7 +1,7 @@
 // Display labels only: wire field names and provider IDs are unchanged.
 export const providers = [
+  ['slider', 'Legacy slider', '旧版滑块'],
   ['image', 'Character CAPTCHA', '字符验证码'],
-  ['slider', 'Legacy slider (weak)', '旧版滑块（低强度）'],
   ['altcha', 'ALTCHA proof of work', 'ALTCHA 工作量证明'],
   ['tianai', 'Tianai CAPTCHA', '天爱验证码'],
   ['tencent', 'Tencent Cloud CAPTCHA', '腾讯云验证码'],

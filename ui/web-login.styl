@@ -1,0 +1,84 @@
+// web-login.jsx, the part of the pre-login screen that is always needed: the
+// state we are in and the spinner for it. The screen itself - starfield, hero,
+// 3D wordmark, footer - lives in login-shell.jsx and is a lazy chunk, so an
+// instance with no password set (ENABLE_AUTH off) never loads it.
+//
+// Deliberately no background image/animation here: this shows for the length
+// of one auth request, and for the length of the shell chunk download.
+.login-loading
+  position fixed
+  inset 0
+  z-index 0
+  display flex
+  align-items center
+  justify-content center
+  background var(--main)
+
+// Last resort, if the scene chunk itself fails to load (a stale chunk after a
+// redeploy): the same form on a bare page, so the instance stays reachable.
+.login-plain
+  box-sizing border-box
+  position fixed
+  inset 0
+  z-index 0
+  display flex
+  flex-direction column
+  align-items center
+  justify-content center
+  padding 24px 16px
+  overflow-y auto
+  text-align center
+  background var(--main)
+  // the input row would otherwise shrink to its content in this flex column
+  > div
+    width 100%
+    max-width 480px
+
+.login-verification
+  display flex
+  flex-direction column
+  gap 8px
+  margin-top 12px
+
+// Keep the password value in the native DOM, not in React state. This allows
+// browser autofill to survive verification and visibility-state renders.
+.plus-password-form
+  display flex
+  width 100%
+  align-items stretch
+  .plus-password-field
+    display flex
+    align-items center
+    flex 1
+    min-width 0
+    background var(--main-light)
+    border 1px solid var(--border, rgba(127,127,127,.35))
+    border-radius 3px 0 0 3px
+    &:focus-within
+      border-color var(--primary)
+    input
+      flex 1
+      min-width 0
+      width 100%
+      height 30px
+      padding 4px 11px
+      background transparent
+      color var(--text)
+      font inherit
+      border 0
+      outline none
+      box-sizing border-box
+    .plus-password-visibility
+      border 0
+      background transparent
+      color var(--text-light)
+      cursor pointer
+      padding 4px 10px
+      font-size 14px
+      line-height 22px
+      &:focus-visible
+        outline 1px solid var(--primary)
+  > .ant-btn
+    flex 0 0 auto
+    border-radius 0 3px 3px 0
+    margin-left -1px

@@ -12,3 +12,7 @@ export function Button (props) { return host.React.createElement(host.Button, pr
 export function Input (props) { return host.React.createElement(host.Input, props) }
 export function Spin () { return host.React.createElement('span', { role: 'status' }, '…') }
 export function assetUrl (path) { return host.url('/api/login/captcha-assets/' + path) }
+// Official 6.3.6 extension supplies React, Button and Input only.
+export const Typography = { Text: ({type,children,...props}) => host.React.createElement('span',{...props,style:{color:type==='danger'?'var(--error)':type==='secondary'?'var(--text-light)':undefined}},children) }
+export function Radio ({value,children}) {return host.React.createElement('label',null,children)}
+Radio.Group = ({value,disabled,onChange,children}) => host.React.createElement('div',{role:'radiogroup',style:{display:'flex',justifyContent:'center',gap:12}},host.React.Children.map(children,child=>host.React.createElement('label',{key:child.props.value},host.React.createElement('input',{type:'radio',name:'plus-mfa-method',value:child.props.value,checked:value===child.props.value,disabled,onChange}),child.props.children)))

@@ -3,6 +3,8 @@ import { fileURLToPath } from 'node:url'
 import { createLoginMfa } from './login-mfa.js'
 import { mountSettings, readManagedSettings } from './settings/routes.js'
 import { openSecurityStore } from './settings/store.js'
+import { existsSync } from 'node:fs'
+import { findJava, jar } from './runtime/java.js'
 import { createManagedTianai } from './runtime/managed-tianai.js'
 import { resolve } from 'node:path'
 import { createLoginGuard, loginGuardPolicy } from './settings/login-guard.js'
@@ -57,6 +59,7 @@ export function createExtension (env = process.env, options) {
     ipStatus: req => ({ source: ipSource.mode, currentIp: ipSource.resolve(req), matched: !!current.whitelist.matches(req) }),
     testEngine: effective => createLoginMfa(effective, {...options, securityState: { usedProofs: securityState.usedProofs }}),
     tianaiMode: local ? 'managed' : 'external',
+    tianaiStatus:()=>local?{mode:'embedded',available:existsSync(jar)&&!!findJava()}:{mode:'external',available:!!bootstrap.TIANAI_TOKEN||!!options.tianaiProvider},
     activate: next => { guard.configure(next.env); current = next }
   }
   return {
@@ -74,7 +77,7 @@ export function createExtension (env = process.env, options) {
           return res.status(status).json(data)
         }
         if (req.body?.retryPart !== undefined) return mfa.challenge(req, res, key)
-        if (req.body?.browser === true && !['none', '', 'image'].includes(env.CAPTCHA_TYPE || 'none')) {
+        if (req.body?.browser === true && !['none', ''].includes(env.CAPTCHA_TYPE || 'none')) {
           const fresh = key || randomBytes(32).toString('hex')
           res.cookie(cookie, fresh, { httpOnly: true, sameSite: 'strict', secure: req.headers.origin?.startsWith('https://') === true, path: base || '/', maxAge: 30 * 60 * 1000 })
           return mfa.challenge(req, res, fresh)

@@ -1,6 +1,7 @@
 import React, {useState,useEffect} from 'react'
 import {createRoot} from 'react-dom/client'
 import {setHost} from '../ui/host.js'
+import styles from '../ui/login.css'
 import CaptchaGroup from '../ui/captcha-group.jsx'
 import useCaptchaVerification from '../ui/use-captcha-verification.js'
 const base=location.pathname.split('/api/login/captcha-test/')[0]
@@ -17,7 +18,7 @@ function request(path,options){
   })
 }
 function Input(props){return <input {...props}/>}
-function Button({children,htmlType,type,size,...props}){return <button type={htmlType||'button'} {...props}>{children}</button>}
+function Button({children,htmlType,type,size,icon,...props}){return <button type={htmlType||'button'} {...props}>{icon}{children}</button>}
 setHost({React,Input,Button,url})
 function Test({challenge,lang}){
   const [answers,setAnswers]=useState({})
@@ -34,8 +35,9 @@ function Test({challenge,lang}){
       setDone(true);setMessage(lang==='zh'?'服务端验证通过（未修改登录策略）':'Server verification passed (login policy unchanged)')
     }catch{setMessage(lang==='zh'?'服务端验证失败，请重新测试':'Server verification failed; start a new test')}finally{setSubmitting(false)}
   }
-  return <div style={{display:'grid',gap:10}}>{!done&&<CaptchaGroup challenge={challenge} answers={answers} setAnswers={setAnswers} lang={lang} progress={progress} disabled={submitting} onRefresh={()=>setMessage(lang==='zh'?'请重新测试':'Start a new test')} onError={()=>setMessage(lang==='zh'?'验证失败':'Verification failed')}/>}<Button disabled={!progress.receipt||done||submitting} onClick={finish}>{lang==='zh'?'测试服务端验证':'Verify provider response'}</Button><p role='status'>{message}</p></div>
+  return <div style={{display:'grid',gap:10}}>{!done&&<CaptchaGroup challenge={challenge} answers={answers} setAnswers={setAnswers} lang={lang} labels={{refreshCaptcha:lang==='zh'?'刷新验证码':'Refresh verification'}} mode='light' test progress={progress} disabled={submitting} onRefresh={()=>setMessage(lang==='zh'?'请重新测试':'Start a new test')} onError={()=>setMessage(lang==='zh'?'验证失败':'Verification failed')}/>}<Button disabled={!progress.receipt||done||submitting} onClick={finish}>{lang==='zh'?'测试服务端验证':'Verify provider response'}</Button><p role='status'>{message}</p></div>
 }
+const style=document.createElement('style');style.textContent=styles;document.head.append(style)
 const root=createRoot(document.getElementById('root'))
 window.addEventListener('message',e=>{
   if(e.source!==parent||e.origin!==location.origin)return
