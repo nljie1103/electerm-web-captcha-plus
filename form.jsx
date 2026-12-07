@@ -1,107 +1,106 @@
-// Built as a browser ES module. React and the themed inputs come from the host.
+import CaptchaGroup, { captchaParts, partComplete } from './ui/captcha-group.jsx'
+import useCaptchaVerification from './ui/use-captcha-verification.js'
+import { setHost } from './ui/host.js'
+
 export function createForm ({ React, Input, Button }) {
   const { useEffect, useRef, useState } = React
   return function VerificationForm ({ lang, text, busy, login, url }) {
+    setHost({ React, Input, Button, url })
     const t = { ...text, ...labels[lang] }
+    const zh = lang === 'zh'
     const [password, setPassword] = useState('')
     const [captcha, setCaptcha] = useState(null)
-    const [answer, setAnswer] = useState('')
+    const [answers, setAnswers] = useState({})
     const [pending, setPending] = useState(null)
+    const [method, setMethod] = useState('totp')
     const [emailCode, setEmailCode] = useState('')
     const [totpCode, setTotpCode] = useState('')
     const [error, setError] = useState('')
     const [loading, setLoading] = useState(true)
+    const [sending, setSending] = useState(false)
     const submitting = useRef(false)
-
+    const generation = useRef(0)
+    const staged = captcha && !['none', 'image', 'slider'].includes(captcha.type)
+    const progress = useCaptchaVerification(staged ? captcha : null, answers, setAnswers, () => setError('incorrectVerification'), () => setError('incorrectVerification'), url)
     async function refresh () {
+      const version = ++generation.current
       setLoading(true)
       setCaptcha(null)
-      setAnswer('')
+      setAnswers({})
       try {
-        const res = await fetch(url('/api/login/challenge'), { method: 'POST' })
+        const res = await fetch(url('/api/login/challenge'), {
+          method: 'POST', cache: 'no-store', headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({browser:true,refresh:true})
+        })
         if (!res.ok) throw new Error()
         const data = await res.json()
+        if(version!==generation.current)return
         setCaptcha(data)
-        if (data.type === 'slider') setAnswer(0)
+        if(data.type==='slider')setAnswers({slider:0})
       } catch {
-        setError('captchaUnavailable')
+        if(version===generation.current)setError('captchaUnavailable')
       } finally {
-        setLoading(false)
+        if(version===generation.current)setLoading(false)
       }
     }
-    useEffect(() => { refresh() }, [])
-
+    useEffect(() => { refresh(); return () => { generation.current++ } }, [])
     function restart () {
-      setPending(null)
-      setPassword('')
-      setEmailCode('')
-      setTotpCode('')
-      setError('')
-      refresh()
+      setPending(null); setPassword(''); setEmailCode(''); setTotpCode(''); setError(''); setMethod('totp'); refresh()
     }
-
+    // Vendor scripts run on the login document. On success navigate to a fresh
+    // document instead of initializing the authenticated terminal in this one.
+    async function signIn (body) {
+      if(!window.__plusNativeCaptchaLoaded)return login(body)
+      try {
+        const r=await fetch(url('/api/login'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+        if(r.status===202)return await r.json()
+        if(r.status===401)return 'incorrectPassword'
+        if(r.status===429)return 'tooManyAttempts'
+        if(!r.ok)return 'loginFailed'
+        window.location.reload()
+        return ''
+      }catch{return 'loginFailed'}
+    }
+    const ready = captcha && (captcha.type==='none'||(staged?!!progress.receipt:captchaParts(captcha).every(p=>partComplete(p,answers))))
     async function submit (event) {
       event.preventDefault()
-      if (busy || submitting.current) return
+      if (busy || submitting.current || (!pending && !ready)) return
       submitting.current = true
+      setSending(true)
       setError('')
       try {
-        const result = await login(pending
-          ? { password, challengeId: pending.challengeId, emailCode, totpCode }
-          : { password, captchaId: captcha?.id, captchaAnswer: answer })
+        const result = await signIn(pending
+          ? { password, challengeId: pending.challengeId, emailCode, totpCode, mfaMethod:method }
+          : { password, captchaId:captcha?.id, ...(staged?{captchaReceipt:progress.receipt}:{captchaAnswer:answers[captcha?.type]}) })
         if (typeof result === 'object' && result?.challengeId) {
-          setPending(result)
-          setCaptcha(null)
-          setAnswer('')
+          setPending(result);setCaptcha(null);setAnswers({})
         } else if (result) {
           setError(result === 'incorrectPassword' ? 'incorrectVerification' : result)
           if (!pending && captcha?.type !== 'none') await refresh()
         }
-      } finally {
-        submitting.current = false
-      }
+      } finally { submitting.current = false;setSending(false) }
     }
-
-    const codeInput = (label, value, update) => (
-      <Input
-        aria-label={label} placeholder={label} value={value} inputMode='numeric'
-        autoComplete='one-time-code' required pattern='[0-9]{6}' maxLength={6}
-        onChange={e => update(e.target.value)}
-      />
-    )
-    return (
-      <form onSubmit={submit} style={{ display: 'grid', gap: 8, padding: 8 }}>
-        {!pending && (
-          <Input.Password
-            aria-label={t.password} placeholder={t.password} value={password} autoComplete='current-password'
-            required readOnly={busy} onChange={e => setPassword(e.target.value)}
-          />
-        )}
-        {captcha?.type === 'image' && (
-          <>
-            <img style={{ maxWidth: '100%', justifySelf: 'center' }} src={captcha.image} alt={t.captchaLabel} />
-            <Input aria-label={t.captchaLabel} placeholder={t.captchaLabel} value={answer} autoComplete='off' required maxLength={5} onChange={e => setAnswer(e.target.value)} />
-          </>
-        )}
-        {captcha?.type === 'slider' && (
-          <>
-            <div style={{ position: 'relative', width: '100%', maxWidth: captcha.width, justifySelf: 'center' }}>
-              <img src={captcha.image} alt='' style={{ display: 'block', width: '100%' }} />
-              <img src={captcha.piece} alt='' style={{ position: 'absolute', left: (100 * answer / captcha.width) + '%', top: (100 * captcha.top / captcha.height) + '%', width: (100 * captcha.pieceWidth / captcha.width) + '%' }} />
-            </div>
-            <input type='range' aria-label={t.sliderLabel} min={0} max={captcha.width - captcha.pieceWidth} value={answer} onChange={e => setAnswer(Number(e.target.value))} />
-          </>
-        )}
-        {!pending && captcha?.type !== 'none' && (
-          <Button disabled={loading || busy} onClick={() => { setError(''); refresh() }}>{t.refreshCaptcha}</Button>
-        )}
-        {pending?.email && codeInput(t.emailCode, emailCode, setEmailCode)}
-        {pending?.totp && codeInput(t.totpCode, totpCode, setTotpCode)}
-        <Button htmlType='submit' type='primary' disabled={busy || (!pending && !captcha)}>{t.signIn}</Button>
-        {pending && <Button disabled={busy} onClick={restart}>{t.backToLogin}</Button>}
-        {error && <div role='alert'>{t[error]}</div>}
-      </form>
-    )
+    async function sendEmail () {
+      if(submitting.current||busy)return
+      submitting.current=true;setSending(true);setError('')
+      try{
+        const result=await signIn({password,challengeId:pending.challengeId,mfaAction:'send-email'})
+        if(typeof result==='object'&&result?.challengeId)setPending(result)
+        else setError(result||'loginFailed')
+      }finally{submitting.current=false;setSending(false)}
+    }
+    const codeInput = (label, value, update) => <Input aria-label={label} placeholder={label} value={value} inputMode='numeric' autoComplete='one-time-code' required pattern='[0-9]{6}' maxLength={6} onChange={e=>update(e.target.value)} />
+    return <form onSubmit={submit} style={{display:'grid',gap:8,padding:8,minWidth:0}}>
+      {!pending&&<Input.Password aria-label={t.password} placeholder={t.password} value={password} autoComplete='current-password' required readOnly={busy||sending} onChange={e=>setPassword(e.target.value)}/>}
+      {!pending&&captcha&&<CaptchaGroup key={captcha.id||'none'} challenge={captcha} answers={answers} setAnswers={setAnswers} lang={lang} progress={staged?progress:null} disabled={busy||sending||loading} onRefresh={refresh} onError={()=>{setError('incorrectVerification')}}/>}
+      {!pending&&captcha?.type!=='none'&&<Button disabled={loading||busy||sending} onClick={()=>{setError('');refresh()}}>{t.refreshCaptcha}</Button>}
+      {pending?.mode==='any'&&<select aria-label={zh?'验证方式':'Verification method'} value={method} onChange={e=>setMethod(e.target.value)}><option value='totp'>{t.totpCode}</option><option value='email'>{t.emailCode}</option></select>}
+      {pending?.email&&(pending.mode!=='any'||method==='email')&&<>{pending.mode==='any'&&!pending.emailSent?<Button disabled={busy||sending} onClick={sendEmail}>{zh?'发送邮箱验证码':'Send email code'}</Button>:codeInput(t.emailCode,emailCode,setEmailCode)}</>}
+      {pending?.totp&&(pending.mode!=='any'||method==='totp')&&codeInput(t.totpCode,totpCode,setTotpCode)}
+      <Button htmlType='submit' type='primary' disabled={busy||sending||(!pending&&!ready)||(pending?.mode==='any'&&method==='email'&&!pending.emailSent)}>{t.signIn}</Button>
+      {pending&&<Button disabled={busy||sending} onClick={restart}>{t.backToLogin}</Button>}
+      {error&&<div role='alert'>{t[error]||t.loginFailed||error}</div>}
+    </form>
   }
 }
 

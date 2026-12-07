@@ -224,3 +224,37 @@ test('CAPTCHA renderer failure is fail-closed', async t => {
   assert.equal((await f.post('/login', { password: '1' })).status, 401)
   assert.equal(await f.status(''), 401)
 })
+
+test('multi-provider browser flow is cookie-bound, retries one part, and consumes the receipt once', async t => {
+  const f = await fixture(t, {
+    characterFactory: async () => ({ answer: 'ABCD2', publicData: { type: 'image' } }),
+    cloudProviders: { recaptcha: { publicConfig: { sitekey: 'fixture' }, verify: async proof => proof.token === 'valid-fixture-token' } }
+  }, { CAPTCHA_TYPE: 'image,recaptcha' })
+  const generated = await f.post('/login/challenge', { browser: true })
+  assert.equal(generated.status, 200)
+  const cookie = generated.headers.get('set-cookie').split(';')[0]
+  assert.match(cookie, /^electerm_captcha_extension=[a-f0-9]{64}$/)
+  const challenge = await generated.json()
+  const [image, cloud] = challenge.challenges
+  const verify = (part, proof, headers = { cookie }) => f.post('/login/challenge', { action: 'verify', captchaId: challenge.id, part: part.type, partId: part.id, proof }, headers)
+  assert.equal((await verify(cloud, { token: 'valid-fixture-token' }, {})).status, 401)
+  const result = await verify(cloud, { token: 'valid-fixture-token' })
+  assert.equal(result.status, 200)
+  assert.equal((await result.json()).receipt, undefined)
+  assert.equal((await f.post('/login', { password: '1', captchaId: challenge.id }, { cookie })).status, 401)
+  assert.equal((await verify(image, 'wrong')).status, 422)
+  const retried = await f.post('/login/challenge', { captchaId: challenge.id, retryPart: 'image' }, { cookie })
+  assert.equal(retried.status, 200)
+  const next = await retried.json()
+  assert.deepEqual(next.verifiedParts, ['recaptcha'])
+  const completed = await verify(next.part, 'ABCD2')
+  assert.equal(completed.status, 200)
+  const { receipt } = await completed.json()
+  assert.match(receipt, /^[a-f0-9]{64}$/)
+  const body = { password: '1', captchaId: challenge.id, captchaReceipt: receipt }
+  assert.equal((await f.post('/login', body)).status, 401)
+  const login = await f.post('/login', body, { cookie })
+  assert.equal(login.status, 200)
+  assert.equal(await f.status(login.headers.get('set-cookie').split(';')[0]), 200)
+  assert.equal((await f.post('/login', body, { cookie })).status, 401)
+})
