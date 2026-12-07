@@ -2,15 +2,18 @@
 import React from 'react'
 import { turnstileErrorText } from '../ui/turnstile-errors.js'
 import { useState, useRef, useEffect } from 'react'
-import { Alert, Button, Checkbox, Collapse, Input, QRCode, Radio, Select, Space, Tag, Switch } from 'antd'
+import { Alert, Button, Checkbox, Collapse, Input, QRCode, Radio, Select, Space, Tag, Switch, Modal, Spin } from 'antd'
 import { Secret, TOTP } from 'otpauth'
 import NativeTest from './native-test.jsx'
+import {Glyph, sections, Overview} from './console-ui.jsx'
 
 
 import { providers, providerFields, emailFields, requiresTotpConfirmation, validTotpProof, providerProgress } from '../ui/security-form-fields.js'
 
 export default function SecuritySettings ({lang}) {
   const [data, setData] = useState(null)
+  const [activeSection,setActiveSection]=useState('overview')
+  const [modal,modalContext]=Modal.useModal()
   const [password,setPassword]=useState('')
   const [recoveryProof,setRecoveryProof]=useState('')
   const [restoreRequirements,setRestoreRequirements]=useState(null)
@@ -48,6 +51,15 @@ export default function SecuritySettings ({lang}) {
   const zh = lang === 'zh'
   const t = (en, cn) => zh ? cn : en
   const url = 'api'
+  const confirmAction = (title,danger=false) => modal.confirm({title,okText:t('Confirm','确认'),cancelText:t('Cancel','取消'),okButtonProps:{danger},centered:true,maskClosable:false})
+  const navigate = id => {
+    if(busy || id===activeSection)return
+    if(activeSection==='captcha')clearCaptchaTest()
+    setRevealed(null)
+    setActiveSection(id)
+    window.scrollTo({top:0,behavior:'instant'})
+  }
+  const currentSection=sections.find(([id])=>id===activeSection)
   // Adapt the exact Plus UI contract to existing protected extension endpoints.
   const request = (path, method = 'GET', body) => {
     const route=path.slice(url.length)
@@ -169,8 +181,8 @@ export default function SecuritySettings ({lang}) {
           {edited && <Button type='link' size='small' disabled={busy} onClick={() => resetField(key)}>{t('Undo', '撤销修改')}</Button>}
           {secret && stored && source !== 'environment' && !edited && (
             <Button
-              type='link' size='small' danger disabled={busy} onClick={() => {
-                if (window.confirm(t('Clear this saved secret on save?', '保存时清除此密钥？启用的服务可能无法使用。'))) update(key, '')
+              type='link' size='small' danger disabled={busy} onClick={async () => {
+                if (await confirmAction(t('Clear this saved secret on save?', '保存时清除此密钥？启用的服务可能无法使用。'),true)) update(key, '')
               }}
             >{t('Clear', '清除密钥')}
             </Button>
@@ -376,7 +388,7 @@ export default function SecuritySettings ({lang}) {
     }
   })
   const testMail = () => run(async () => {
-    if (!window.confirm(t('Send a test message to the saved recipient?', '向已保存的收件地址发送测试邮件？'))) return
+    if (!await confirmAction(t('Send a test message to the saved recipient?', '向已保存的收件地址发送测试邮件？'))) return
     const response = await request(url + '/smtp-test', 'POST', { revision: data.revision })
     if (!response.ok) {
       const detail=await response.json().catch(()=>({}))
@@ -389,7 +401,7 @@ export default function SecuritySettings ({lang}) {
       : { type: 'success', text: t('SMTP accepted the message. Confirm delivery in your inbox.', 'SMTP 已接受邮件，请确认实际收到。') })
   })
   const generateRecovery = () => run(async () => {
-    if (!window.confirm(t('Replace all recovery codes? Existing codes stop working.', '生成新恢复码？现有恢复码将立即失效。'))) return
+    if (!await confirmAction(t('Replace all recovery codes? Existing codes stop working.', '生成新恢复码？现有恢复码将立即失效。'),true)) return
     setRecoveryCodes([])
     const response = await request(url + '/recovery-codes', 'POST', { revision: data.revision })
     if (!response.ok) {
@@ -400,30 +412,40 @@ export default function SecuritySettings ({lang}) {
     await load()
   })
   return (
-    <div className='setting-tabs-login-security'>
-      <div className='setting-row plus-security-native-content'>
+    <div className='setting-tabs-login-security console-layout'>
+      {modalContext}
+      <aside className='console-sidebar'>
+        <div className='console-nav-label'>{t('WORKSPACE','安全控制台')}</div>
+        <nav aria-label={t('Settings navigation','设置导航')}>
+          {sections.map(([id,en,cn])=><button key={id} type='button' className={'console-nav-item '+(activeSection===id?'active':'')} aria-current={activeSection===id?'page':undefined} disabled={busy} onClick={()=>navigate(id)}><Glyph name={id}/><span>{t(en,cn)}</span></button>)}
+        </nav>
+        <div className='console-sidebar-note'><span className='console-sidebar-dot'/><div><strong>{t('Independent extension','独立登录扩展')}</strong><small>Electerm Web · CAPTCHA Plus</small></div></div>
+      </aside>
+      <main className='setting-row plus-security-native-content'>
         <div className='plus-security-page'>
           <div className='plus-security-header'>
             <div>
-              <h2>{t('Login security', '登录安全')}</h2>
-              <div className='plus-security-muted'>{t('Manage login verification and account protection.', '管理登录验证方式与账户安全保护。')}</div>
+              <div className='console-breadcrumb'>{t('Settings','设置')} / {t(currentSection[1],currentSection[2])}</div>
+              <h2>{activeSection==='overview'?t('Login security','登录安全'):t(currentSection[1],currentSection[2])}</h2>
+              <div className='plus-security-muted'>{activeSection==='overview'?t('Manage login verification and account protection.','管理登录验证方式与账户安全保护。'):t(currentSection[3],currentSection[4])}</div>
             </div>
             <Space wrap>
               {data && <Tag color={data.restartRequired ? 'orange' : 'green'}>{data.restartRequired ? t('Restart required', '等待重启') : t('Settings active', '配置已生效')}</Tag>}
-              <Button disabled={busy} onClick={() => { clearDraft(); run(load) }}>{t('Reload', '刷新')}</Button>
+              <Button icon={<Glyph name='refresh' size={16}/>} disabled={busy||nativeSdkLoaded} onClick={async () => { if(dirty&&!await confirmAction(t('Discard unsaved changes and reload?','放弃未保存的修改并刷新？'),true))return; clearDraft(); run(load) }}>{t('Reload', '刷新')}</Button>
             </Space>
           </div>
-          <Alert type='warning' showIcon message={t('Changes apply to the next login immediately.', '保存后立即生效，下次登录采用新验证策略。')} description={t('The extension preserves reauthentication for sensitive changes. New email and authenticator bindings require proof. Keep host recovery access.', '独立扩展的敏感操作仍须重新验证当前密码。首次绑定或更换邮箱和身份验证器仍须验证。请保留主机恢复权限。')} />
-          {busy && !data && <div role='status'>{t('Loading security settings…', '正在加载安全设置…')}</div>}
+          {nativeSdkLoaded&&<Alert type='warning' showIcon message={t('Reload this page after commercial testing','商业验证码测试后请刷新页面')} action={<Button onClick={()=>location.reload()}>{t('Reload page','刷新页面')}</Button>}/>}
+          {busy && !data && <div className='console-loading' role='status'><Spin/> {t('Loading security settings…', '正在加载安全设置…')}</div>}
           {data && (
             <>
-              <section className='plus-security-section'>
-                <div className='plus-security-heading'><h3>{t('Confirm administrator credentials','确认管理员凭据')}</h3></div>
+              {activeSection==='overview'&&<><Overview data={data} t={t} navigate={navigate}/><Alert className='console-guidance' type='info' showIcon message={t('Changes apply to the next login immediately.', '保存后立即生效，下次登录采用新验证策略。')} description={t('Sensitive changes require the administrator password. New email and authenticator bindings require proof. Keep host recovery access.', '敏感操作需要当前管理员密码，新增邮箱及身份验证器绑定须验证。请保留主机恢复权限。')}/></>}
+              <section className='plus-security-section console-credentials' hidden={activeSection==='overview'}>
+                <div className='plus-security-heading'><h3><Glyph name='key'/>{t('Confirm administrator credentials','确认管理员凭据')}</h3></div>
                 <Input.Password aria-label={t('Current Electerm password','当前 Electerm 登录密码')} autoComplete='current-password' value={password} onChange={e=>setPassword(e.target.value)} disabled={busy||nativeSdkLoaded} />
                 <p className='plus-security-muted'>{t('Required for saving, SMTP tests, revealing saved secrets and recovery code replacement.','保存配置、SMTP 测试、显示已保存密钥及替换恢复码时需要当前密码。')}</p>
               </section>
 
-              <section className='plus-security-section'>
+              <section className='plus-security-section' hidden={activeSection!=='network'}>
                 <div className='plus-security-heading'>
                   <h3>{t('Login IP whitelist', '登录 IP 白名单')}</h3>
                   <Switch aria-label={t('Enable IP whitelist', '启用 IP 白名单')} checked={whitelistEnabled} disabled={busy || (!ipSourceReady && !whitelistEnabled)} onChange={v => update('ENABLE_IP_WHITELIST', v ? '1' : '0')} />
@@ -441,23 +463,23 @@ export default function SecuritySettings ({lang}) {
                   <div className='plus-security-muted'>{t('Separate IPv4, IPv6 and CIDR entries with commas. Prefer individual addresses. Whole-internet ranges are not allowed.', '支持 IPv4、IPv6 和 CIDR；多个地址用逗号分隔。建议仅添加固定单个 IP，不支持全网范围。')}</div>
                 </div>
               </section>
-              <section className='plus-security-section'>
+              <section className='plus-security-section' hidden={activeSection!=='network'}>
                 <div className='plus-security-heading'><h3>{t('Login failure protection', '登录失败防护')}</h3></div>
                 <p className='plus-security-muted'>{t('Counts failed login submissions that reach the extension, including password or MFA errors. Existing sessions are unaffected. Unverified proxy addresses share a peer bucket.', '统计到达扩展的实际失败登录提交（密码、验证码或二次验证错误）；不影响现有会话。无法确认真实 IP 时按连接来源合并统计。')}</p>
                 {[
                   ['ENABLE_LOGIN_IP_BAN', 'IP temporary ban', '单 IP 临时封禁', 'LOGIN_IP', 'BAN'],
                   ['ENABLE_LOGIN_GLOBAL_PAUSE', 'Global login pause', '全局暂停登录', 'LOGIN_GLOBAL', 'PAUSE']
                 ].map(([flag, en, cn, prefix, action]) => (
-                  <div className='plus-security-field' key={flag}>
+                  <div className='console-limit-card' key={flag}>
                     <Space><Switch aria-label={t(en, cn)} checked={policy[flag] === '1'} disabled={busy} onChange={v => update(flag, v ? '1' : '0')} />{t(en, cn)}</Space>
-                    {[[prefix + '_FAILURE_LIMIT', 'Failure limit', '错误次数'], [prefix + '_WINDOW_SECONDS', 'Window (seconds)', '统计周期（秒）'], [prefix + '_' + action + '_SECONDS', 'Cooldown (seconds)', '暂停时长（秒）']].map(([key, label, name]) => (
+                    <div className='console-limit-grid'>{[[prefix + '_FAILURE_LIMIT', 'Failure limit', '错误次数'], [prefix + '_WINDOW_SECONDS', 'Window (seconds)', '统计周期（秒）'], [prefix + '_' + action + '_SECONDS', 'Cooldown (seconds)', '暂停时长（秒）']].map(([key, label, name]) => (
                       <label key={key}>{t(label, name)}<Input aria-label={t(en, cn) + ' · ' + t(label, name)} type='number' min={1} value={policy[key] || ''} disabled={busy} onChange={e => update(key, e.target.value)} /></label>
-                    ))}
+                    ))}</div>
                   </div>
                 ))}
                 <Alert type='warning' showIcon message={t('Global pause can also block legitimate new logins. Keep host recovery access.', '全局暂停也会阻止正常用户的新登录，请保留主机恢复权限。')} />
               </section>
-              <section className='plus-security-section'>
+              <section className='plus-security-section' hidden={activeSection!=='captcha'}>
                 <div className='plus-security-heading'><h3>{t('Human verification', '人机验证码')}</h3><Tag>{selectedProviders.length ? t(selectedProviders.length + ' selected', '已选择 ' + selectedProviders.length + ' 种') : t('Off', '未启用')}</Tag></div>
                 <p className='plus-security-muted'>{t('All selected providers must pass. No selection disables CAPTCHA.', '支持多选，所选平台必须全部通过；不选择则关闭验证码。')}</p>
                 <Select
@@ -513,7 +535,7 @@ export default function SecuritySettings ({lang}) {
                   <Button disabled={busy || dirty || !!captchaTest || nativeSdkLoaded} onClick={beginCaptchaTest}>{t('Test saved CAPTCHA', '测试已保存验证码')}</Button>
                 </Space>
                 {commercialTest && <Alert type='warning' showIcon message={t('Third-party SDK trust','第三方 SDK 信任风险')} description={t('The official SDK runs in this authenticated page. Only test trusted providers. Reload before entering credentials or changing settings.','官方 SDK 在当前已登录页面运行。只测试可信厂商；输入密钥或修改配置前请刷新页面。')} />}
-                {nativeSdkLoaded && <Alert type='warning' showIcon message={t('Reload this page after commercial testing','商业验证码测试后请刷新页面')} action={<Button onClick={()=>location.reload()}>{t('Reload page','刷新页面')}</Button>} />}
+
                 {testMessage && <Alert type={testMessage.type} message={testMessage.text} showIcon />}
                 {captchaTest && (
                   <div className='plus-security-subsection plus-security-captcha-test'>
@@ -523,7 +545,7 @@ export default function SecuritySettings ({lang}) {
                   </div>
                 )}
               </section>
-              <section className='plus-security-section'>
+              <section className='plus-security-section' hidden={activeSection!=='mfa'}>
                 <div className='plus-security-heading'><h3>{t('Two-factor authentication', '二次身份验证')}</h3><Switch
                   aria-label={t('Enable two-factor authentication', '启用二次验证')} checked={mfaEnabled} disabled={busy} onChange={v => {
                     setChooseMfa(v)
@@ -562,7 +584,7 @@ export default function SecuritySettings ({lang}) {
                   </>
                 )}
               </section>
-              <section className='plus-security-section'>
+              <section className='plus-security-section' hidden={activeSection!=='mfa'}>
                 <div className='plus-security-heading'><h3>{t('Email configuration', '邮箱与 SMTP 配置')}</h3><Tag>{policy.ENABLE_EMAIL_2FA === '1' ? t('Enabled', '已选择启用') : t('Off', '未启用')}</Tag></div>
                 <p className='plus-security-muted'>{t('Use STARTTLS on port 587 or TLS on port 465.', '使用 587 端口的 STARTTLS 或 465 端口的 TLS，收件邮箱为管理员固定地址。')}</p>
                 <div className='plus-security-grid'>{emailFields.map(renderField)}</div>
@@ -581,13 +603,13 @@ export default function SecuritySettings ({lang}) {
                 )}
                 <Button disabled={busy || dirty || !password} onClick={testMail}>{t('Send SMTP test email', '发送 SMTP 测试邮件')}</Button>
               </section>
-              <section className='plus-security-section'>
+              <section className='plus-security-section' hidden={activeSection!=='mfa'}>
                 <div className='plus-security-heading'><h3>{t('Authenticator enrollment', '身份验证器绑定')}</h3><Tag>{data.configuredSecrets.TOTP_SECRET || data.policy.ENABLE_TOTP === '1' ? t('Existing configuration', '已有配置') : t('Not enrolled', '未绑定')}</Tag></div>
                 <p className='plus-security-muted'>{t('Generate a new secret, scan with an authenticator app, enter the current code, then confirm and save.', '生成密钥后使用身份验证器扫码，再输入当前六位动态验证码，确认并保存。')}</p>
                 <Space wrap>
                   <Button
-                    disabled={busy} onClick={() => {
-                      if (data.policy.ENABLE_TOTP === '1' && !window.confirm(t('Replace the existing authenticator? Keep it until the new binding is verified.', '更换已有身份验证器？请在新绑定验证成功之前保留原绑定。'))) return
+                    disabled={busy} onClick={async () => {
+                      if (data.policy.ENABLE_TOTP === '1' && !await confirmAction(t('Replace the existing authenticator? Keep it until the new binding is verified.', '更换已有身份验证器？请在新绑定验证成功之前保留原绑定。'))) return
                       setTotpProof('')
                       setShowManualSecret(false)
                       setPatch(previous => ({ ...previous, ENABLE_TOTP: '1', TOTP_SECRET: new Secret({ size: 20 }).base32 }))
@@ -623,19 +645,19 @@ export default function SecuritySettings ({lang}) {
                   </div>
                 )}
               </section>
-              <section className='plus-security-section'>
+              <section className='plus-security-section' hidden={activeSection!=='mfa'}>
                 <div className='plus-security-heading'><h3>{t('Recovery codes', '一次性恢复码')}</h3><Tag>{data.recoveryCount} {t('unused', '个未使用')}</Tag></div>
                 <p className='plus-security-muted'>{t('Available after TOTP is active. Replacing codes invalidates the old ones.', '身份验证器绑定生效后可生成，替换会使旧恢复码失效。')}</p>
                 {data.policy.ENABLE_TOTP === '1' && <Input aria-label={t('Current authenticator code','当前身份验证器动态码')} value={recoveryProof} inputMode='numeric' maxLength={6} onChange={e=>setRecoveryProof(e.target.value)} />}
                 <Button disabled={busy || data.restartRequired || data.policy.ENABLE_TOTP !== '1' || dirty || !password || !validTotpProof(recoveryProof)} onClick={generateRecovery}>{t('Generate / replace recovery codes', '生成 / 替换恢复码')}</Button>
                 {recoveryCodes.length > 0 && <Alert type='warning' message={t('Copy these codes now; shown once and each works once.', '请立即保存恢复码，仅展示一次，每个仅可使用一次。')} description={<pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{recoveryCodes.join(String.fromCharCode(10))}</pre>} />}
               </section>
-              <section className='plus-security-section'>
+              <section className='plus-security-section' hidden={activeSection!=='audit'}>
                 <div className='plus-security-heading'><h3>{t('Security audit and recovery', '安全审计与配置恢复')}</h3></div>
                 <p className='plus-security-muted'>{t('Saved revision', '已保存版本')}: {data.revision} · {t('Running revision', '运行版本')}: {data.runningRevision}</p>
                 <Space wrap>
                   <Button disabled={busy} onClick={showAudit}>{t('Recent security audit', '近期安全审计')}</Button>
-                  <Button danger disabled={busy || !data.hasPrevious || !password || !!restoreRequirements} onClick={() => { if (window.confirm(t('Restore previous saved settings?', '恢复上一版已保存配置？'))) write(true) }}>{t('Restore previous', '恢复上一版')}</Button>
+                  <Button danger disabled={busy || !data.hasPrevious || !password || !!restoreRequirements} onClick={async () => { if (await confirmAction(t('Restore previous saved settings?', '恢复上一版已保存配置？'),true)) write(true) }}>{t('Restore previous', '恢复上一版')}</Button>
                 </Space>
                 {restoreRequirements && <div className='plus-security-subsection'>
                   <Alert type='info' showIcon message={t('Verify the previous credentials before restoring','恢复历史配置前请验证原绑定')} />
@@ -649,22 +671,22 @@ export default function SecuritySettings ({lang}) {
                     <Button disabled={busy} onClick={clearDraft}>{t('Cancel restore','取消恢复')}</Button>
                   </Space>
                 </div>}
-                {auditEntries && <div className='plus-security-audit'>{auditEntries.length ? auditEntries.map(entry => <div key={entry.seq}>{new Date(entry.at).toLocaleString()} · {entry.event} · #{entry.revision}</div>) : t('No audit entries', '暂无审计记录')}</div>}
+                {auditEntries && <div className='plus-security-audit'>{auditEntries.length ? auditEntries.map(entry => <div className='console-audit-row' key={entry.seq}><span><strong>{entry.event}</strong><small>{new Date(entry.at).toLocaleString()}</small></span><Tag>#{entry.revision}</Tag></div>) : t('No audit entries', '暂无审计记录')}</div>}
               </section>
             </>
           )}
           <div className='plus-security-footer'>
             {message && <Alert type={message.type} showIcon message={message.text} />}
             <div className='plus-security-footer-row'>
-              <span className='plus-security-muted'>{dirty ? t('Unsaved changes', '有未保存的修改') : t('No unsaved changes', '暂无未保存修改')}</span>
+              <span className='plus-security-muted'><span className={'console-dirty-dot '+(dirty?'dirty':'')}/>{dirty ? t('Unsaved changes · '+Object.keys(patch).length, '有未保存的修改 · '+Object.keys(patch).length) : t('No unsaved changes', '暂无未保存修改')}</span>
               <Space wrap>
-                <Button disabled={busy || !dirty} onClick={clearDraft}>{t('Discard changes', '放弃修改')}</Button>
-                <Button type='primary' disabled={!canSave} onClick={() => write(false)}>{t('Save settings', '保存设置')}</Button>
+                <Button disabled={busy || !dirty} onClick={async()=>{if(await confirmAction(t('Discard unsaved changes?','放弃未保存的修改？'),true))clearDraft()}}>{t('Discard changes', '放弃修改')}</Button>
+                <Button type='primary' loading={busy} disabled={!canSave} onClick={() => write(false)}>{t('Save settings', '保存设置')}</Button>
               </Space>
             </div>
           </div>
         </div>
-      </div>
+      </main>
     </div>
   )
 }
