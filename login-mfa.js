@@ -39,7 +39,7 @@ function clean (map, now) {
 function bound (entry, req, now) {
   return entry && entry.expires > now && entry.ip === req.socket.remoteAddress && entry.origin === req.headers.origin
 }
-export function createLoginMfa (env, { captchaFactory, characterFactory = captchaFactory ? () => captchaFactory('image') : generateCharacterCaptcha, altchaProvider, sendEmail, cloudProvider, cloudProviders = {}, tianaiProvider, consumeRecoveryCode, securityState = {} } = {}) {
+export function createLoginMfa (env, { captchaFactory, characterFactory = captchaFactory ? () => captchaFactory('image') : generateCharacterCaptcha, altchaProvider, sendEmail, cloudProvider, cloudProviders = {}, tianaiProvider, consumeRecoveryCode, consumeTotpStep, securityState = {} } = {}) {
   const types = parseCaptchaTypes(env.CAPTCHA_TYPE)
   const tianaiTypes = parseTianaiTypes(env.TIANAI_TYPE || 'SLIDER')
   const tianaiMode = parseTianaiMode(env.TIANAI_MODE)
@@ -374,6 +374,7 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
   function pendingResponse (id, entry, res) {
     res.status(202).json({
       challengeId: id,
+      expiresInMs: Math.max(0, entry.expires - Date.now()),
       email,
       totp,
       recovery: totp && typeof consumeRecoveryCode === 'function',
@@ -401,7 +402,7 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
   async function start (req, res, now) {
     clean(pending, now)
     if (pending.size >= maxEntries || (email && !alternativeMfa && now - securityState.lastMail < minute)) {
-      res.set('Retry-After', '60').sendStatus(429)
+      res.set('Retry-After', '60').status(429).json({error:'mfa-rate-limited',captchaConsumed:true})
       return
     }
     const id = token()
@@ -412,10 +413,15 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
       securityState.lastMail = now
       try {
         await mail(code)
+        if (pending.get(id) !== entry || entry.expires <= Date.now()) {
+          pending.delete(id)
+          res.status(401).json({error:'mfa-expired'})
+          return
+        }
         entry.ready = true
       } catch {
         pending.delete(id)
-        res.sendStatus(503)
+        res.status(503).json({error:'email-unavailable',captchaConsumed:true})
         return
       }
     }
@@ -454,8 +460,14 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
         const delta = authenticator.validate({ token: code, timestamp: now, window: 1 })
         if (delta === null) return false
         const step = Math.floor(now / 30000) + delta
-        if (step <= securityState.lastTotpStep) return false
-        securityState.lastTotpStep = step
+        if (typeof consumeTotpStep === 'function') {
+          try {
+            if (consumeTotpStep(authenticator.secret.base32, step) !== true) return false
+          } catch { return false }
+        } else {
+          if (step <= securityState.lastTotpStep) return false
+          securityState.lastTotpStep = step
+        }
       }
     }
     securityState.verificationFailures--

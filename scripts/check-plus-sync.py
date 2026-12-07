@@ -6,7 +6,7 @@ with tempfile.TemporaryDirectory(prefix='plus-sync-') as temp:
     scratch=Path(temp)
     for folder in ['ui','settings']:(scratch/folder).mkdir()
     shutil.copyfile(base/'settings/native-shell.css',scratch/'settings/native-shell.css')
-    for name in ['sync-plus-ui.py','sync-plus-settings.py']:
+    for name in ['sync-plus-ui.py']:
         subprocess.run([sys.executable,str(base/'scripts'/name),str(plus)],cwd=scratch,check=True)
     subprocess.run(['node',str(base/'scripts/sync-plus-styles.cjs'),str(plus)],cwd=scratch,check=True)
     checked=[]

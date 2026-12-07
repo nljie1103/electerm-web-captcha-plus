@@ -440,6 +440,15 @@
   --altcha-border-radius: 6px;
   --altcha-padding: 12px;
 }
+.plus-isolated-test-widget {
+  width: 100%;
+}
+.plus-isolated-test-widget > iframe {
+  width: 100%;
+  min-height: 480px;
+  border: 0;
+  background: transparent;
+}
 
 :root{color-scheme:light;--main:#fff;--main-light:#f0f2f5;--text:#222;--text-dark:#666;--text-light:#666;--border:#d9d9d9;--primary:#1677ff;--success:#389e0d;--error:#cf1322}
 :root[data-theme=dark]{color-scheme:dark;--main:#141414;--main-light:#262626;--text:#eee;--text-dark:#aaa;--text-light:#aaa;--border:#444;--primary:#1677ff;--success:#73d13d;--error:#ff7875}

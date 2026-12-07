@@ -54,6 +54,18 @@ export function mountSettings (app, requireSession, bootstrap, runtime, options 
   if (!['1','true'].includes(process.env.ENABLE_AUTH) || process.env.SERVER_PASS !== bootstrap.SERVER_PASS) throw new Error('Managed settings require matching host authentication')
   const dir = bootstrap.CAPTCHA_SETTINGS_DIR
   const tests = new Map()
+  const cancelled = new Map()
+  const requestIdValid = id => typeof id === 'string' && /^[a-f0-9]{32}$/.test(id)
+  const cancellationKey = (binding, body) => binding + ':' + body.revision + ':' + body.requestId
+  function pruneTests(now) {
+    for (const [key, entry] of tests) if (entry.expires <= now) tests.delete(key)
+    for (const [key, expires] of cancelled) if (expires <= now) cancelled.delete(key)
+  }
+  function currentTest(binding, entry) {
+    if (tests.get(binding) !== entry || entry.expires <= Date.now() || runtime.revision() !== entry.revision) return false
+    const store = openSecurityStore(dir)
+    try { return store.read().revision === entry.revision } finally { store.close() }
+  }
   let testStarts = [], testBusy = 0
   const enrollment = createEmailEnrollment({ send: options.sendEnrollment })
   let attempts = []
@@ -71,6 +83,10 @@ export function mountSettings (app, requireSession, bootstrap, runtime, options 
     })
     next()
   }
+  // Native vendor SDKs are explicitly trusted only on the management page.
+  // The local Tianai widget retains its own opaque-origin static frame.
+  const vendorOrigins = 'https://challenges.cloudflare.com https://*.hcaptcha.com https://www.google.com https://www.recaptcha.net https://*.gstatic.com https://*.captcha.qcloud.com https://*.qq.com https://*.tencent.com https://global.turing.captcha.gtimg.com https://turing.captcha.gtimg.com https://www.tycaptcha.com https://*.geetest.com https://*.geevisit.com'
+  const nativeCsp = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval' " + vendorOrigins + "; style-src 'self' 'unsafe-inline' " + vendorOrigins + "; connect-src 'self' " + vendorOrigins + "; img-src 'self' data: blob: " + vendorOrigins + "; frame-src 'self' " + vendorOrigins + "; worker-src 'self' blob: " + vendorOrigins + "; font-src 'self' data: " + vendorOrigins + "; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
   const protect = [headers, requireSession, (req, res, next) => {
     if (!sessionBinding(req)) return err(res, 401, 'session-required')
     next()
@@ -131,7 +147,7 @@ export function mountSettings (app, requireSession, bootstrap, runtime, options 
   const base = (bootstrap.BASE_PATH || '').replace(/\/$/, '')
   app.get(route, ...protect, (req,res) => {
     if (!req.path.endsWith('/')) return res.redirect(302, base + route + '/')
-    res.sendFile(files['native.html'])
+    res.set('Content-Security-Policy', nativeCsp).sendFile(files['native.html'])
   })
   for (const name of ['native.js','native.css']) app.get(route+'/'+name, ...protect, (req,res) => res.sendFile(files[name]))
   app.get(route+'/api', ...protect, (req,res) => {
@@ -174,9 +190,10 @@ export function mountSettings (app, requireSession, bootstrap, runtime, options 
   // Tests run in a separate engine and cannot issue Electerm sessions.
   app.post(route+'/api/test/start', ...protect, async (req,res) => {
     const body=req.body
-    if(!req.is('application/json')||!object(body)||!Number.isSafeInteger(body.revision)||typeof body.provider!=='string')return err(res,400,'invalid-test-request')
+    if(!req.is('application/json')||!object(body)||!Number.isSafeInteger(body.revision)||typeof body.provider!=='string'||!requestIdValid(body.requestId))return err(res,400,'invalid-test-request')
     const binding=sessionBinding(req), now=Date.now()
-    for(const [key,entry] of tests)if(entry.expires<=now)tests.delete(key)
+    pruneTests(now)
+    if(cancelled.has(cancellationKey(binding,body)))return err(res,410,'test-expired')
     testStarts=testStarts.filter(t=>t>now-60000)
     if(testBusy>=4||testStarts.length>=30||tests.get(binding)?.busy||(!tests.has(binding)&&tests.size>=64))return err(res.set('Retry-After','5'),429,'test-rate-limited')
     let store,effective
@@ -190,36 +207,49 @@ export function mountSettings (app, requireSession, bootstrap, runtime, options 
     }catch(e){return failed(res,e)}finally{store?.close()}
     let engine
     try{engine=runtime.testEngine(effective)}catch(e){return failed(res,e)}
-    const entry={engine,revision:body.revision,expires:now+30*60000,busy:true}
+    const entry={engine,revision:body.revision,requestId:body.requestId,expires:now+30*60000,busy:true}
     tests.set(binding,entry);testStarts.push(now);testBusy++
     try{
       await runtime.ready(effective)
-      if(runtime.revision()!==entry.revision||tests.get(binding)!==entry)return err(res,409,'revision-conflict')
+      if(!currentTest(binding,entry))return err(res,409,'revision-conflict')
       req.body={}
       await engine.challenge(req,res,binding)
     }catch{if(!res.headersSent)err(res,503,'test-provider-unavailable')}
     finally{entry.busy=false;testBusy--;if(res.statusCode!==200&&tests.get(binding)===entry)tests.delete(binding)}
   })
   app.post(route+'/api/test/action', ...protect, async (req,res) => {
-    const binding=sessionBinding(req),entry=tests.get(binding),body=req.body
-    if(!req.is('application/json')||!object(body)||!['verify','retry','finish','cancel'].includes(body.action))return err(res,400,'invalid-test-request')
-    if(!entry||entry.expires<=Date.now()||entry.revision!==runtime.revision()||entry.revision!==body.revision)return err(res,410,'test-expired')
-    if(entry.busy)return err(res,409,'test-busy')
-    if(body.action==='cancel'){tests.delete(binding);return res.json({ok:true})}
-    entry.busy=true
-    try{
-      if(body.action==='verify'){
-        const result=await entry.engine.verifyCaptchaPart(req,Date.now(),binding)
-        if(entry.revision!==runtime.revision()||tests.get(binding)!==entry)return err(res,410,'test-expired')
-        const {status,...data}=result
-        return res.status(status).json(data)
-      }
-      if(body.action==='retry')return await entry.engine.challenge(req,res,binding)
-      tests.delete(binding)
-      const ok=await entry.engine.verifyCaptcha(req,Date.now(),binding)
-      if(entry.revision!==runtime.revision())return err(res,410,'test-expired')
-      return ok===true?res.json({verified:true}):err(res,401,'test-proof-rejected')
-    }catch{if(!res.headersSent)err(res,503,'test-provider-unavailable')}finally{entry.busy=false}
+    const binding=sessionBinding(req),body=req.body
+    if(!req.is('application/json')||!object(body)||!['verify','retry','finish','cancel'].includes(body.action)||!Number.isSafeInteger(body.revision)||!requestIdValid(body.requestId))return err(res,400,'invalid-test-request')
+    pruneTests(Date.now())
+    const entry=tests.get(binding)
+    if(body.action==='cancel'){
+      if(entry?.requestId===body.requestId&&entry.revision===body.revision)tests.delete(binding)
+      cancelled.set(cancellationKey(binding,body),Date.now()+120000)
+      while(cancelled.size>256)cancelled.delete(cancelled.keys().next().value)
+      return res.json({ok:true})
+    }
+    try {
+      if(!entry||entry.requestId!==body.requestId||entry.revision!==body.revision||!currentTest(binding,entry))return err(res,410,'test-expired')
+      if(entry.busy)return err(res,409,'test-busy')
+      entry.busy=true
+      try {
+        if(body.action==='retry')return await entry.engine.challenge(req,res,binding)
+        const result=body.action==='verify'
+          ? await entry.engine.verifyCaptchaPart(req,Date.now(),binding)
+          : await entry.engine.verifyCaptcha(req,Date.now(),binding)
+        // Recheck the host session, exact test identity and durable revision
+        // after the asynchronous provider request has completed.
+        return requireSession(req,res,()=>{
+          if(!currentTest(binding,entry))return err(res,410,'test-expired')
+          if(body.action==='verify'){
+            const {status,...data}=result
+            return res.status(status).json(data)
+          }
+          tests.delete(binding)
+          return result===true?res.json({verified:true,revision:entry.revision}):err(res,401,'test-proof-rejected')
+        })
+      } finally {entry.busy=false}
+    }catch{if(!res.headersSent)err(res,503,'test-provider-unavailable')}
   })
   app.post(route+'/api/seed', ...protect, reauthorize, proofLimit, async (req,res) => {
     try {

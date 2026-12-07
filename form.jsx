@@ -5,6 +5,7 @@ import CaptchaGroup from './ui/captcha-group.jsx'
 import useCaptchaVerification from './ui/use-captcha-verification.js'
 import {turnstileErrorText} from './ui/turnstile-errors.js'
 import {loginText} from './ui/login-i18n.js'
+import {canRefreshVerification,mfaExpiresAt,loginServiceError} from './ui/login-state.js'
 import styles from './ui/login.css'
 export function createForm(host) {
   return function PlusLogin({lang,busy,url}) {
@@ -13,6 +14,7 @@ export function createForm(host) {
     const logining=busy||sending, fetchingUser=false
     const pendingPassword=useRef('')
     const retryAfter=useRef(1)
+    const captchaConsumed=useRef(false)
     useEffect(()=>{
       const node=document.createElement('style');node.textContent=styles
       document.head.append(node);return()=>{node.remove();pendingPassword.current=''}
@@ -20,10 +22,16 @@ export function createForm(host) {
     async function signIn(body){
       try{
         const r=await fetch(url('/api/login'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+        captchaConsumed.current=false
         if(r.status===202)return await r.json()
-        if(r.status===429){retryAfter.current=Math.max(1,Math.min(86400,Number(r.headers.get('Retry-After'))||1));return 'tooManyAttempts'}
-        if(r.status===401)return body.challengeId?'incorrectMfa':'incorrectPassword'
-        if(!r.ok)return 'loginFailed'
+        if(!r.ok){
+          const detail=await r.json().catch(()=>({}))
+          captchaConsumed.current=detail?.captchaConsumed===true
+          if(r.status===429){retryAfter.current=Math.max(1,Math.min(86400,Number(r.headers.get('Retry-After'))||1));return 'tooManyAttempts'}
+          if(r.status===401)return detail?.error==='mfa-expired'?'mfaExpired':body.challengeId?'incorrectMfa':'incorrectPassword'
+          if(r.status===503)return loginServiceError(detail?.error)
+          return 'loginFailed'
+        }
         pendingPassword.current='';window.location.reload();return ''
       }catch{return 'loginFailed'}
     }
@@ -54,10 +62,12 @@ export function createForm(host) {
   const passwordInput = useRef(null)
   const submitting = useRef(false)
   const refreshing = useRef(false)
+  const refreshAfterCooldown = useRef(false)
+  const mfaDeadline = useRef(0)
 
   const t = loginText(lang)
   const captchaProgress = useCaptchaVerification(captcha, captchaAnswer, setCaptchaAnswer, () => {}, () => refreshCaptcha(true), url)
-  const canRefresh = !captchaLoading && Date.now() >= retryAt && retrySeconds === 0 && (captchaLoadFailed || captchaProgress.failed || !captcha)
+  const canRefresh = canRefreshVerification({ loading: captchaLoading, busy: logining, retryAt, retrySeconds, loadFailed: captchaLoadFailed, failed: captchaProgress.failed, challenge: captcha })
   useEffect(() => {
     const tick = () => setRetrySeconds(Math.max(0, Math.ceil((retryAt - Date.now()) / 1000)))
     tick()
@@ -102,16 +112,32 @@ export function createForm(host) {
 
   useEffect(() => { refreshCaptcha(true) }, [])
 
-  const restart = () => {
+  useEffect(() => {
+    if (refreshAfterCooldown.current && !pending && !logining && !captchaLoading && retrySeconds === 0 && Date.now() >= retryAt) {
+      refreshAfterCooldown.current = false
+      refreshCaptcha(true)
+    }
+  }, [retrySeconds, retryAt, pending, logining, captchaLoading])
+
+  const restart = (expired = false) => {
     pendingPassword.current = ''
+    mfaDeadline.current = 0
     setPending(null)
     setMfaMethod('totp')
     setPasswordVisible(false)
     setEmailCode('')
     setTotpCode('')
-    setError('')
-    refreshCaptcha(true)
+    setError(expired === true ? 'mfaExpired' : '')
+    if (Date.now() < retryAt) refreshAfterCooldown.current = true
+    else refreshCaptcha(true)
   }
+
+  useEffect(() => {
+    if (!pending || logining) return
+    const expire = () => restart(true)
+    const timer = setTimeout(expire, Math.max(0, mfaDeadline.current - Date.now()))
+    return () => clearTimeout(timer)
+  }, [pending, logining, retryAt])
 
   const requestEmail = async () => {
     if (!alternative || !pending || submitting.current || Date.now() < retryAt) return
@@ -120,9 +146,13 @@ export function createForm(host) {
     setError('')
     try {
       const result = await signIn({ password:pendingPassword.current, challengeId: pending.challengeId, mfaAction: 'send-email' })
-      if (result && typeof result === 'object') setPending(result)
+      if (result && typeof result === 'object') {
+        mfaDeadline.current = mfaExpiresAt(result.expiresInMs)
+        setPending(result)
+      }
       else {
-        setError(result || 'loginFailed')
+        if (result === 'mfaExpired') restart(true)
+        else setError(result || 'loginFailed')
         if (result === 'tooManyAttempts') setRetryAt(Date.now() + (retryAfter.current || 1) * 1000)
       }
     } finally { submitting.current = false; setSending(false) }
@@ -148,6 +178,7 @@ export function createForm(host) {
         ? { password:pendingPassword.current, challengeId: pending.challengeId, emailCode, totpCode, ...(alternative ? { mfaMethod } : {}) }
         : { password, captchaId: captcha?.id, captchaReceipt: captchaProgress.receipt })
       if (result && typeof result === 'object') {
+        mfaDeadline.current = mfaExpiresAt(result.expiresInMs)
         if (!pending) pendingPassword.current = password
         setPending(result)
         setMfaMethod('totp')
@@ -157,6 +188,13 @@ export function createForm(host) {
       } else if (result) {
         setError(result)
         if (result === 'tooManyAttempts') setRetryAt(Date.now() + (retryAfter.current || 1) * 1000)
+        if (!pending && result === 'tooManyAttempts' && captchaConsumed.current) {
+          setCaptcha(null)
+          setCaptchaAnswer({})
+          refreshAfterCooldown.current = true
+        }
+        if (pending && result === 'mfaExpired') restart(true)
+        if (pending && result === 'incorrectMfa') { setEmailCode(''); setTotpCode('') }
         if (!pending && ['incorrectPassword', 'incorrectCaptcha'].includes(result)) {
           // The verified challenge was consumed (or is invalid). Request one
           // replacement immediately, subject to the existing server limits.

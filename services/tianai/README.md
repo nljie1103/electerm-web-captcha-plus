@@ -1,6 +1,6 @@
-> Embedded mode is the default in CAPTCHA Plus v0.3.0. Run npm ci (or npm run setup) in the extension directory. A Java 21+ runtime is reused or installed privately with a pinned SHA-256 digest. The bundled service JAR is checksum-verified, starts when needed, uses loopback and an ephemeral port, and exits with its parent. The following external-service instructions remain optional for existing deployments. Leave TIANAI_URL and TIANAI_TOKEN unset to use embedded mode.
+> Since v0.5.0, normal installation does not download Java. Install Java 21+ or explicitly run `npm run setup` before enabling Tianai. The checksum-verified bundled JAR starts when enabled or tested, on loopback with an ephemeral port, and exits with its parent. External service instructions are optional.
 
-> 自 v0.3.0 起默认内置天爱。正常安装扩展即可，首次使用自动启动 Java 服务，不需要另行部署。以下外部服务配置仅用于兼容旧部署。
+> v0.5.0 起普通安装不下载 Java；仅使用天爱时准备 Java 21+ 或主动执行 `npm run setup`。内置服务无需独立容器，以下外部服务配置仅用于兼容旧部署。
 
 # 天爱验证码（官方 Java 1.5.6）
 

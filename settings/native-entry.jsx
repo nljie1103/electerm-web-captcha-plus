@@ -1,7 +1,10 @@
 import React,{useState} from 'react'
 import {createRoot} from 'react-dom/client'
-import {ConfigProvider,Button,Space,theme} from 'antd'
+import {ConfigProvider,Button,Input,Space,theme} from 'antd'
 import SecuritySettings from './native-security.jsx'
+import {setHost} from '../ui/host.js'
+const base = location.pathname.replace(/\/captcha-settings\/.*$/, '')
+setHost({React,Button,Input,url:path=>base+path})
 function App(){
   const [lang,setLang]=useState(/^zh/i.test(navigator.language)?'zh':'en')
   const [dark,setDark]=useState(matchMedia('(prefers-color-scheme: dark)').matches)

@@ -4,7 +4,7 @@
 
 基于官方 Electerm Web 登录扩展接口，将 Electerm Web Plus 的验证码能力拆分为独立扩展。保持原版登录页面和终端，不修改宿主认证源码，不包含多用户功能。
 
-**当前为开发预览版。**
+**v0.5.0 开发预览版：同步 Plus .72 登录安全修复，保持独立轻量部署。**
 
 支持字符验证码、ALTCHA、天爱、腾讯云、极验 GT4、Cloudflare Turnstile、hCaptcha、Google reCAPTCHA Enterprise，以及为官方示例保留的旧版滑块。
 
@@ -12,26 +12,28 @@
 
 [商业验证码密钥申请教程](docs/providers.zh-CN.md) · [English guide](docs/providers.md)
 
-## 安装
+## 安装、升级与卸载
 
-使用 Node.js 24+ 和支持登录扩展的官方 Electerm Web（已测试 6.3.6）。将本扩展克隆至宿主同级目录：
+要求 Node.js 24+、已构建且支持官方登录扩展接口的 Electerm Web（测试基线 6.3.6 / `0ea3040`）。无需重新构建宿主或启动额外容器。
+
+停止宿主并备份配置后，在宿主同级目录执行：
 
 ```sh
-git clone https://github.com/nljie1103/electerm-web-captcha-plus.git
-cd electerm-web-captcha-plus
-npm ci
-npm run build
+git clone --branch v0.5.0 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git && cd electerm-web-captcha-plus && npm ci --include=dev && node scripts/manage-host.js install /absolute/path/to/electerm-web
 ```
 
-宿主 `config.js` 注册：
+替换最后的路径为宿主实际目录。安装器仅在不存在 `config.js` 时创建注册文件；如果已有自定义配置，则保留原文件，并提示手动将扩展添加至现有数组。不要删除其他扩展：
 
 ```js
 import { createExtension } from '../electerm-web-captcha-plus/index.js'
-
 export const extensions = [createExtension()]
 ```
 
-在宿主环境配置 `ENABLE_AUTH=1`、私有强密码 `SERVER_PASS`、HTTPS 站点的 `PUBLIC_ORIGIN` 和 `CAPTCHA_TYPE=image,altcha`。全部配置项见 [.env.example](.env.example)。天爱已内置：正常执行 npm ci 时自动检查 Java 21 或安装校验过的私有 Java 运行时，启用或测试天爱时启动内置服务，无需独立容器。已有外部服务配置仍可使用，详见[天爱配置](services/tianai/README.md)。
+宿主保持 `ENABLE_AUTH=1`、私有强密码 `SERVER_PASS`、HTTPS 的 `PUBLIC_ORIGIN`，重启后登录并打开管理页。全部启动配置见 [.env.example](.env.example)。
+
+升级前停机、备份配置数据库与密钥，在原扩展目录执行 `git fetch --tags && git checkout v0.5.0 && npm ci --include=dev`，然后重启宿主。卸载执行 `node scripts/manage-host.js uninstall /absolute/path/to/electerm-web`，仅移除安装器生成的注册文件，自定义配置需要手动删除本扩展注册。数据库、密钥、终端数据全部保留。卸载后扩展认证不再生效，请保留宿主认证及受控访问，避免在公网直接操作。
+
+天爱为可选功能：安装扩展不再自动下载 Java。需要天爱时先安装 Java 21+ 或执行 `npm run setup` 准备校验过的私有运行时。内置 JAR 在启用或测试天爱时启动，不需要独立容器。字符与旧版滑块需要受支持的 canvas 二进制和字体。详见[天爱配置](services/tianai/README.md)。
 
 ## 可视化后台
 
@@ -39,25 +41,29 @@ export const extensions = [createExtension()]
 
 登录 Electerm Web 后打开 `/captcha-settings/`；如果设置了 `BASE_PATH=/terminal`，则打开 `/terminal/captcha-settings/`。不需要第二套登录账号。
 
-后台支持多个验证码、内置天爱、IP 白名单、单 IP 临时封禁、全局暂停登录、厂商参数与已保存密钥查看、SMTP 实际发送测试、邮箱绑定、TOTP 绑定二维码、一次性恢复码、安全审计、独立验证码测试、配置检查及恢复上一版。商业脚本只在不透明来源的测试 iframe 中运行，本地验证码使用有严格 CSP 的可信本地测试页面。配置格式检查不等于真实厂商验证。
+后台支持多个验证码、内置天爱、IP 白名单、单 IP 临时封禁、全局暂停登录、厂商参数与已保存密钥查看、SMTP 实际发送测试、邮箱绑定、TOTP 绑定二维码、一次性恢复码、安全审计、独立验证码测试、配置检查及恢复上一版。商业验证码默认在管理页面加载官方原生 SDK，测试前提示信任风险；测试后应刷新页面再执行敏感操作。天爱仍使用受限本地 iframe，无额外隔离容器。配置格式检查不等于真实厂商验证。
 
 密钥加密保存，常规读取不返回原值；留空保持原值，可显式清除。已保存的商业厂商密钥只能在已登录且重新验证宿主密码后查看，操作记入审计。修改需重新输入当前登录密码，新绑定邮箱及 TOTP 需确认验证码。**保存后立即生效，无需重启宿主。** 已登录会话保持有效，旧验证码挑战、验证回执及未完成的二次验证失效。恢复码可在启用 TOTP 后生成。
 
 请始终保留主机恢复权限，保持同一个配置目录持久挂载。停机备份整个目录（包括 `settings.sqlite` 和 `settings.key`）。密钥丢失时从备份恢复，不要直接删除数据库或在公网取消配置目录以绕过认证。本扩展的配置库与 Plus 独立，不会自动迁移旧库。
 
-## v0.3.0 同步 Plus 6.3.6-plus.70
+## v0.5.0 — 同步 Plus .72
 
-密码框右侧箭头登录；验证通过前不可提交。多验证码支持独立验证、重试和状态卡片。封禁默认关闭，支持独立设置失败次数、统计窗口及封禁时间；封禁不主动断开现有会话。IP 白名单仅跳过验证码和 MFA，仍需正确宿主密码，可信代理配置必须由主机管理。未设置天爱服务地址和密钥时使用内置服务，启动失败不保存新认证策略。
+同步基线 [Plus 6.3.6-plus.72](https://github.com/nljie1103/electerm-web-plus/commit/99667c8172daafbaaafae2b0c296789f0c3d9309)。修复二次验证到期、邮件限流后的验证码重试、后台测试请求取消及配置版本一致性。启用持久化设置时，TOTP 已使用时间步保存在 SQLite 中。保留现有加密配置、邮箱/TOTP 重新确认和敏感操作重新验证。
 
-宿主仍保留自身固定登录退避，扩展封禁通过官方 beforePassword 接口处理其可见的登录请求；宿主先行拒绝的请求不会进入扩展计数。独立扩展不是完整 Plus，当前官方没有原生设置页注册、会话撤销或多用户权限接口，现有会话及原版退避仍由宿主管理。商业厂商真实验证以及商业验证码与 ALTCHA 同时进行独立后台测试仍需验收；生产使用前逐个测试厂商。完整的登录组合不受后台测试 iframe 布局限制。
+维护时在安装依赖后执行 `python3 scripts/check-plus-sync.py /path/to/electerm-web-plus`，检查共享登录组件、样式及后端模块与固定基线一致；独立管理页保留自己的适配，不再自动覆盖。
 
-## v0.4.0：以 Plus 源码为母版
+## 环境变量
 
-固定同步基线 [Plus 6.3.6-plus.70](https://github.com/nljie1103/electerm-web-plus/commit/930784dc6acb281f4ee96b15b2d2797bff94d0c9)。登录表单、验证码组件、状态卡片、登录文案、React/Ant Design 安全设置页及 Stylus 样式均来自 Plus 源码，保留必要的官方宿主 API 适配。字符验证码先独立核验后允许登录，正常状态不显示刷新按钮。旧 HTML 后台已删除；仍通过 `/captcha-settings/` 使用新页面。
+| 分类 | 配置方式 |
+| --- | --- |
+| 宿主密码、认证、公开地址 | ENABLE_AUTH、SERVER_PASS、PUBLIC_ORIGIN；宿主管理 |
+| 私有数据路径 | CAPTCHA_SETTINGS_DIR（默认 DB_PATH 下 captcha-plus）；宿主管理 |
+| 可信 IP 来源和代理 | PLUS_LOGIN_IP_SOURCE、PLUS_TRUSTED_PROXY_IPS；宿主管理 |
+| 天爱外部服务 | TIANAI_URL、TIANAI_TOKEN；可选，宿主管理 |
+| 验证码类型、厂商密钥、邮箱、TOTP、白名单、登录封禁 | 登录后的管理页；环境变量也可作为默认值 |
 
-维护时执行 `python3 scripts/check-plus-sync.py /path/to/electerm-web-plus`，要求 Plus 检出指定基线并安装构建依赖。检查在临时目录重新生成 UI，逐文件比较源码、样式和公共后端模块。升级母版时显式更新固定 commit 和适配脚本，再执行构建、单元及浏览器回归。
-
-官方宿主的扩展接口只传递 React、Input、Button，其他登录控件由适配层渲染；后台独立加载相同版本的 Ant Design。保留旧版滑块兼容、既有加密配置、敏感操作的重新验证，以及商业验证码的隔离测试框架。恢复历史配置如需重新确认邮箱或 TOTP，会提示补充验证。宿主自身负责会话、退出登录及原生退避；不能承诺原生设置入口、会话 IP 绑定或主动撤销会话与 Plus 完全等价。真实商业账户、混合商业/ALTCHA 后台测试及完整登录封禁专项仍需独立验收。
+完整字段、厂商参数见 [.env.example](.env.example)。
 
 ## 当前范围
 
@@ -67,7 +73,7 @@ export const extensions = [createExtension()]
 - 采用官方宿主原生登录表单组件及中英文界面，不维护第二套 React 或终端。
 - 验证码由服务端核验；全部验证通过、且宿主密码正确才允许建立会话。密钥不下发到浏览器。
 - 商业厂商脚本运行在登录页面，必须信任供应商。实际商业密钥和域名仍需独立联调，不能用测试密钥生产上线。
-- 支持独立的可视化管理页面、加密配置和恢复码。原版设置菜单暂未提供扩展入口。挑战和限流保存在单进程内存中，不支持未经验证的多实例部署。
+- 支持独立的可视化管理页面、加密配置和恢复码。原版设置菜单暂未提供扩展入口。挑战和限流保存在单进程内存中；未启用持久化设置时 TOTP 防重放仍使用内存。不支持未经验证的多实例部署。宿主固定退避和会话由官方接口控制，扩展 429 响应仍可能被宿主计入失败退避。
 - 宿主的自身安全性与本扩展独立；保持主机恢复权限，先测试再启用。
 
 ## 测试

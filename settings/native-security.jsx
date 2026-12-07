@@ -1,10 +1,10 @@
-// Generated from Plus plus-security-settings.jsx.
+// Extension-specific management adapter derived from the Plus settings UI.
 import React from 'react'
 import { turnstileErrorText } from '../ui/turnstile-errors.js'
 import { useState, useRef, useEffect } from 'react'
 import { Alert, Button, Checkbox, Collapse, Input, QRCode, Radio, Select, Space, Tag, Switch } from 'antd'
 import { Secret, TOTP } from 'otpauth'
-import NativeTestFrame from './native-test-frame.jsx'
+import NativeTest from './native-test.jsx'
 
 
 import { providers, providerFields, emailFields, requiresTotpConfirmation, validTotpProof, providerProgress } from '../ui/security-form-fields.js'
@@ -26,11 +26,17 @@ export default function SecuritySettings ({lang}) {
   const [captchaTest, setCaptchaTest] = useState(null)
   const [testProvider, setTestProvider] = useState('')
   const [testMessage, setTestMessage] = useState(null)
-  const [captchaProof, setCaptchaProof] = useState({})
+  const [nativeSdkLoaded, setNativeSdkLoaded] = useState(false)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState(null)
   const pending = useRef(false)
-  const clearCaptchaTest = () => { setCaptchaTest(null); setCaptchaProof({}) }
+  const activeTest = useRef(null)
+  const cancelTest = () => {
+    const current = activeTest.current
+    activeTest.current = null
+    if (current) fetch('api/test/action',{method:'POST',credentials:'same-origin',cache:'no-store',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({...current,action:'cancel'})}).catch(()=>{})
+  }
+  const clearCaptchaTest = () => { cancelTest(); setCaptchaTest(null) }
   const clearDraft = () => { setRestoreRequirements(null); setTestMessage(null); setEmailEnrollment(null); setEmailProof(''); setChooseMfa(false); setRevealed(null); setPatch({}); setTotpProof(''); setShowManualSecret(false); clearCaptchaTest() }
   let enrollmentUri = ''
   if (patch.TOTP_SECRET && patch.ENABLE_TOTP !== '0') {
@@ -66,7 +72,7 @@ export default function SecuritySettings ({lang}) {
     setData({...snap,policy:snap.settings,ipWhitelist:snap.ipStatus,tianaiService:snap.tianaiService})
   }
   const run = async fn => {
-    if (pending.current) return
+    if (pending.current || nativeSdkLoaded) return
     pending.current = true
     setBusy(true)
     setRevealed(null)
@@ -82,6 +88,8 @@ export default function SecuritySettings ({lang}) {
   // Leaving the tab discards unsaved drafts and one-time recovery codes.
   useEffect(() => {
     run(load)
+    window.addEventListener('pagehide', cancelTest)
+    return () => { window.removeEventListener('pagehide',cancelTest); cancelTest() }
   }, [])
   useEffect(() => {
     if (!revealed) return
@@ -106,6 +114,7 @@ export default function SecuritySettings ({lang}) {
   const whitelistEntries = (policy.IP_WHITELIST || '').split(',').filter(Boolean)
   const ipSourceReady = data?.ipWhitelist?.source !== 'disabled' && !!data?.ipWhitelist
   const selectedProviders = (policy.CAPTCHA_TYPE || 'none').split(',').filter(p => p !== 'none')
+  const commercialTest = (testProvider ? [testProvider] : (data?.policy?.CAPTCHA_TYPE || 'none').split(',')).some(p=>['tencent','geetest','turnstile','hcaptcha','recaptcha'].includes(p))
   const selectedTianai = (policy.TIANAI_TYPE ?? 'SLIDER').split(',').filter(Boolean)
   const invalidTianai = !selectedTianai.length
   const bothFactors = policy.ENABLE_EMAIL_2FA === '1' && policy.ENABLE_TOTP === '1'
@@ -115,7 +124,7 @@ export default function SecuritySettings ({lang}) {
   const emailReady = !!emailEnrollment && /^[0-9]{6}$/.test(emailProof)
   const needsTotpProof = requiresTotpConfirmation(data?.policy, patch)
   const dirty = Object.keys(patch).length > 0
-  const canSave = !!data && dirty && !busy && !!password && !restoreRequirements && (!whitelistEnabled || (ipSourceReady && whitelistEntries.length > 0)) && (!selectedProviders.includes('tianai') || !invalidTianai) &&
+  const canSave = !!data && dirty && !busy && !nativeSdkLoaded && !!password && !restoreRequirements && (!whitelistEnabled || (ipSourceReady && whitelistEntries.length > 0)) && (!selectedProviders.includes('tianai') || !invalidTianai) &&
     (!mfaEnabled || policy.ENABLE_EMAIL_2FA === '1' || policy.ENABLE_TOTP === '1') && (!needsEmailProof || emailReady) &&
     (!needsTotpProof || (validTotpProof(totpProof) && (!Object.hasOwn(patch, 'TOTP_SECRET') || !!enrollmentUri)))
   const resetField = key => {
@@ -348,13 +357,22 @@ export default function SecuritySettings ({lang}) {
   const beginCaptchaTest = () => run(async () => {
     clearCaptchaTest()
     setTestMessage(null)
+    if(commercialTest){setPassword('');setRecoveryProof('');setRecoveryCodes([])}
+    const current={revision:data.revision,requestId:Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('')}
+    activeTest.current=current
     try {
-      const response = await request(url + '/captcha-test/challenge', 'POST', { revision: data.revision, ...(testProvider ? { provider: testProvider } : {}) })
-      if (!response.ok) return captchaTestFailure(response)
+      const response = await request(url + '/captcha-test/challenge', 'POST', { ...current, ...(testProvider ? { provider: testProvider } : {}) })
+      if (activeTest.current!==current) return
+      if (!response.ok) { cancelTest(); return captchaTestFailure(response) }
       const challenge = await response.json()
-      setCaptchaTest({ ...challenge, revision: data.revision })
+      if(activeTest.current!==current)return
+      if(commercialTest)setNativeSdkLoaded(true)
+      setCaptchaTest({ ...challenge, ...current })
     } catch {
-      setTestMessage({ type: 'error', text: t('Test request failed. Check the connection.', '测试请求失败，请检查网络连接。') })
+      if(activeTest.current===current){
+        cancelTest()
+        setTestMessage({ type: 'error', text: t('Test request failed. Check the connection.', '测试请求失败，请检查网络连接。') })
+      }
     }
   })
   const testMail = () => run(async () => {
@@ -401,7 +419,7 @@ export default function SecuritySettings ({lang}) {
             <>
               <section className='plus-security-section'>
                 <div className='plus-security-heading'><h3>{t('Confirm administrator credentials','确认管理员凭据')}</h3></div>
-                <Input.Password aria-label={t('Current Electerm password','当前 Electerm 登录密码')} autoComplete='current-password' value={password} onChange={e=>setPassword(e.target.value)} disabled={busy} />
+                <Input.Password aria-label={t('Current Electerm password','当前 Electerm 登录密码')} autoComplete='current-password' value={password} onChange={e=>setPassword(e.target.value)} disabled={busy||nativeSdkLoaded} />
                 <p className='plus-security-muted'>{t('Required for saving, SMTP tests, revealing saved secrets and recovery code replacement.','保存配置、SMTP 测试、显示已保存密钥及替换恢复码时需要当前密码。')}</p>
               </section>
 
@@ -455,7 +473,7 @@ export default function SecuritySettings ({lang}) {
                 />
                 {selectedProviders.includes('slider') && <Alert type='warning' showIcon message={t('Legacy slider is for compatibility only; prefer Tianai or a commercial CAPTCHA.','旧滑块仅用于兼容，建议优先使用天爱或商业验证码。')} />}
                 {selectedProviders.includes('tianai') && data.tianaiService?.available && <Alert type='info' showIcon message={data.tianaiService.mode === 'embedded' ? t('Built-in Tianai · starts automatically', '内置天爱 · 自动启动，无需额外部署') : t('External Tianai service', '外部天爱服务')} />}
-                {selectedProviders.includes('tianai') && !data.tianaiService?.available && <Alert type='error' showIcon message={t('Tianai service not configured', '天爱 Java 服务未配置')} description={t('Use the integrated Docker image or prepare Java 21 and the Tianai JAR for source installations.', '请使用内置天爱的 Docker 镜像；源码安装需先准备 Java 21 并构建天爱组件。')} />}
+                {selectedProviders.includes('tianai') && !data.tianaiService?.available && <Alert type='error' showIcon message={t('Tianai service not configured', '天爱 Java 服务未配置')} description={t('Install Java 21+ or run npm run setup in the extension directory before enabling Tianai.', '启用天爱前，请安装 Java 21+，或在扩展目录运行 npm run setup。')} />}
                 {selectedProviders.includes('tianai') && (
                   <div className='plus-security-subsection'>
                     <h4>{t('Tianai challenge types', '天爱验证码类型')}</h4>
@@ -492,13 +510,15 @@ export default function SecuritySettings ({lang}) {
                 <p className='plus-security-muted'>{t('Configured means values are present, not that verification succeeded. Host environment secrets remain hidden.', '字段齐全仅表示已填写，不代表验证成功。启动环境中的密钥不通过网页显示。')}</p>
                 <Space wrap>
                   <Select aria-label={t('Provider to test', '测试验证码平台')} value={testProvider} disabled={busy || !!captchaTest} style={{ minWidth: 210 }} onChange={value => { setTestProvider(value); setTestMessage(null) }} options={[{ value: '', label: t('Current login combination', '当前登录组合') }, ...providers.map(([value, en, cn]) => ({ value, label: t(en, cn) }))]} />
-                  <Button disabled={busy || dirty || !!captchaTest} onClick={beginCaptchaTest}>{t('Test saved CAPTCHA', '测试已保存验证码')}</Button>
+                  <Button disabled={busy || dirty || !!captchaTest || nativeSdkLoaded} onClick={beginCaptchaTest}>{t('Test saved CAPTCHA', '测试已保存验证码')}</Button>
                 </Space>
+                {commercialTest && <Alert type='warning' showIcon message={t('Third-party SDK trust','第三方 SDK 信任风险')} description={t('The official SDK runs in this authenticated page. Only test trusted providers. Reload before entering credentials or changing settings.','官方 SDK 在当前已登录页面运行。只测试可信厂商；输入密钥或修改配置前请刷新页面。')} />}
+                {nativeSdkLoaded && <Alert type='warning' showIcon message={t('Reload this page after commercial testing','商业验证码测试后请刷新页面')} action={<Button onClick={()=>location.reload()}>{t('Reload page','刷新页面')}</Button>} />}
                 {testMessage && <Alert type={testMessage.type} message={testMessage.text} showIcon />}
                 {captchaTest && (
                   <div className='plus-security-subsection plus-security-captcha-test'>
                     <Alert type='info' message={t('Complete the challenge and test server verification.', '完成验证码后测试服务端验证，不改变当前登录策略。')} />
-                    <NativeTestFrame key={captchaTest.id} challenge={captchaTest} revision={captchaTest.revision} lang={zh?'zh':'en'} />
+                    <NativeTest key={captchaTest.requestId} challenge={captchaTest} lang={zh?'zh':'en'} />
                     <Button disabled={busy} onClick={clearCaptchaTest}>{t('Cancel test', '取消测试')}</Button>
                   </div>
                 )}

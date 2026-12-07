@@ -182,3 +182,20 @@ test('in-flight provider verdict cannot authorize after a settings revision chan
   assert.equal(result.headers.get('set-cookie'),null)
   assert.equal((await f.req('/captcha-settings/api')).status,200)
 })
+
+test('persistent authenticator time steps survive reopening and retain per-identity history',async t=>{
+  const dir=await temporary(t)
+  const a=new Secret({size:20}).base32,b=new Secret({size:20}).base32
+  let store=openSecurityStore(dir)
+  assert.equal(store.consumeTotpStep(a,100),true)
+  assert.equal(store.consumeTotpStep(a,100),false)
+  store.close()
+  store=openSecurityStore(dir)
+  try{
+    assert.equal(store.consumeTotpStep(a,99),false)
+    assert.equal(store.consumeTotpStep(a.toLowerCase(),100),false)
+    assert.equal(store.consumeTotpStep(a,101),true)
+    assert.equal(store.consumeTotpStep(b,100),true)
+    assert.equal(store.consumeTotpStep(a,100),false)
+  }finally{store.close()}
+})

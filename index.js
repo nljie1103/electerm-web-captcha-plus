@@ -16,7 +16,7 @@ const browserKey = req => {
   return /^[a-f0-9]{64}$/.test(value || '') ? value : undefined
 }
 const assetRoot = fileURLToPath(new URL('./assets/tianai/tac/', import.meta.url))
-const assets = ['css/tac.css', 'js/tac.min.js', 'images/logo.png', 'images/dun.jpeg']
+const assets = ['css/tac.css', 'js/tac.min.js', 'images/logo.png', 'images/dun.jpeg', 'frame.html', 'frame.js']
 
 export function createExtension (env = process.env, options) {
   const bootstrap = { ...env }
@@ -44,7 +44,14 @@ export function createExtension (env = process.env, options) {
         return store.consumeRecoveryCode(secret, code)
       } finally { store.close() }
     }
-    return { env: effective, revision, whitelist: createIpWhitelist(effective, ipSource), mfa: createLoginMfa(effective, { ...options, securityState, consumeRecoveryCode }) }
+    const consumeTotpStep = revision === null ? options?.consumeTotpStep : (secret, step) => {
+      const store = openSecurityStore(bootstrap.CAPTCHA_SETTINGS_DIR)
+      try {
+        if (store.read().revision !== revision) return false
+        return store.consumeTotpStep(secret, step)
+      } finally { store.close() }
+    }
+    return { env: effective, revision, whitelist: createIpWhitelist(effective, ipSource), mfa: createLoginMfa(effective, { ...options, securityState, consumeRecoveryCode, consumeTotpStep }) }
   }
   let current = prepare(managed.env, managed.revision)
   const managedMode = managed.revision !== null
@@ -112,6 +119,9 @@ export function createExtension (env = process.env, options) {
         const ready = req.body?.challengeId !== undefined
           ? mfa.hasPending(req, Date.now())
           : await mfa.verifyCaptcha(req, Date.now(), browserKey(req))
+        if (req.body?.challengeId !== undefined && !ready) {
+          res.status(401).json({error:'mfa-expired'})
+        }
         return ready === true && current === policy && !signal?.aborted
       },
       verify (req, res, signal) {
@@ -128,27 +138,12 @@ export function createExtension (env = process.env, options) {
     async appExtend (app, requireSession) {
       await runtime.ready(current.env)
       mountSettings(app, requireSession, bootstrap, runtime, options)
-      if (managedMode) {
-        for (const name of ['test-frame.html','test-frame.js']) {
-          app.get('/api/login/captcha-test/'+name, (req,res) => {
-            res.set('Cache-Control','no-store').set('Access-Control-Allow-Origin','*').set('X-Content-Type-Options','nosniff')
-            if(name.endsWith('.html'))res.set('Content-Security-Policy',"default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://challenges.cloudflare.com https://js.hcaptcha.com https://*.hcaptcha.com https://www.google.com https://www.gstatic.com https://turing.captcha.qcloud.com https://ca.turing.captcha.qcloud.com https://*.geetest.com; style-src 'self' 'unsafe-inline' https:; img-src 'self' data: blob: https:; connect-src https:; frame-src https: 'self' about:; worker-src blob:; font-src https: data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'")
-            res.sendFile(fileURLToPath(new URL('./settings/'+name,import.meta.url)))
-          })
-        }
-      }
-      if (managedMode) {
-        app.get('/api/login/captcha-test/local.html', requireSession, (req,res) => {
-          res.set('Cache-Control','no-store').set('X-Content-Type-Options','nosniff')
-          res.set('Content-Security-Policy',"sandbox allow-scripts allow-same-origin; default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'none'; frame-src 'self' about:; worker-src blob:; font-src 'self' data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'")
-          res.sendFile(fileURLToPath(new URL('./settings/test-frame.html',import.meta.url)))
-        })
-      }
       // Only fixed public assets; no directory traversal or server files.
       if (!managedMode && !(current.env.CAPTCHA_TYPE || '').split(',').includes('tianai')) return
       for (const file of assets) {
         app.get('/api/login/captcha-assets/' + file, (req, res) => {
-          res.set('Cache-Control', 'no-store').set('Access-Control-Allow-Origin', '*')
+          res.set('Cache-Control', 'no-store').set('Access-Control-Allow-Origin', '*').set('X-Content-Type-Options','nosniff')
+          if (file === 'frame.html') res.set('Content-Security-Policy', "sandbox allow-scripts; default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
           res.sendFile(assetRoot + file)
         })
       }
