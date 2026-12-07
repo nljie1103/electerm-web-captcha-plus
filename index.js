@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { createLoginMfa } from './login-mfa.js'
+import { mountSettings, readManagedSettings } from './settings/routes.js'
+import { openSecurityStore } from './settings/store.js'
 
 const cookie = 'electerm_captcha_extension'
 const browserKey = req => {
@@ -11,11 +13,21 @@ const assetRoot = fileURLToPath(new URL('./assets/tianai/tac/', import.meta.url)
 const assets = ['css/tac.css', 'js/tac.min.js', 'images/logo.png', 'images/dun.jpeg']
 
 export function createExtension (env = process.env, options) {
-  const mfa = createLoginMfa(env, options)
-  if (!mfa.active) return {}
+  const bootstrap = { ...env }
+  const managed = readManagedSettings(bootstrap)
+  env = managed.env
+  const consumeRecoveryCode = managed.revision === null ? options?.consumeRecoveryCode : (code, secret) => {
+    const store = openSecurityStore(bootstrap.CAPTCHA_SETTINGS_DIR)
+    try {
+      if (store.read().revision !== managed.revision) return false
+      return store.consumeRecoveryCode(secret, code)
+    } finally { store.close() }
+  }
+  const mfa = createLoginMfa(env, { ...options, consumeRecoveryCode })
+  if (!mfa.active && managed.revision === null) return {}
   const base = (env.BASE_PATH || '').replace(/\/$/, '')
   return {
-    login: {
+    ...(mfa.active ? { login: {
       clientFile: fileURLToPath(new URL('form.js', import.meta.url)),
       async challenge (req, res) {
         // All public actions pass through the host's origin check.
@@ -45,8 +57,9 @@ export function createExtension (env = process.env, options) {
         if (mfa.email || mfa.totp) return mfa.start(req, res, Date.now())
         return true
       }
-    },
-    appExtend (app) {
+    } } : {}),
+    appExtend (app, requireSession) {
+      mountSettings(app, requireSession, bootstrap, managed.revision, options)
       // Only fixed public assets; no directory traversal or server files.
       if (!(env.CAPTCHA_TYPE || '').split(',').includes('tianai')) return
       for (const file of assets) {

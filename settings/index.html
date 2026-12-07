@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Electerm · CAPTCHA Plus</title><link rel="stylesheet" href="settings.css"></head>
+<body><main>
+<header><div><a href="../" id="back">← Electerm Web</a><h1 id="title">登录安全设置</h1><p id="subtitle">CAPTCHA Plus</p></div><button id="language" type="button">English</button></header>
+<div id="notice" role="status" aria-live="polite"></div>
+<form id="settings" autocomplete="off">
+<section><h2 id="captchaTitle">验证码</h2><p id="captchaHint"></p><div id="providers"></div><div id="providerDetails"></div></section>
+<section><h2 id="mfaTitle">二次验证</h2><div id="mfa"></div></section>
+<section><h2 id="authTitle">保存与验证</h2><div id="auth"></div><div class="actions"><button type="button" id="check">检查配置</button><button type="button" id="save" class="primary">保存</button><button type="button" id="restore">恢复上一版</button></div><p id="activation"></p></section>
+<section><h2 id="recoveryTitle">恢复码</h2><p id="recoveryHint"></p><button type="button" id="recovery">生成恢复码</button><pre id="codes" hidden></pre></section>
+</form>
+</main><script type="module" src="settings.js"></script></body></html>

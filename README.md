@@ -45,13 +45,23 @@ Only one login extension can be registered at present. Keep any unrelated app ex
 
 In the host environment configure `ENABLE_AUTH=1`, a strong private `SERVER_PASS`, `PUBLIC_ORIGIN` for HTTPS deployments and, for example, `CAPTCHA_TYPE=image,altcha`. See [.env.example](.env.example) for every provider setting. Rebuild/start the host as its README describes. Native character/slider rendering requires platform-supported canvas binaries and fonts. Tianai requires the separately deployed [private companion service](services/tianai/README.md).
 
+## Visual settings
+
+Set `CAPTCHA_SETTINGS_DIR` to a persistent, absolute, private directory (e.g. `/var/lib/electerm-captcha`) in the host environment. The host process must own the directory (mode 0700) and have `ENABLE_AUTH=1` with a strong `SERVER_PASS`. Never place it under a web-served static directory. With this setting, the extension works even if all CAPTCHA and MFA features are initially off.
+
+Sign in to Electerm Web, then open `/captcha-settings/` (prefix with the host's `BASE_PATH`, if set). The management page uses the host's existing session; it has no separate account. It provides provider checkboxes and fields, email enrollment, TOTP enrollment, recovery codes, a configuration check and rollback to the previous saved revision. The configuration check validates parameters, not live vendor verification. No third-party CAPTCHA scripts are loaded in the authenticated management page.
+
+Every save requires the current host password and confirmation of newly enabled or changed email/TOTP credentials. Secrets already stored are masked; leave the field blank to retain the old value, or explicitly clear it. Keep the host recovery route available. Saving stages a policy for the next restart, rather than hot-swapping authentication in an existing session. Recovery codes can be generated after activation; a new set invalidates the previous one. While a configuration revision is pending, existing recovery codes are not accepted until restart. Saved settings take precedence over environment defaults. Always keep `CAPTCHA_SETTINGS_DIR` pointing to the same volume on restart.
+
+Back up the directory as a unit while the host is stopped: `settings.sqlite` and `settings.key`. A missing key must be restored from backup; do not delete the key or database to work around a startup error. In a lockout, stop the host, restrict it to local access, and restore a known-good backup or use a deliberate host-only recovery procedure. Do not remove the settings directory configuration on a public server. This store is separate from the Plus project's database and is not an automatic migration.
+
 ## Security and limitations
 
 - Verification is server-side; a provider callback alone cannot authenticate. All configured parts and the host password must pass before the host issues its session.
 - Challenges and receipts are short-lived, source-bound and single-use. Browser batches additionally use a separate HttpOnly cookie; this cookie does not authorize HTTP or WebSocket.
 - Third-party CAPTCHA scripts run in the login document and must be trusted. The authenticated UI is loaded in a fresh document after vendor-script login; this is not isolation from the vendor script during login.
 - Provider credentials stay in server configuration. Configure real domains, keys, HTTPS and a private recovery route before enabling commercial providers. Never use test keys for production protection.
-- Challenge state, rate limits and TOTP replay state are process-local; clustering, production load and real vendor services are not certified. Keep host recovery access. Configuration is by environment, not a web settings page; official settings integration would need a separate host API. The Plus recovery-code and persistent configuration UI are not yet ported.
+- Challenge state, rate limits and TOTP replay state are process-local; clustering, production load and real vendor services are not certified. Keep host recovery access. The optional visual settings page supports encrypted persisted configuration and recovery codes. A native settings-menu extension API is not yet available in the host; the page uses a separate same-origin URL.
 - Host security is separate from this extension. The upstream lock file at the tested commit required a glob lock regeneration in the isolated fixture; no host source patches were made.
 
 ## Tests

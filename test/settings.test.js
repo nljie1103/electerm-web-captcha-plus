@@ -1,0 +1,135 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, rm, readFile, stat, rename } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
+import { Secret, TOTP } from 'otpauth'
+import { createExtension } from '../index.js'
+import { openSecurityStore } from '../settings/store.js'
+import { host } from './host.js'
+
+const requireHost = createRequire(join(host,'package.json'))
+const express = requireHost('express')
+const { createBrowserAuth } = await import(pathToFileURL(join(host,'src/app/lib/browser-auth.js')))
+const origin='https://fixture.example'
+const password='fixture-only-settings-password'
+
+async function temporary (t) {
+  const path=await mkdtemp(join(tmpdir(),'captcha-settings-'))
+  t.after(()=>rm(path,{recursive:true,force:true}))
+  return path
+}
+async function fixture (t, dir, options={}, overrides={}) {
+  const env={ENABLE_AUTH:'1',SERVER_PASS:password,HOST:'127.0.0.1',PUBLIC_ORIGIN:origin,CAPTCHA_TYPE:'none',CAPTCHA_SETTINGS_DIR:dir,...overrides}
+  const ext=createExtension(env,options)
+  const auth=createBrowserAuth(env,'',{loginExtension:ext.login})
+  const app=express()
+  app.use(express.json())
+  app.post('/api/login',auth.login)
+  if(auth.challenge)app.post('/api/login/challenge',auth.challenge)
+  const beforeAuth=process.env.ENABLE_AUTH, beforePassword=process.env.SERVER_PASS
+  process.env.ENABLE_AUTH=env.ENABLE_AUTH; process.env.SERVER_PASS=env.SERVER_PASS
+  try { ext.appExtend(app,auth.requireSession) } finally {
+    if(beforeAuth===undefined)delete process.env.ENABLE_AUTH;else process.env.ENABLE_AUTH=beforeAuth
+    if(beforePassword===undefined)delete process.env.SERVER_PASS;else process.env.SERVER_PASS=beforePassword
+  }
+  const server=createServer(app).listen(0,'127.0.0.1')
+  await once(server,'listening')
+  t.after(()=>server.close())
+  let cookie=''
+  const base='http://127.0.0.1:'+server.address().port
+  async function req(path, body, headers={}) {
+    return fetch(base+path,{method:body===undefined?'GET':'POST',headers:{origin,cookie,...(body===undefined?{}:{'content-type':'application/json'}),...headers},...(body===undefined?{}:{body:JSON.stringify(body)})})
+  }
+  function setCookie(r){cookie=r.headers.get('set-cookie').split(';')[0]}
+  return {req,setCookie}
+}
+test('settings requires host auth; CSRF, wrong password, bad keys and concurrent revision rejected; saved values encrypted',async t=>{
+  const dir=await temporary(t)
+  const f=await fixture(t,dir)
+  assert.equal((await f.req('/captcha-settings/')).status,401)
+  assert.equal((await f.req('/captcha-settings/settings.js')).status,401)
+  const login=await f.req('/api/login',{password})
+  assert.equal(login.status,200);f.setCookie(login)
+  const page=await f.req('/captcha-settings/')
+  assert.equal(page.status,200)
+  assert.match(page.headers.get('content-security-policy'),/frame-ancestors 'none'/)
+  assert.match(await page.text(),/CAPTCHA Plus/)
+  const snap=await(await f.req('/captcha-settings/api')).json()
+  assert.equal(snap.revision,0)
+  const patch={CAPTCHA_TYPE:'image,altcha',GEETEST_KEY:'fixture-private-provider-secret'}
+  const body={revision:0,patch,password}
+  assert.equal((await f.req('/captcha-settings/api/save',body,{origin:'https://other.example'})).status,403)
+  assert.equal((await f.req('/captcha-settings/api/save',{...body,password:'wrong'})).status,403)
+  assert.equal((await f.req('/captcha-settings/api/save',{...body,patch:{ENABLE_AUTH:'0'}})).status,400)
+  assert.equal((await f.req('/captcha-settings/api/save',{...body,patch:{CAPTCHA_TYPE:'geetest'}})).status,400)
+  const save=await f.req('/captcha-settings/api/save',body)
+  assert.equal(save.status,200)
+  const saved=await save.json()
+  assert.equal(saved.revision,1);assert.equal(saved.runningRevision,0);assert.equal(saved.restartRequired,true)
+  assert.equal(saved.configuredSecrets.GEETEST_KEY,true)
+  assert.equal(JSON.stringify(saved).includes(patch.GEETEST_KEY),false)
+  assert.equal((await f.req('/captcha-settings/api/save',body)).status,409)
+  assert.equal((await f.req('/api/login',{password})).status,200)
+  assert.equal((await stat(join(dir,'settings.key'))).mode&0o777,0o600)
+  assert.equal((await stat(join(dir,'settings.sqlite'))).mode&0o777,0o600)
+  assert.equal((await readFile(join(dir,'settings.sqlite'))).includes(Buffer.from(patch.GEETEST_KEY)),false)
+  const f2=await fixture(t,dir)
+  assert.equal((await f2.req('/api/login',{password})).status,401)
+  const c=await(await f2.req('/api/login/challenge',{})).json()
+  assert.equal(c.type,'multiple')
+  assert.deepEqual(c.challenges.map(p=>p.type),['image','altcha'])
+  await rename(join(dir,'settings.key'),join(dir,'key-backup.fixture'))
+  assert.throws(()=>createExtension({ENABLE_AUTH:'1',SERVER_PASS:password,CAPTCHA_SETTINGS_DIR:dir}),/Missing security store key/)
+  await rename(join(dir,'key-backup.fixture'),join(dir,'settings.key'))
+})
+test('email and TOTP enrollment are confirmed, recovery codes stored only as digests and usable once',async t=>{
+  const dir=await temporary(t)
+  let mailed
+  const f=await fixture(t,dir,{sendEnrollment:async (env,code)=>{mailed=code}})
+  f.setCookie(await f.req('/api/login',{password}))
+  const secret=new Secret({size:20})
+  const code=()=>new TOTP({secret}).generate()
+  const patch={ENABLE_EMAIL_2FA:'1',SMTP_HOST:'mail.example',SMTP_FROM:'from@example.com',AUTH_EMAIL:'to@example.com',ENABLE_TOTP:'1',TOTP_SECRET:secret.base32}
+  let body={revision:0,patch,password}
+  assert.equal((await f.req('/captcha-settings/api/save',body)).status,422)
+  const sent=await f.req('/captcha-settings/api/email',body)
+  assert.equal(sent.status,200)
+  body={...body,emailId:(await sent.json()).id,emailCode:mailed}
+  assert.equal((await f.req('/captcha-settings/api/save',body)).status,422)
+  const saved=await f.req('/captcha-settings/api/save',{...body,totpCode:code()})
+  assert.equal(saved.status,200)
+  assert.equal((await f.req('/captcha-settings/api/recovery',{revision:1,password,totpCode:code()})).status,409)
+  let loginMail
+  const f2=await fixture(t,dir,{sendEmail:async c=>{loginMail=c}})
+  const pending=await(await f2.req('/api/login',{password})).json()
+  const login=await f2.req('/api/login',{password,challengeId:pending.challengeId,emailCode:loginMail,totpCode:code()})
+  assert.equal(login.status,200);f2.setCookie(login)
+  const recovery=await f2.req('/captcha-settings/api/recovery',{revision:1,password,totpCode:code()})
+  assert.equal(recovery.status,200)
+  const {codes}=await recovery.json();assert.equal(codes.length,10)
+  const store=openSecurityStore(dir)
+  try{assert.equal(store.recoveryCount(),10)}finally{store.close()}
+  const raw=await readFile(join(dir,'settings.sqlite'))
+  assert.equal(raw.includes(Buffer.from(codes[0])),false)
+  const f3=await fixture(t,dir,{sendEmail:async c=>{loginMail=c}})
+  const p=await(await f3.req('/api/login',{password})).json()
+  const attempt={password,challengeId:p.challengeId,emailCode:loginMail,totpCode:codes[0]}
+  assert.equal((await f3.req('/api/login',attempt)).status,200)
+  const f4=await fixture(t,dir,{sendEmail:async c=>{loginMail=c}})
+  const next=await(await f4.req('/api/login',{password})).json()
+  assert.equal((await f4.req('/api/login',{...attempt,challengeId:next.challengeId,emailCode:loginMail})).status,401)
+  assert.equal(JSON.stringify(await(await f2.req('/captcha-settings/api')).json()).includes(secret.base32),false)
+  const rollback=await f2.req('/captcha-settings/api/save',{revision:1,restore:true,password})
+  assert.equal(rollback.status,200)
+  assert.equal((await rollback.json()).settings.ENABLE_TOTP,'0')
+})
+test('managed settings cannot start with unauthenticated host',async t=>{
+  const dir=await temporary(t)
+  assert.throws(()=>createExtension({CAPTCHA_SETTINGS_DIR:dir,ENABLE_AUTH:'0',SERVER_PASS:password}),/ENABLE_AUTH/)
+  assert.throws(()=>createExtension({CAPTCHA_SETTINGS_DIR:dir}),/requires host authentication/)
+})

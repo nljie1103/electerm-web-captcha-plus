@@ -123,3 +123,81 @@ for (const type of ['image', 'slider', 'image,altcha']) {
     assert.equal(cookie.path, '/terminal')
   })
 }
+
+test('native host session opens visual settings, saves multiple providers and activates after restart', { timeout: 60000 }, async t => {
+  const dir=await mkdtemp(join(tmpdir(),'electerm-captcha-settings-browser-'))
+  t.after(()=>rm(dir,{recursive:true,force:true}))
+  for (const name of ['dist','package.json','node_modules']) await symlink(join(host,name),join(dir,name),name==='package.json'?'file':'dir')
+  await mkdir(join(dir,'home'),{mode:0o700})
+  await mkdir(join(dir,'db'),{mode:0o700})
+  const entry=JSON.stringify(new URL('../index.js',import.meta.url).href)
+  const renderer=JSON.stringify(new URL('../login-captcha.js',import.meta.url).href)
+  await writeFile(join(dir,'config.js'),`
+    import { createExtension } from ${entry}
+    import { makeCaptcha } from ${renderer}
+    export const extensions=[createExtension(process.env,{
+      async captchaFactory(type){const c=await makeCaptcha(type);process.send({answer:c.answer});return c}
+    })]
+  `)
+  const password='visual-settings-browser-fixture'
+  let child
+  const values={}
+  async function stop(){
+    if(!child||child.exitCode!==null||child.signalCode)return
+    const exited=once(child,'exit');child.kill('SIGKILL');await exited
+  }
+  t.after(stop)
+  async function start(){
+    child=fork(new URL('./serve.js',import.meta.url),[],{cwd:dir,env:{
+      ...process.env,ELECTERM_WEB_DIR:host,NODE_ENV:'production',HOST:'127.0.0.1',PUBLIC_ORIGIN:'',ENABLE_AUTH:'1',SERVER_PASS:password,
+      HOME:join(dir,'home'),DB_PATH:join(dir,'db'),BASE_PATH:'/terminal',DISABLE_LOCAL_TERMINAL:'1',CAPTCHA_TYPE:'none',
+      CAPTCHA_SETTINGS_DIR:join(dir,'private-settings'),ENABLE_EMAIL_2FA:'0',ENABLE_TOTP:'0'
+    },stdio:['ignore','inherit','inherit','ipc']})
+    child.on('message',m=>Object.assign(values,m))
+    const [{port}]=await Promise.race([once(child,'message'),once(child,'exit').then(([code])=>{throw new Error('Host exited '+code)})])
+    return 'http://127.0.0.1:'+port+'/terminal'
+  }
+  const browser=await chromium.launch({channel:process.env.PLAYWRIGHT_CHANNEL,executablePath:process.env.CHROMIUM_PATH})
+  t.after(()=>browser.close())
+  const page=await browser.newPage({locale:'en-US',viewport:{width:1280,height:900}})
+  page.on('dialog',dialog=>dialog.accept())
+  let base=await start()
+  await page.route(/^https?:\/\//,route=>new URL(route.request().url()).origin===new URL(base).origin?route.continue():route.abort())
+  assert.equal((await page.request.get(base+'/captcha-settings/')).status(),401)
+  await page.goto(base+'/')
+  await page.getByPlaceholder('Password',{exact:true}).fill(password)
+  const authorized=page.waitForResponse(r=>r.url()===base+'/api/get-constants'&&r.status()===200)
+  await page.getByRole('button',{name:'Sign in',exact:true}).click()
+  await authorized
+  await page.goto(base+'/captcha-settings/')
+  await page.getByRole('heading',{name:'Login security',exact:true}).waitFor()
+  await page.getByRole('checkbox',{name:'Character CAPTCHA',exact:true}).check()
+  await page.getByRole('checkbox',{name:'ALTCHA proof of work',exact:true}).check()
+  await page.locator('#password').fill(password)
+  await page.getByRole('button',{name:'Check configuration',exact:true}).click()
+  await page.getByText(/Configuration validation passed/).waitFor()
+  await page.getByRole('button',{name:'Save configuration',exact:true}).click()
+  await page.getByText('Encrypted configuration saved. Restart Electerm Web.',{exact:true}).waitFor()
+  assert.equal((await(await page.request.get(base+'/captcha-settings/api')).json()).restartRequired,true)
+  await stop()
+  base=await start()
+  await page.context().clearCookies()
+  await page.goto(base+'/')
+  await page.getByPlaceholder('Password',{exact:true}).fill(password)
+  const characterInput=page.getByRole('textbox',{name:'Enter the characters in the image'})
+  await characterInput.waitFor()
+  assert.equal(typeof values.answer,'string')
+  await characterInput.fill(values.answer)
+  await page.getByRole('button',{name:'Verify characters',exact:true}).click()
+  await page.getByText('Complete every CAPTCHA · 1/2',{exact:true}).waitFor()
+  await page.locator('altcha-widget').getByRole('checkbox').click()
+  await page.getByText('Complete every CAPTCHA · 2/2',{exact:true}).waitFor({timeout:20000})
+  const done=page.waitForResponse(r=>r.url()===base+'/api/get-constants'&&r.status()===200)
+  await page.getByRole('button',{name:'Sign in',exact:true}).click()
+  await done
+  await page.goto(base+'/captcha-settings/')
+  await page.getByRole('heading',{name:'Login security',exact:true}).waitFor()
+  assert.equal(await page.getByRole('checkbox',{name:'Character CAPTCHA',exact:true}).isChecked(),true)
+  assert.equal(await page.getByRole('checkbox',{name:'ALTCHA proof of work',exact:true}).isChecked(),true)
+  assert.equal((await(await page.request.get(base+'/captcha-settings/api')).json()).restartRequired,false)
+})

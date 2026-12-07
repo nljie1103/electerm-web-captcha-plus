@@ -89,14 +89,14 @@ export function createForm ({ React, Input, Button }) {
         else setError(result||'loginFailed')
       }finally{submitting.current=false;setSending(false)}
     }
-    const codeInput = (label, value, update) => <Input aria-label={label} placeholder={label} value={value} inputMode='numeric' autoComplete='one-time-code' required pattern='[0-9]{6}' maxLength={6} onChange={e=>update(e.target.value)} />
+    const codeInput = (label, value, update, recovery = false) => <Input aria-label={label} placeholder={label} value={value} inputMode={recovery ? 'text' : 'numeric'} autoComplete='one-time-code' required pattern={recovery ? '(?:[0-9]{6}|[a-f0-9]{32})' : '[0-9]{6}'} maxLength={recovery ? 32 : 6} onChange={e=>update(e.target.value)} />
     return <form onSubmit={submit} style={{display:'grid',gap:8,padding:8,minWidth:0}}>
       {!pending&&<Input.Password aria-label={t.password} placeholder={t.password} value={password} autoComplete='current-password' required readOnly={busy||sending} onChange={e=>setPassword(e.target.value)}/>}
       {!pending&&captcha&&<CaptchaGroup key={captcha.id||'none'} challenge={captcha} answers={answers} setAnswers={setAnswers} lang={lang} progress={staged?progress:null} disabled={busy||sending||loading} onRefresh={refresh} onError={()=>{setError('incorrectVerification')}}/>}
       {!pending&&captcha?.type!=='none'&&<Button disabled={loading||busy||sending} onClick={()=>{setError('');refresh()}}>{t.refreshCaptcha}</Button>}
       {pending?.mode==='any'&&<select aria-label={zh?'验证方式':'Verification method'} value={method} onChange={e=>setMethod(e.target.value)}><option value='totp'>{t.totpCode}</option><option value='email'>{t.emailCode}</option></select>}
       {pending?.email&&(pending.mode!=='any'||method==='email')&&<>{pending.mode==='any'&&!pending.emailSent?<Button disabled={busy||sending} onClick={sendEmail}>{zh?'发送邮箱验证码':'Send email code'}</Button>:codeInput(t.emailCode,emailCode,setEmailCode)}</>}
-      {pending?.totp&&(pending.mode!=='any'||method==='totp')&&codeInput(t.totpCode,totpCode,setTotpCode)}
+      {pending?.totp&&(pending.mode!=='any'||method==='totp')&&codeInput(pending.recovery ? (zh?'身份验证器或恢复码':'Authenticator or recovery code') : t.totpCode,totpCode,setTotpCode,pending.recovery)}
       <Button htmlType='submit' type='primary' disabled={busy||sending||(!pending&&!ready)||(pending?.mode==='any'&&method==='email'&&!pending.emailSent)}>{t.signIn}</Button>
       {pending&&<Button disabled={busy||sending} onClick={restart}>{t.backToLogin}</Button>}
       {error&&<div role='alert'>{t[error]||t.loginFailed||error}</div>}
