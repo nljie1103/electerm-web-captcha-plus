@@ -261,7 +261,7 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
   async function verifyPart (entry, part, proof, req, id, now, diagnose) {
     const { provider, key } = part
     if (provider === 'image') return verifyCharacterCaptcha(entry.answers[key], proof)
-    if (provider === 'slider') return Number.isInteger(proof) && Math.abs(proof - entry.answers[key]) <= 4
+    if (provider === 'slider') return Number.isInteger(proof) && proof >= 0 && Number.isInteger(entry.answers[key]) && Math.abs(proof - entry.answers[key]) <= 4
     if (cloudVerifications >= 4) return false
     if (cloudTypes.has(provider)) {
       const ticket = provider === 'tencent' ? proof?.ticket : provider === 'geetest' ? proof?.lot_number : proof?.token

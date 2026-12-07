@@ -11,7 +11,7 @@ An independent login-verification extension for the original [Electerm Web](http
 | Type | Implementation |
 | --- | --- |
 | image | Local character PNG (captcha-canvas / Skia) |
-| slider | Legacy local slider from the official example |
+| slider | Legacy local slider (weak bot resistance; compatibility only) |
 | altcha | Local proof of work |
 | tianai | Self-hosted Tianai companion, fixed SDK |
 | tencent | Tencent Cloud CAPTCHA (CN / international) |
@@ -58,6 +58,9 @@ Every save requires the current host password and confirmation of newly enabled 
 Back up the directory as a unit while the host is stopped: `settings.sqlite` and `settings.key`. A missing key must be restored from backup; do not delete the key or database to work around a startup error. In a lockout, stop the host, restrict it to local access, and restore a known-good backup or use a deliberate host-only recovery procedure. Do not remove the settings directory configuration on a public server. This store is separate from the Plus project's database and is not an automatic migration.
 
 ## Security and limitations
+
+- Legacy slider is not a strong behavioral CAPTCHA: the server checks the final puzzle position, not a verified movement trajectory. Keep it for compatibility only; prefer Tianai or another provider plus MFA.
+- Tianai types are selected by checkboxes (slider, rotation, reconstruction, word click, proof of work), with random-one or all-selected modes.
 
 - Verification is server-side; a provider callback alone cannot authenticate. All configured parts and the host password must pass before the host issues its session.
 - Challenges and receipts are short-lived, source-bound and single-use. Browser batches additionally use a separate HttpOnly cookie; this cookie does not authorize HTTP or WebSocket.

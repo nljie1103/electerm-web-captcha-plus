@@ -62,8 +62,8 @@ script.onload = () => {
         bindEl: '#tac-root',
         requestCaptchaDataUrl: 'unused',
         validCaptchaUrl: 'unused',
-        btnRefreshFun: () => {},
-        btnCloseFun: () => {}
+        btnRefreshFun: () => send('refresh'),
+        btnCloseFun: () => send('cancel')
       });
       tacConfig.requestCaptchaData = () => Promise.resolve({code: 200, data: config.tianai});
       tacConfig.validCaptcha = (id, track) => {
@@ -100,6 +100,7 @@ export default function CloudCaptcha ({ challenge, lang, disabled, onProof, onEr
         setLoading(false)
       } else if (event.data.kind === 'cancel') {
         setOpened(false)
+        handlers.current.onError()
       } else if (event.data.kind === 'error') {
         setOpened(false)
         setFailed(true)

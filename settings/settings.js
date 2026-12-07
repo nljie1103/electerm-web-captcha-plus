@@ -44,6 +44,11 @@ function render () {
   $('recoveryHint').textContent=tr('启用 TOTP 并重启后可生成一次性恢复码。新生成会使旧码失效。当前剩余：','After enabling TOTP and restarting, generate one-use recovery codes. New codes replace old ones. Remaining: ')+snapshot.recoveryCount
   $('providers').replaceChildren();$('providerDetails').replaceChildren();$('mfa').replaceChildren();$('auth').replaceChildren()
   for(const [id,en,cn] of providers)checkbox($('providers'),tr(cn,en),selected.has(id),on=>{if(on)selected.add(id);else selected.delete(id);mark('CAPTCHA_TYPE',[...selected].join(',')||'none');render()})
+  if(selected.has('slider')){
+    const warning=make('p',tr('旧版滑块仅作兼容用途，安全强度较低，不建议单独用于公网登录。建议使用天爱或商业验证码。','Legacy slider is for compatibility only and provides weak bot resistance. Prefer Tianai or a commercial provider for public deployments.'))
+    warning.setAttribute('role','status')
+    $('providerDetails').append(warning)
+  }
   for(const [id,en,cn] of providers){
     if(!providerFields[id]&&id!=='tianai')continue
     const fields=make('div');fields.className='fields'
@@ -51,7 +56,22 @@ function render () {
     if(id==='tencent')field(fields,'TENCENT_REGION',tr('服务区域','Region'),'',false,[['cn',tr('中国站','China')],['intl',tr('国际站','International')]])
     if(id==='tianai'){
       fields.append(make('p',snapshot.tianaiConfigured?tr('已配置主机服务密钥','Host service token configured'):tr('需先在宿主部署天爱服务并设置 TIANAI_TOKEN','Deploy the companion and set TIANAI_TOKEN on the host first')))
-      field(fields,'TIANAI_TYPE',tr('验证码类型（逗号分隔）','Types (comma separated)'),'SLIDER,ROTATE,CONCAT,WORD_IMAGE_CLICK,POW')
+      const typeGroup=make('fieldset')
+      typeGroup.className='tianai-types'
+      typeGroup.append(make('legend',tr('天爱验证码类型','Tianai challenge types')))
+      const types=[['SLIDER','滑块拼图','Slider puzzle'],['ROTATE','旋转验证','Rotation'],['CONCAT','滑动还原','Reconstruction'],['WORD_IMAGE_CLICK','文字点选','Word click'],['POW','工作量证明','Proof of work']]
+      const chosen=new Set(effective('TIANAI_TYPE').split(',').filter(Boolean))
+      const warning=make('p')
+      warning.setAttribute('role','status')
+      const updateWarning=()=>{warning.textContent=chosen.size?'':tr('至少选择一种天爱验证码','Choose at least one Tianai challenge type')}
+      for(const [id,cn,en] of types)checkbox(typeGroup,tr(cn,en),chosen.has(id),on=>{
+        if(on)chosen.add(id);else chosen.delete(id)
+        mark('TIANAI_TYPE',types.map(t=>t[0]).filter(type=>chosen.has(type)).join(','))
+        updateWarning()
+      })
+      typeGroup.append(warning)
+      updateWarning()
+      fields.append(typeGroup)
       field(fields,'TIANAI_MODE',tr('类型组合','Type mode'),'',false,[['random',tr('随机一种','Random one')],['all',tr('全部通过','Require all')]])
     }
     group($('providerDetails'),tr(cn,en),fields,selected.has(id))

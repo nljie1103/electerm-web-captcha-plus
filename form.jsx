@@ -20,7 +20,7 @@ export function createForm ({ React, Input, Button }) {
     const [sending, setSending] = useState(false)
     const submitting = useRef(false)
     const generation = useRef(0)
-    const staged = captcha && !['none', 'image', 'slider'].includes(captcha.type)
+    const staged = captcha && !['none', 'image'].includes(captcha.type)
     const progress = useCaptchaVerification(staged ? captcha : null, answers, setAnswers, () => setError('incorrectVerification'), () => setError('incorrectVerification'), url)
     async function refresh () {
       const version = ++generation.current
@@ -36,7 +36,6 @@ export function createForm ({ React, Input, Button }) {
         const data = await res.json()
         if(version!==generation.current)return
         setCaptcha(data)
-        if(data.type==='slider')setAnswers({slider:0})
       } catch {
         if(version===generation.current)setError('captchaUnavailable')
       } finally {
