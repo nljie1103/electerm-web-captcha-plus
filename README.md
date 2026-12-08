@@ -7,7 +7,7 @@
 面向自托管 Electerm Web 的部署管理员，
 在保留官方终端与登录界面的同时，按需增加验证码、二次验证和访问防护。
 
-[![Version](https://img.shields.io/badge/version-v0.5.6-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.5.6)
+[![Version](https://img.shields.io/badge/version-v0.5.7-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.5.7)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -66,36 +66,25 @@
 
 > **安装前：** 备份宿主持久化数据及扩展配置目录（包含 `settings.sqlite`、`settings.key`），保留主机恢复权限。启用 `ENABLE_AUTH=1`、设置强 `SERVER_PASS`；HTTPS 反向代理时填写准确的 HTTPS `PUBLIC_ORIGIN`（无路径及末尾斜杠），本地 HTTP 时留空。不要直接在公网开放未验证的服务。
 
-下载 [v0.5.6](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.5.6)：
+### 一键部署
+
+确认信任本项目的 [安装脚本](bootstrap.sh) 后，在服务器终端复制以下一条命令（需要 curl）：
 
 ```bash
-git clone --branch v0.5.6 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
-cd electerm-web-captcha-plus
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.5.7/bootstrap.sh | bash
 ```
 
-### 源码部署
+自动下载固定版本、检测常见宿主路径和 Compose 项目，并显示交互菜单：
 
-停止宿主服务，以实际运行用户执行；将示例路径替换为真实宿主目录。
+| 选项 | 用途 |
+|:---|:---|
+| 1 | 已有官方 Docker Compose：安装、升级、查询、卸载 |
+| 2 | 已有源码宿主：安装、升级、查询、卸载 |
+| 3 | 全新 Docker 部署：官方镜像、独立数据卷、自动生成管理员密码 |
 
-```bash
-./install.sh source install --host /opt/electerm-web --stopped
-```
+新部署默认监听 `127.0.0.1:8082`，密码保存在新部署目录的私有 `.env` 文件中；通过 HTTPS 反向代理远程访问。已有服务需先确认备份及允许停启；不会自动提权、安装系统依赖或覆盖自定义配置。
 
-安装完成后启动原宿主。若由 systemd 管理，可以用 `--systemd electerm-web.service` 替代 `--stopped`，指定真实服务名称。
-
-### 官方 Docker Compose
-
-要求已有标准官方 Compose 配置，使用持久化的 `/home/electerm/data` 数据卷与对应的 `DB_PATH`，且已启用认证。将示例路径替换为实际 Compose 文件。
-
-```bash
-./install.sh docker install --compose-file /opt/electerm/docker-compose.yml
-```
-
-安装器保留官方镜像和数据卷，生成独立 Compose override 并重建选定服务。以后手动执行 Compose 操作时须附加该 override，否则重建容器时不会加载扩展。直接 `docker run` 与复杂自定义配置需要手动适配。
-
-新建部署请参考 [Compose 示例](examples/docker-compose.yml) 和 [环境变量示例](examples/docker.env.example)。
-
-安装、升级、状态查询、卸载及故障回退的完整命令见 **[中文安装指南](docs/install.zh-CN.md)**。
+已有 Compose 服务须使用持久化 `/home/electerm/data` 和对应的 DB_PATH，后续手动操作须附加生成的 override。直接 docker run 和复杂自定义配置需人工适配。无交互终端时可传入明确参数，详见 [安装指南](docs/install.zh-CN.md)。
 
 <details>
 <summary>已有手动注册或自定义 config.js 的部署</summary>

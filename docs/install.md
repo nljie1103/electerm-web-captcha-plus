@@ -3,11 +3,27 @@
 For a built Electerm Web with the official login extension API. Linux/macOS with Bash, Python 3, Git and tar are required. Source mode requires Node.js 24+ and npm; Docker mode uses Node inside the official image and requires Docker Engine, a compatible Compose v2+ CLI and Docker permissions. The installer never elevates privileges or installs OS packages.
 
 ```bash
-git clone --branch v0.5.6 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
+git clone --branch v0.5.7 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
 cd electerm-web-captcha-plus
 ```
 
 Without `--version`, the installer uses its repository's committed HEAD, not uncommitted changes. For upgrades, select an exact release tag.
+
+## One-command setup
+
+Back up existing host data and keys first. Review and trust [bootstrap.sh](../bootstrap.sh). Run in an interactive terminal with curl, Git, Python 3, Bash and tar:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.5.7/bootstrap.sh | bash
+```
+
+Choose an existing Compose project, source host, or new Docker deployment. A new deployment binds to localhost by default and stores a generated administrator password in a mode-0600 .env file. Use an HTTPS proxy for remote access. If discovery is ambiguous, enter the actual path. No OS dependency installation or privilege escalation is performed.
+
+For noninteractive installation, pass explicit arguments after backup:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.5.7/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml
+```
 
 ## Existing source host
 
@@ -29,7 +45,7 @@ The default installation directory is electerm-web-captcha-plus-installed beside
 
 ```bash
 ./install.sh source status --host /opt/electerm-web
-./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.5.6
+./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.5.7
 ./install.sh source uninstall --host /opt/electerm-web --stopped
 ```
 
@@ -57,7 +73,7 @@ Otherwise a recreated container will not load the extension. Do not use the over
 
 ```bash
 ./install.sh docker status --compose-file /opt/electerm/docker-compose.yml
-./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.5.6
+./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.5.7
 ./install.sh docker uninstall --compose-file /opt/electerm/docker-compose.yml
 ```
 

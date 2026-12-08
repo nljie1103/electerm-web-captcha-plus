@@ -2,10 +2,26 @@
 
 适用于已构建、支持登录扩展接口的 Electerm Web（Node.js 24+，Linux/macOS）。Docker 模式使用官方镜像内的 Node.js，不要求宿主另装 Node.js。需要 Bash、Python 3、Git、tar；Docker 模式需要 Docker Engine、Compose v2 或兼容的新版本以及当前用户的 Docker 权限。安装器不自动获取 root 权限、不自动安装系统组件。
 
+## 一键安装
+
+先备份现有宿主数据与密钥，确认信任 [bootstrap.sh](../bootstrap.sh)。在有交互终端且已安装 curl、Git、Python 3、Bash、tar 的服务器上执行：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.5.7/bootstrap.sh | bash
+```
+
+根据菜单选择已有 Compose、已有源码或新建 Docker。全新部署默认只监听本机，随机管理员密码保存在权限 0600 的 .env 文件中；需要远程访问时配置 HTTPS 反向代理。没有合适的自动检测结果时输入实际路径。脚本不会安装系统依赖或自动提权。
+
+无交互终端可向 bootstrap 传入参数，例如已备份的标准 Compose 安装：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.5.7/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml
+```
+
 ## 下载安装管理器
 
 ```bash
-git clone --branch v0.5.6 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
+git clone --branch v0.5.7 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
 cd electerm-web-captcha-plus
 ```
 
@@ -31,7 +47,7 @@ cd electerm-web-captcha-plus
 
 ```bash
 ./install.sh source status --host /opt/electerm-web
-./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.5.6
+./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.5.7
 ./install.sh source uninstall --host /opt/electerm-web --stopped
 ```
 
@@ -59,7 +75,7 @@ docker compose -f docker-compose.yml -f .captcha-plus-electerm-web/compose.overr
 
 ```bash
 ./install.sh docker status --compose-file /opt/electerm/docker-compose.yml
-./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.5.6
+./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.5.7
 ./install.sh docker uninstall --compose-file /opt/electerm/docker-compose.yml
 ```
 

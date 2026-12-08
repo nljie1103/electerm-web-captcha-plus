@@ -7,7 +7,7 @@
 Add CAPTCHA, multi-factor authentication and access controls
 to a self-hosted Electerm Web without replacing its terminal or patching its authentication source.
 
-[![Version](https://img.shields.io/badge/version-v0.5.6-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.5.6)
+[![Version](https://img.shields.io/badge/version-v0.5.7-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.5.7)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -63,34 +63,25 @@ This is a development preview. Real official Docker 6.3.6 install, uninstall and
 
 > **Before installing:** Back up the host data and the entire extension settings directory, including `settings.sqlite` and `settings.key`. Keep host recovery access. Set `ENABLE_AUTH=1` and a strong private `SERVER_PASS`. Behind an HTTPS proxy use the exact HTTPS `PUBLIC_ORIGIN` with no path or trailing slash; leave it empty for local HTTP. Do not expose an unverified service publicly.
 
-Download [v0.5.6](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.5.6):
+### One-command setup
+
+After reviewing and trusting the [bootstrap script](bootstrap.sh), paste this single command in your server terminal (curl required):
 
 ```bash
-git clone --branch v0.5.6 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
-cd electerm-web-captcha-plus
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.5.7/bootstrap.sh | bash
 ```
 
-### Source
+The script fetches a pinned version, discovers common host paths and Compose projects, and opens an interactive menu.
 
-Stop the host, run as its service user and replace the example path.
+| Option | Purpose |
+|:---|:---|
+| 1 | Existing official Docker Compose: install, upgrade, status, uninstall |
+| 2 | Existing source host: install, upgrade, status, uninstall |
+| 3 | New Docker deployment: official image, independent data volume, generated administrator password |
 
-```bash
-./install.sh source install --host /opt/electerm-web --stopped
-```
+New deployments bind to `127.0.0.1:8082` by default and store the generated password in a private `.env` file. Use an HTTPS reverse proxy for remote access. Existing services require backup and restart confirmation; the installer does not elevate privileges, install OS dependencies or overwrite custom configuration.
 
-Restart the host afterwards. For systemd, replace `--stopped` with `--systemd electerm-web.service`, using the actual unit.
-
-### Official Docker Compose
-
-Requires a standard official Compose service, enabled host authentication and a persistent writable `/home/electerm/data` mount with matching `DB_PATH`.
-
-```bash
-./install.sh docker install --compose-file /opt/electerm/docker-compose.yml
-```
-
-The installer preserves the official image and volume, generates an additional override and recreates the selected service. Include the generated override in future manual Compose commands. Standalone docker run containers and complex custom configurations require manual integration.
-
-For a new deployment see the [Compose example](examples/docker-compose.yml) and [environment example](examples/docker.env.example). Full install, upgrade, status, uninstall and recovery instructions are in the **[installation guide](docs/install.md)**.
+Existing Compose deployments require persistent `/home/electerm/data` and matching DB_PATH. Include the generated override in subsequent manual Compose operations. Standalone docker run and complex configurations require manual integration. For noninteractive deployments, pass explicit arguments as described in the [installation guide](docs/install.md).
 
 <details>
 <summary>Existing manual registrations or custom config.js</summary>
