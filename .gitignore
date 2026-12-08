@@ -7,3 +7,6 @@ settings/test-frame.js
 
 settings/native.js
 settings/test-frame.css
+
+__pycache__/
+*.pyc

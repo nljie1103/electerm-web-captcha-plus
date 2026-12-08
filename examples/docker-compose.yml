@@ -1,0 +1,19 @@
+# Copy this file to a separate deployment directory and create a private .env.
+# Run install.sh docker install --compose-file /path/to/docker-compose.yml.
+services:
+  electerm-web:
+    image: zxdong262/electerm-web:${ELECTERM_WEB_TAG:-latest}
+    init: true
+    restart: unless-stopped
+    environment:
+      HOST: "0.0.0.0"
+      DB_PATH: /home/electerm/data
+      ENABLE_AUTH: "1"
+      SERVER_PASS: "${SERVER_PASS:?Set SERVER_PASS in .env}"
+      PUBLIC_ORIGIN: "${PUBLIC_ORIGIN:-}"
+    ports:
+      - "127.0.0.1:${ELECTERM_WEB_PORT:-8082}:5577"
+    volumes:
+      - electerm-data:/home/electerm/data
+volumes:
+  electerm-data:

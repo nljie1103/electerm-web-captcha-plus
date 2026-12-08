@@ -1,0 +1,452 @@
+#!/usr/bin/env python3
+"""Install without modifying Electerm Web source or replacing its official image."""
+import argparse
+from contextlib import contextmanager
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parent.parent
+REPO = 'https://github.com/nljie1103/electerm-web-captcha-plus.git'
+MARKER = '.captcha-plus-managed'
+MOUNT = '/opt/electerm-captcha-plus'
+DOCKER_HOST = '/app/electerm-web'
+DATA = '/home/electerm/data'
+
+
+class InstallError(Exception):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise InstallError(message)
+
+
+@contextmanager
+def operation_lock(path):
+    path.parent.mkdir(parents=True,exist_ok=True)
+    fd=os.open(path,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+    try:
+        try:
+            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise InstallError('Another installer operation is active.')
+        yield
+    finally:
+        os.close(fd)
+
+
+def run(*args, cwd=None, capture=False, env=None):
+    return subprocess.run([str(a) for a in args], cwd=cwd, env=env,
+                          check=True, text=True, stdout=subprocess.PIPE if capture else None).stdout
+
+
+def host_ok(path):
+    try:
+        return (json.loads((path / 'package.json').read_text())['name'] == 'electerm-web'
+                and (path / 'src/app/lib/browser-auth.js').is_file()
+                and 'getLoginExtension' in (path / 'src/app/lib/extensions.js').read_text())
+    except (OSError, KeyError, ValueError):
+        return False
+
+
+def detect_host(explicit):
+    if explicit:
+        host = Path(explicit).expanduser().resolve()
+        require(host_ok(host), 'Not a compatible Electerm Web source directory: ' + str(host))
+        return host
+    candidates = {p.resolve() for p in (
+        Path.cwd(), Path.cwd() / 'electerm-web', ROOT.parent / 'electerm-web',
+        Path('/opt/electerm-web'), Path('/app/electerm-web')
+    ) if host_ok(p)}
+    require(len(candidates) == 1, 'Cannot uniquely detect Electerm Web. Specify --host /path/to/electerm-web.')
+    return candidates.pop()
+
+
+def check_node():
+    major = int(run('node', '-p', 'process.versions.node.split(".")[0]', capture=True).strip())
+    require(major >= 24, 'Node.js 24 or newer is required for source installation.')
+    require(shutil.which('npm'), 'npm is required.')
+
+
+def check_source_auth(host, external):
+    if external:
+        return
+    # Parse dotenv without executing it or printing credentials.
+    code = """const fs=require('node:fs'),u=require('node:util');
+const f=process.argv[1], e={...(fs.existsSync(f)?u.parseEnv(fs.readFileSync(f,'utf8')):{}),...process.env};
+if(e.PUBLIC_ORIGIN){try{const url=new URL(e.PUBLIC_ORIGIN);if(url.protocol!=='https:'||url.origin!==e.PUBLIC_ORIGIN)process.exit(2);}catch{process.exit(2);}}
+process.exit(['1','true'].includes(e.ENABLE_AUTH)&&!!e.SERVER_PASS?.trim()?0:1);"""
+    result = subprocess.run(['node', '-e', code, str(host / '.env')])
+    require(result.returncode != 2, 'PUBLIC_ORIGIN must be empty or a canonical HTTPS origin without a path or trailing slash.')
+    require(result.returncode == 0, 'Set ENABLE_AUTH=1 and SERVER_PASS in host .env, or use --auth-configured for externally supplied settings.')
+
+
+def ref_for(version):
+    if version:
+        require(re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', version), 'Use an exact release tag, e.g. v0.5.6.')
+        run('git', '-C', ROOT, 'fetch', '--no-tags', REPO, f'refs/tags/{version}:refs/tags/{version}')
+        return version
+    return 'HEAD'
+
+
+def stage_release(destination, ref, docker_image=None, tianai=False, previous=None):
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix='.captcha-plus-stage-', dir=destination.parent))
+    try:
+        with tempfile.TemporaryFile() as archive:
+            subprocess.run(['git', '-C', str(ROOT), 'archive', ref], stdout=archive, check=True)
+            archive.seek(0)
+            subprocess.run(['tar', '-xf', '-', '-C', str(stage)], stdin=archive, check=True)
+        stage.chmod(0o755)
+        if previous and (previous / '.runtime').is_dir():
+            shutil.copytree(previous / '.runtime', stage / '.runtime', symlinks=True)
+        if docker_image:
+            args = ['docker','run','--rm','--user',f'{os.getuid()}:{os.getgid()}',
+                    '--mount',f'type=bind,src={stage},dst=/work','-w','/work',
+                    '-e','HOME=/tmp','-e','npm_config_cache=/tmp/npm-cache','--entrypoint','sh',docker_image,
+                    '-c','npm ci --include=dev' + (' && npm run setup' if tianai else '')]
+            run(*args)
+            runtime=stage/'.runtime'
+            if runtime.is_dir():
+                for item in [runtime,*runtime.rglob('*')]:
+                    if not item.is_symlink():
+                        item.chmod(item.stat().st_mode | (0o055 if item.is_dir() else 0o044))
+        else:
+            run('npm','ci','--include=dev',cwd=stage)
+            if tianai:
+                run('npm','run','setup',cwd=stage)
+        require((stage/'form.js').is_file() and (stage/'settings/native.js').is_file(), 'Extension build missing.')
+        (stage/MARKER).write_text('Electerm Web CAPTCHA Plus installer\n')
+        return stage
+    except BaseException:
+        shutil.rmtree(stage)
+        raise
+
+
+def managed(path):
+    return path.is_dir() and not path.is_symlink() and (path/MARKER).is_file()
+
+
+def reserve_backup(path):
+    # Keep previous code and runtime for recovery; never remove host data.
+    backup = Path(tempfile.mkdtemp(prefix=path.name+'-backup-',dir=path.parent))
+    backup.rmdir()
+    return backup
+
+
+def activate(stage, destination):
+    backup = None
+    if destination.exists():
+        require(managed(destination), 'Refusing to overwrite an unmanaged installation: '+str(destination))
+        backup = reserve_backup(destination)
+        destination.rename(backup)
+    try:
+        stage.rename(destination)
+    except BaseException:
+        if backup:
+            backup.rename(destination)
+        raise
+    return backup
+
+
+def restore(destination, backup):
+    if destination.exists():
+        failed = reserve_backup(destination)
+        destination.rename(failed)
+        print('Failed candidate retained at:', failed)
+    if backup:
+        backup.rename(destination)
+
+
+def version(path):
+    return json.loads((path/'package.json').read_text())['version']
+
+
+def source(args):
+    check_node()
+    host=detect_host(args.host)
+    destination=Path(os.path.abspath(Path(args.extension_dir).expanduser())) if args.extension_dir else host.parent/'electerm-web-captcha-plus-installed'
+    if args.action=='status':
+        return source_locked(args,host,destination)
+    with operation_lock(host/'.captcha-plus-install.lock'):
+        return source_locked(args,host,destination)
+
+
+def source_locked(args,host,destination):
+    require(destination != host and host not in destination.parents and destination not in host.parents,
+            'Extension must be in a separate directory outside the host.')
+    require(not destination.is_symlink(), 'Refusing a symlink installation path.')
+    def register(action):
+        return run('node',destination/'scripts/manage-host.js',action,host)
+    if args.action == 'status':
+        print('Host:',host)
+        if managed(destination):
+            print('Extension version:',version(destination))
+            register('status')
+        else:
+            print('No installer-managed extension.')
+        return
+    require(args.systemd or args.stopped, 'Stop the host first and pass --stopped, or specify --systemd UNIT.')
+    if args.systemd:
+        require(re.fullmatch(r'[A-Za-z0-9_.@-]+\.service',args.systemd), 'Specify a systemd .service unit name.')
+    if args.action == 'uninstall':
+        require(managed(destination),'No installer-managed extension to unregister.')
+        if args.systemd:
+            run('systemctl','stop',args.systemd)
+        try:
+            register('uninstall')
+        finally:
+            if args.systemd:
+                run('systemctl','start',args.systemd)
+        print('Code and security database retained.')
+        return
+    check_source_auth(host,args.auth_configured)
+    require(args.action != 'upgrade' or managed(destination), 'Install first.')
+    require(not destination.exists() or managed(destination), 'Installation directory exists and is not managed.')
+    if (host/'config.js').exists() or (host/'config.js').is_symlink():
+        require(managed(destination) and not (host/'config.js').is_symlink(), 'Existing custom config.js preserved; merge the extension manually.')
+        state=run('node',destination/'scripts/manage-host.js','status',host,capture=True)
+        require('registration: managed' in state,'Existing custom config.js preserved; merge the extension manually.')
+    stage=stage_release(destination,ref_for(args.version),tianai=args.tianai,previous=destination if managed(destination) else None)
+    backup=None
+    swapped=False
+    stopped=False
+    try:
+        if args.systemd:
+            run('systemctl','stop',args.systemd)
+            stopped=True
+        backup=activate(stage,destination)
+        swapped=True
+        register('install')
+        if args.systemd:
+            run('systemctl','start',args.systemd)
+    except BaseException:
+        if swapped:
+            if not backup:
+                try: register('uninstall')
+                except Exception: pass
+            restore(destination,backup)
+        if stopped:
+            run('systemctl','start',args.systemd)
+        raise
+    finally:
+        if stage.exists(): shutil.rmtree(stage)
+    print('Installed:',version(destination),'at',destination)
+    if backup: print('Previous extension retained at:',backup)
+    if not args.systemd: print('Restart the existing Electerm Web service to activate the extension.')
+
+
+def compose_base(args):
+    if args.compose_file:
+        path=Path(args.compose_file).expanduser().resolve()
+    else:
+        candidates=[p for p in (Path.cwd()/name for name in ('compose.yaml','compose.yml','docker-compose.yaml','docker-compose.yml')) if p.is_file()]
+        require(len(candidates)==1,'Cannot uniquely detect a Compose file. Specify --compose-file.')
+        path=candidates[0].resolve()
+    require(path.is_file(),'Compose file not found.')
+    cmd=['docker','compose','-f',str(path)]
+    if args.project_name: cmd+=['-p',args.project_name]
+    config=json.loads(run(*cmd,'config','--format','json',capture=True))
+    services=config.get('services',{})
+    eligible=[name for name,s in services.items() if re.fullmatch(r'(?:docker\.io/)?zxdong262/electerm-web(?::[^@ ]+|@sha256:[a-f0-9]+)?',s.get('image',''))]
+    name=args.service
+    if not name:
+        require(len(eligible)==1,'Cannot uniquely detect the official Electerm Web service. Specify --service.')
+        name=eligible[0]
+    require(name in eligible,'Selected service must use the official zxdong262/electerm-web image.')
+    require(re.fullmatch(r'[A-Za-z0-9_-]+',name),'Unsupported service name.')
+    return path,cmd,name,services[name]
+
+
+def docker_preflight(cmd,name,service,path,override):
+    require(not service.get('build') and not service.get('entrypoint') and not service.get('command'),
+            'Custom image build/command/entrypoint requires manual integration.')
+    require(not service.get('working_dir') or service['working_dir']==DOCKER_HOST,'Custom working directory requires manual integration.')
+    environment=service.get('environment',{})
+    require(str(environment.get('ENABLE_AUTH','')) in ('1','true') and bool(environment.get('SERVER_PASS')),
+            'Official Compose service must set ENABLE_AUTH=1 and SERVER_PASS.')
+    origin=environment.get('PUBLIC_ORIGIN') or ''
+    if origin:
+        parsed=urlsplit(origin)
+        require(parsed.scheme=='https' and parsed.hostname and not parsed.path and not parsed.query and not parsed.fragment
+                and not parsed.username and not parsed.password and origin=='https://'+parsed.netloc
+                and not any(c.isspace() for c in origin) and parsed.port!=443,
+                'PUBLIC_ORIGIN must be empty or a canonical HTTPS origin without a path or trailing slash.')
+    db=environment.get('DB_PATH')
+    require(db==DATA,'For automatic installation, DB_PATH must be /home/electerm/data.')
+    require(not environment.get('CAPTCHA_SETTINGS_DIR') or environment['CAPTCHA_SETTINGS_DIR']==DATA+'/captcha-plus',
+            'Existing custom CAPTCHA_SETTINGS_DIR requires manual integration.')
+    volumes=service.get('volumes',[])
+    require(any(isinstance(v,dict) and v.get('target')==DATA and v.get('source') and not v.get('read_only') for v in volumes),
+            'A persistent writable data volume at /home/electerm/data is required.')
+    for v in volumes:
+        target=v.get('target','') if isinstance(v,dict) else ''
+        for reserved in (DOCKER_HOST+'/config.js',MOUNT,DATA+'/captcha-plus'):
+            require(not (target and (target==reserved or target.startswith(reserved+'/') or (reserved.startswith(target.rstrip('/')+'/') and target!=DATA))),
+                    'Existing mount conflicts with extension registration; use manual integration.')
+    require(not service.get('configs') and not service.get('secrets'),'Custom Compose config/secret mounts require manual integration.')
+    ids=run(*cmd,'ps','-a','-q',name,capture=True).split()
+    require(len(ids)<=1,'Multiple replicas are not supported.')
+    image=service['image']
+    prior_mode=None
+    if ids:
+        # Refuse adoption when the existing container was launched with other
+        # Compose files; we cannot reconstruct their environment or mounts.
+        files=run('docker','inspect','--format','{{index .Config.Labels "com.docker.compose.project.config_files"}}',ids[0],capture=True).strip().split(',')
+        require(files==[str(path)] or (override.is_file() and files==[str(path),str(override)]),
+                'Container uses other Compose files; preserve them and integrate manually.')
+        prior_mode='extension' if len(files)==2 else 'base'
+        prior_cmd=cmd+(['-f',str(override)] if prior_mode=='extension' else [])
+        config_hash=run(*prior_cmd,'config','--hash',name,capture=True).strip().split()
+        live_hash=run('docker','inspect','--format','{{index .Config.Labels "com.docker.compose.config-hash"}}',ids[0],capture=True).strip()
+        require(len(config_hash)==2 and config_hash[0]==name and config_hash[1]==live_hash,
+                'Compose configuration differs from the existing container; reconcile before proceeding.')
+        # Pin the image already used by the running service. No implicit host update.
+        running_image=run('docker','inspect','--format','{{.Image}}',ids[0],capture=True).strip()
+        tagged_image=run('docker','image','inspect','--format','{{.Id}}',image,capture=True).strip()
+        require(running_image==tagged_image,'The image tag has changed since deployment; reconcile it before installing.')
+    else:
+        if subprocess.run(['docker','image','inspect',image],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode:
+            run('docker','pull',image)
+    probe="""test "$(pwd)" = /app/electerm-web && test -f src/app/lib/browser-auth.js && grep -q getLoginExtension src/app/lib/extensions.js && test ! -e config.js && test ! -L config.js && node -e 'process.exit(+process.versions.node.split(".")[0]>=24?0:1)'"""
+    run('docker','run','--rm','--entrypoint','sh',image,'-c',probe)
+    return image,prior_mode
+
+
+def compose_override(destination,name):
+    return {'services':{name:{'volumes':[
+        {'type':'bind','source':str(destination),'target':MOUNT,'read_only':True,'bind':{'create_host_path':False}},
+        {'type':'bind','source':str(destination/'docker-config.js'),'target':DOCKER_HOST+'/config.js','read_only':True,'bind':{'create_host_path':False}}
+    ]}}}
+
+
+def check_http(cmd,name,extension):
+    # Probe the service from inside its container without credentials.
+    # A loaded management route must refuse unauthenticated access.
+    probe=r"""const port=process.env.PORT||5577;
+const base=(process.env.BASE_PATH||'').replace(/\/$/,'');
+const url='http://127.0.0.1:'+port+base;
+const expected=process.argv[1]==='1';
+(async()=>{for(let i=0;i<30;i++){try{
+ const root=await fetch(url+'/',{signal:AbortSignal.timeout(1500)});
+ if(root.ok){if(!expected)process.exit(0);
+ const settings=await fetch(url+'/captcha-settings/',{signal:AbortSignal.timeout(1500),redirect:'manual'});
+ if(settings.status===401||settings.status===403)process.exit(0);}
+ }catch{}await new Promise(r=>setTimeout(r,1000));}process.exit(1)})()"""
+    run(*cmd,'exec','-T',name,'node','-e',probe,'1' if extension else '0')
+    print('HTTP startup probe passed.')
+
+
+def docker(args):
+    path,cmd,name,service=compose_base(args)
+    home=path.parent/('.captcha-plus-'+name)
+    require(not home.is_symlink(),'Refusing symlink installer paths.')
+    if args.action=='status':
+        return docker_locked(args,path,cmd,name,service,home)
+    with operation_lock(home/'install.lock'):
+        return docker_locked(args,path,cmd,name,service,home)
+
+
+def docker_locked(args,path,cmd,name,service,home):
+    destination=home/'extension'
+    override=home/'compose.override.json'
+    require(not home.is_symlink() and not destination.is_symlink() and not override.is_symlink(),'Refusing symlink installer paths.')
+    combined=cmd+['-f',str(override)]
+    if args.action=='status':
+        if managed(destination) and override.is_file():
+            print('Extension version:',version(destination))
+            print('Compose override:',override)
+            run(*combined,'ps',name)
+        else: print('No installer-managed Docker extension.')
+        return
+    if args.action=='uninstall':
+        require(managed(destination) and override.is_file(),'No installer-managed Docker extension.')
+        require(json.loads(override.read_text())==compose_override(destination,name),'Modified Compose override; preserve it for manual integration.')
+        # Recreate only the selected service from its original Compose configuration.
+        docker_preflight(cmd,name,service,path,override)
+        disabled=reserve_backup(home/'compose.disabled.json')
+        try:
+            run(*cmd,'up','-d','--no-deps','--pull','never','--force-recreate','--wait','--wait-timeout','45',name)
+            check_http(cmd,name,False)
+        except BaseException:
+            run(*combined,'up','-d','--no-deps','--pull','never','--force-recreate',name)
+            raise
+        override.rename(disabled)
+        print('Extension unregistered; code, official data volume and security database retained.')
+        return
+    require(args.action!='upgrade' or (managed(destination) and override.is_file()),'Install first.')
+    require(not destination.exists() or managed(destination),'Unmanaged extension directory exists.')
+    require(not override.exists() or (managed(destination) and json.loads(override.read_text())==compose_override(destination,name)),
+            'Unmanaged or modified Compose override exists; preserve it for manual integration.')
+    image,prior_mode=docker_preflight(cmd,name,service,path,override)
+    require(not override.with_suffix('.tmp').exists(),'Stale override temporary file; inspect it before retrying.')
+    stage=stage_release(destination,ref_for(args.version),docker_image=image,tianai=args.tianai,previous=destination if managed(destination) else None)
+    (stage/'docker-config.js').write_text('// Managed by Electerm Web CAPTCHA Plus installer.\nimport { createExtension } from "file://'+MOUNT+'/index.js"\nexport const extensions = [createExtension()]\n')
+    home.mkdir(parents=True,exist_ok=True)
+    old_override=override.read_bytes() if override.exists() else None
+    backup=None
+    swapped=False
+    try:
+        backup=activate(stage,destination)
+        swapped=True
+        temporary=override.with_suffix('.tmp')
+        require(not temporary.exists(),'Stale override temporary file; inspect it before retrying.')
+        with temporary.open('x') as handle: json.dump(compose_override(destination,name),handle,indent=2)
+        temporary.replace(override)
+        run(*combined,'config','--quiet')
+        run(*combined,'up','-d','--no-deps','--pull','never','--force-recreate','--wait','--wait-timeout','45',name)
+        check_http(combined,name,True)
+        run(*combined,'exec','-T',name,'node','-e',
+            "const p=require('/opt/electerm-captcha-plus/package.json'); console.log('Extension version:',p.version)")
+    except BaseException:
+        if swapped:
+            restore(destination,backup)
+            override.with_suffix('.tmp').unlink(missing_ok=True)
+            if old_override is None: override.unlink(missing_ok=True)
+            else: override.write_bytes(old_override)
+            rollback=combined if prior_mode=='extension' else cmd
+            if prior_mode:
+                run(*rollback,'up','-d','--no-deps','--pull','never','--force-recreate',name)
+            else:
+                run(*cmd,'rm','-s','-f',name)
+        raise
+    finally:
+        if stage.exists(): shutil.rmtree(stage)
+    if backup: print('Previous extension retained at:',backup)
+    print('Keep the generated Compose override for future docker compose commands:',override)
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('mode',choices=['source','docker'])
+    parser.add_argument('action',choices=['install','upgrade','status','uninstall'])
+    parser.add_argument('--version',help='Exact release tag; default: current checkout HEAD')
+    parser.add_argument('--tianai',action='store_true',help='Prepare optional Java runtime')
+    parser.add_argument('--host')
+    parser.add_argument('--extension-dir')
+    parser.add_argument('--systemd')
+    parser.add_argument('--stopped',action='store_true')
+    parser.add_argument('--auth-configured',action='store_true',help='Acknowledge host auth configured outside .env')
+    parser.add_argument('--compose-file')
+    parser.add_argument('--service')
+    parser.add_argument('--project-name')
+    args=parser.parse_args()
+    try:
+        (source if args.mode=='source' else docker)(args)
+    except (InstallError,OSError,subprocess.CalledProcessError,ValueError) as exc:
+        print('Installation manager:',str(exc),file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__=='__main__':
+    sys.exit(main())

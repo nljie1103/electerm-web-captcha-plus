@@ -1,6 +1,6 @@
 # Commercial CAPTCHA provider setup
 
-[简体中文](providers.zh-CN.md) · [Project home](../README.md)
+[简体中文](providers.zh-CN.md) · [Project home](../README_en.md)
 
 This guide explains how to obtain the credentials used by CAPTCHA Plus. It is adapted from the original Plus provider guide, with key acquisition paths reviewed against vendor documentation on December 7, 2026. Real commercial account acceptance, costs, regional eligibility and quotas are not certified. Check the provider's console before enabling billing.
 
@@ -134,4 +134,4 @@ The backend uses the GT4 validation API and computes the HMAC-SHA256 sign_token 
 
 See [environment options](../.env.example). Persisted settings override the environment defaults. Vendor scripts run in the public login document, so trust the provider. A successful client callback alone does not grant access, and provider failures do not automatically bypass verification.
 
-If login fails after a change, use host access to stop the service, restrict access to a trusted network, and restore a known-good complete configuration backup. Never remove authentication or delete the encryption key on a public instance. See the [installation and recovery guide](../README.md).
+If login fails after a change, use host access to stop the service, restrict access to a trusted network, and restore a known-good complete configuration backup. Never remove authentication or delete the encryption key on a public instance. See the [installation and recovery guide](../README_en.md).

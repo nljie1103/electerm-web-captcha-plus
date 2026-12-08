@@ -1,0 +1,85 @@
+# 安装管理器
+
+适用于已构建、支持登录扩展接口的 Electerm Web（Node.js 24+，Linux/macOS）。Docker 模式使用官方镜像内的 Node.js，不要求宿主另装 Node.js。需要 Bash、Python 3、Git、tar；Docker 模式需要 Docker Engine、Compose v2 或兼容的新版本以及当前用户的 Docker 权限。安装器不自动获取 root 权限、不自动安装系统组件。
+
+## 下载安装管理器
+
+```bash
+git clone --branch v0.5.6 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
+cd electerm-web-captcha-plus
+```
+
+未指定 `--version` 时使用当前安装器仓库的已提交 HEAD（不包含未提交的代码）。升级时建议指定精确发布标签。
+
+## 已有源码部署
+
+在操作前备份整个宿主数据目录（特别是扩展的 `settings.sqlite` 与 `settings.key`），确保宿主已配置 `ENABLE_AUTH=1`、强 `SERVER_PASS` 与正确的访问来源。自动识别当前目录、同级 `electerm-web`、/opt/electerm-web 或 /app/electerm-web；识别不唯一时必须指定路径。
+
+停止宿主后安装：
+
+```bash
+./install.sh source install --host /opt/electerm-web --stopped
+```
+
+如果宿主由 systemd 管理，可以显式指定真实服务名，安装器会在构建完成后停止、注册并重新启动该服务：
+
+```bash
+./install.sh source install --host /opt/electerm-web --systemd electerm-web.service
+```
+
+默认安装到宿主同级的 `electerm-web-captcha-plus-installed`，可通过 `--extension-dir` 修改。安装器拒绝覆盖自定义 config.js；已经通过旧版手动脚本注册的用户应继续使用原安装目录和手动升级流程，或先安全注销旧扩展再迁移。使用 `--stopped` 时由管理员负责停机和重启。外部环境注入认证参数时可用 `--auth-configured` 确认已配置。请以宿主实际运行用户操作，或确保该用户能够读取扩展及注册文件。需要内置天爱时添加 `--tianai`。
+
+```bash
+./install.sh source status --host /opt/electerm-web
+./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.5.6
+./install.sh source uninstall --host /opt/electerm-web --stopped
+```
+
+升级先构建暂存版本，再切换目录，旧版本保留为同级备份。卸载仅注销扩展，不删除代码、配置数据库或 SSH 数据。备份旧代码不等同于备份数据库。
+
+## 已有官方 Docker Compose 部署
+
+支持标准 `zxdong262/electerm-web` 服务，工作目录 /app/electerm-web，持久化数据卷 /home/electerm/data，DB_PATH 对应同一路径，已启用宿主认证。备份数据卷后执行：
+
+```bash
+./install.sh docker install --compose-file /opt/electerm/docker-compose.yml
+```
+
+同一项目只有一个符合条件的服务时自动识别；否则用 `--service` 指定。原先使用自定义项目名时必须保持 `--project-name` 一致。若当前目录只有一个标准 Compose 文件，可省略 --compose-file。默认不会更新已经运行的官方镜像；新项目本地镜像不存在时自动拉取指定镜像。
+
+安装器在原 Compose 文件旁创建 `.captcha-plus-服务名/compose.override.json` 与独立扩展目录，使用同一官方镜像安装依赖，并以只读挂载方式注册扩展。原 Compose 文件、数据卷及环境参数不变。只重建选定服务，进行 HTTP 启动检查；切换失败时尝试恢复旧配置。
+
+**以后所有手动 Compose 启动命令必须附加生成的 override**，例如：
+
+```bash
+docker compose -f docker-compose.yml -f .captcha-plus-electerm-web/compose.override.json up -d
+```
+
+否则容器被重建时不会加载扩展。请不要把生成的 override 当成独立 Compose 文件使用。
+
+```bash
+./install.sh docker status --compose-file /opt/electerm/docker-compose.yml
+./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.5.6
+./install.sh docker uninstall --compose-file /opt/electerm/docker-compose.yml
+```
+
+需要天爱时可附加 `--tianai`。卸载恢复原 Compose 服务并保留所有数据。对已使用其他 Compose override、自定义 entrypoint/command、其他数据目录、config.js 挂载、多个副本或直接 docker run 启动的容器，安装器不会自动接管，需要人工合并。请勿把另一个项目的 Compose 文件用于已有容器。
+
+## 新建 Docker 部署
+
+将 [示例 Compose](../examples/docker-compose.yml) 和 [环境变量示例](../examples/docker.env.example) 复制到独立部署目录，将环境变量示例改名为 .env，权限设为 600，填写自己的强密码、域名和需要的官方镜像标签。示例仅监听 127.0.0.1，适合本地测试或 HTTPS 反向代理。直接通过 HTTP 本地访问时 PUBLIC_ORIGIN 留空；远程 HTTPS 反向代理应填真实 HTTPS origin（无路径、无末尾斜杠）。
+
+```bash
+mkdir -p /opt/electerm
+cp examples/docker-compose.yml /opt/electerm/
+cp examples/docker.env.example /opt/electerm/.env
+chmod 600 /opt/electerm/.env
+# 编辑 .env 设置 SERVER_PASS 和 PUBLIC_ORIGIN
+./install.sh docker install --compose-file /opt/electerm/docker-compose.yml
+```
+
+## 使用与限制
+
+重启后登录原版，打开设置 → 登录安全。原生菜单需要包含官方 PR #43 的版本，否则直接访问 /captcha-settings/（有 BASE_PATH 时加前缀）。首次安装不强制启用验证码，按需在后台配置。卸载后扩展的额外认证保护将不再生效；保留官方密码认证。镜像标签与原生设置菜单兼容性独立，安装器不会替用户修改官方源码。
+
+测试：`npm run test:installer`（安装器回归，Docker 子进程为模拟）。请先在独立环境验证真实镜像、权限及数据备份，再部署到生产。

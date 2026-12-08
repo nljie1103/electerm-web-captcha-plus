@@ -1,0 +1,83 @@
+# Installation manager
+
+For a built Electerm Web with the official login extension API. Linux/macOS with Bash, Python 3, Git and tar are required. Source mode requires Node.js 24+ and npm; Docker mode uses Node inside the official image and requires Docker Engine, a compatible Compose v2+ CLI and Docker permissions. The installer never elevates privileges or installs OS packages.
+
+```bash
+git clone --branch v0.5.6 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
+cd electerm-web-captcha-plus
+```
+
+Without `--version`, the installer uses its repository's committed HEAD, not uncommitted changes. For upgrades, select an exact release tag.
+
+## Existing source host
+
+Back up the complete persistent data directory, especially settings.sqlite and settings.key. Configure ENABLE_AUTH=1, a strong SERVER_PASS and the correct public origin. The installer detects common adjacent host directories and /opt/electerm-web or /app/electerm-web; ambiguous detection requires --host.
+
+Stop your host, then:
+
+```bash
+./install.sh source install --host /opt/electerm-web --stopped
+```
+
+For a real systemd service, use its actual unit name instead of --stopped:
+
+```bash
+./install.sh source install --host /opt/electerm-web --systemd electerm-web.service
+```
+
+The default installation directory is electerm-web-captcha-plus-installed beside the host. Override it with --extension-dir. Existing custom config.js is preserved; manually registered installations should retain the manual upgrade workflow or unregister the old extension safely before migrating. With --stopped, the administrator is responsible for stopping and restarting the host. For authentication injected externally, --auth-configured acknowledges the existing configuration. Run as the actual host service user or ensure it can read the extension and registration. Add --tianai to prepare optional Java.
+
+```bash
+./install.sh source status --host /opt/electerm-web
+./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.5.6
+./install.sh source uninstall --host /opt/electerm-web --stopped
+```
+
+Upgrades build a staged candidate first and retain previous code in a sibling backup. Uninstall unregisters the extension without deleting code, security data or SSH data. Code backups are not database backups.
+
+## Existing official Docker Compose deployment
+
+Supports the standard zxdong262/electerm-web service with /app/electerm-web working directory, a writable persistent /home/electerm/data mount, matching DB_PATH, and enabled host authentication. Back up the volume first.
+
+```bash
+./install.sh docker install --compose-file /opt/electerm/docker-compose.yml
+```
+
+The installer automatically detects a single eligible service. Specify --service if ambiguous; preserve the existing --project-name if customized. A unique conventional Compose file in the working directory can be detected automatically. Existing image IDs are preserved; a missing image for a new project is pulled.
+
+The original Compose file, image, data volume and environment remain unchanged. An additional .captcha-plus-SERVICE/compose.override.json mounts the extension and its registration read-only. Dependencies are prepared using the same official image. Only the selected service is recreated, checked over HTTP, and rolled back on a failed switch where possible.
+
+**Include the generated override in every future manual Compose invocation**, for example:
+
+```bash
+docker compose -f docker-compose.yml -f .captcha-plus-electerm-web/compose.override.json up -d
+```
+
+Otherwise a recreated container will not load the extension. Do not use the override by itself.
+
+```bash
+./install.sh docker status --compose-file /opt/electerm/docker-compose.yml
+./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.5.6
+./install.sh docker uninstall --compose-file /opt/electerm/docker-compose.yml
+```
+
+Add --tianai if required. Uninstall restores the base Compose service while preserving data. Existing additional Compose overrides, custom entrypoints or commands, nonstandard data paths, config.js mounts, multiple replicas and standalone docker run containers require manual integration. Do not adopt a container using a different project's configuration.
+
+## New Docker deployment
+
+Copy the [Compose example](../examples/docker-compose.yml) and [environment example](../examples/docker.env.example) to a dedicated directory. Rename the latter .env, set mode 600, and configure a strong password, public origin and official image tag. The example binds to 127.0.0.1 for local testing or an HTTPS reverse proxy. Leave PUBLIC_ORIGIN empty for local HTTP access; set an exact HTTPS origin without a path or trailing slash behind an HTTPS proxy.
+
+```bash
+mkdir -p /opt/electerm
+cp examples/docker-compose.yml /opt/electerm/
+cp examples/docker.env.example /opt/electerm/.env
+chmod 600 /opt/electerm/.env
+# Edit .env: set SERVER_PASS and PUBLIC_ORIGIN
+./install.sh docker install --compose-file /opt/electerm/docker-compose.yml
+```
+
+## Use and limitations
+
+Sign in, open Settings → Login Security. Native menu integration requires the host's PR #43; older compatible hosts use /captcha-settings/ directly, prefixed by BASE_PATH if set. Initial installation does not require enabling CAPTCHA. Removing the extension removes its extra login protection; retain host authentication. The installer never patches host source.
+
+Run `npm run test:installer` for installer regression tests (Docker subprocesses are mocked). Verify the actual image, permissions and data backups in an isolated deployment before using production.

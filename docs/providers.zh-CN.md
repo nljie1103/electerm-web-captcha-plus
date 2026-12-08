@@ -4,7 +4,7 @@
 
 **Electerm Web CAPTCHA Plus · 五种商业验证码配置指南**
 
-[返回项目首页](../README_cn.md) · [English guide](providers.md) · [English README](../README.md) · [扩展安装与配置](../README_cn.md)
+[返回项目首页](../README.md) · [English guide](providers.md) · [English README](../README_en.md) · [扩展安装与配置](../README.md)
 
 </div>
 
@@ -24,7 +24,7 @@
 | 腾讯云验证码 | `tencent` | [验证码控制台](https://console.cloud.tencent.com/captcha) |
 | 极验 GT4 | `geetest` | [官方申请指引](https://docs.geetest.com/gt4/overview/guide/beginner) |
 
-无需申请密钥的本地方案见[登录验证配置](../README_cn.md)和[天爱部署指南](../services/tianai/README.md)。
+无需申请密钥的本地方案见[登录验证配置](../README.md)和[天爱部署指南](../services/tianai/README.md)。
 
 ---
 
@@ -191,6 +191,6 @@ CaptchaAppId 不等于腾讯云账号 APPID。官方 SDK 可能依据平台设�
 | 保存后仍旧策略 | 刷新登录页，核对运行版本与保存版本 |
 | 无法登录 | 停止服务、限制为可信网络、从已知正常的停机备份恢复整个配置目录 |
 
-完整恢复步骤见[中文安装说明](../README_cn.md)。请勿在公网禁用认证或删除密钥来恢复。
+完整恢复步骤见[中文安装说明](../README.md)。请勿在公网禁用认证或删除密钥来恢复。
 
 腾讯国际站：[Web 接入](https://www.tencentcloud.com/zh/document/product/1159/49680) · [票据核查](https://www.tencentcloud.com/zh/document/api/1159/50367) · [JS 迁移指引](https://www.tencentcloud.com/zh/document/product/1159/73397)。
