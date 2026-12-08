@@ -9,6 +9,7 @@ import { Secret, TOTP } from 'otpauth'
 import QRCode from 'qrcode'
 import { loginGuardDefaults } from './login-guard.js'
 import { credentialStatus, savedCommercialCredentials } from './credential-status.js'
+import { configuredFieldValue } from './reveal-fields.js'
 import { sendSmtpTest, smtpFailure } from '../smtp.js'
 import { deploymentFieldStatus } from './deployment-fields.js'
 import { parseCaptchaTypes } from '../captcha/types.js'
@@ -168,6 +169,18 @@ export function mountSettings (app, requireSession, bootstrap, runtime, options 
       const credentials=savedCommercialCredentials(req.body.provider,saved.value)
       store.recordAudit('provider-secret-reveal',saved.revision)
       res.json({credentials})
+    }catch(e){failed(res,e)}finally{store?.close()}
+  })
+  app.post(route+'/api/reveal-field', ...protect, reauthorize, proofLimit, (req,res)=>{
+    let store
+    try{
+      store=open()
+      const saved=store.read()
+      if(saved.revision!==req.body.revision)return err(res,409,'revision-conflict')
+      const result=configuredFieldValue(req.body.field,bootstrap,saved.value)
+      if(!result)return err(res,404,'field-not-configured')
+      store.recordAudit(result.deployment?'deployment-field-reveal':'credential-field-reveal',saved.revision)
+      res.json({value:result.value})
     }catch(e){failed(res,e)}finally{store?.close()}
   })
   let smtpBusy=false,lastSmtp=0

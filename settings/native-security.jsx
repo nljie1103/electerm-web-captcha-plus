@@ -34,6 +34,11 @@ export default function SecuritySettings ({lang}) {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState(null)
   const pending = useRef(false)
+  const revealEpoch = useRef(0)
+  const hideRevealed = () => {
+    revealEpoch.current += 1
+    setRevealed(null)
+  }
   const activeTest = useRef(null)
   const cancelTest = () => {
     const current = activeTest.current
@@ -41,7 +46,7 @@ export default function SecuritySettings ({lang}) {
     if (current) fetch('api/test/action',{method:'POST',credentials:'same-origin',cache:'no-store',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({...current,action:'cancel'})}).catch(()=>{})
   }
   const clearCaptchaTest = () => { cancelTest(); setCaptchaTest(null) }
-  const clearDraft = () => { setRestoreRequirements(null); setTestMessage(null); setEmailEnrollment(null); setEmailProof(''); setChooseMfa(false); setRevealed(null); setPatch({}); setTotpProof(''); setShowManualSecret(false); clearCaptchaTest() }
+  const clearDraft = () => { setRestoreRequirements(null); setTestMessage(null); setEmailEnrollment(null); setEmailProof(''); setChooseMfa(false); hideRevealed(); setPatch({}); setTotpProof(''); setShowManualSecret(false); clearCaptchaTest() }
   let enrollmentUri = ''
   if (patch.TOTP_SECRET && patch.ENABLE_TOTP !== '0') {
     try {
@@ -56,7 +61,7 @@ export default function SecuritySettings ({lang}) {
   const navigate = id => {
     if(busy || id===activeSection)return
     if(activeSection==='captcha')clearCaptchaTest()
-    setRevealed(null)
+    hideRevealed()
     setActiveSection(id)
     window.scrollTo({top:0,behavior:'instant'})
   }
@@ -88,7 +93,7 @@ export default function SecuritySettings ({lang}) {
     if (pending.current || nativeSdkLoaded) return
     pending.current = true
     setBusy(true)
-    setRevealed(null)
+    hideRevealed()
     setMessage(null)
     try { await fn() } catch {
       setMessage({ type: 'error', text: t('Request failed. Check the server and sign-in state.', '请求失败，请检查服务及登录状态。') })
@@ -104,22 +109,31 @@ export default function SecuritySettings ({lang}) {
     window.addEventListener('pagehide', cancelTest)
     return () => { window.removeEventListener('pagehide',cancelTest); cancelTest() }
   }, [])
+  // Invalidate pending reveal requests as well as already displayed values.
+  useEffect(() => {
+    const hide = () => hideRevealed()
+    const visibility = () => { if (document.hidden) hide() }
+    window.addEventListener('blur', hide)
+    window.addEventListener('pagehide', hide)
+    document.addEventListener('visibilitychange', visibility)
+    return () => {
+      revealEpoch.current += 1
+      window.removeEventListener('blur', hide)
+      window.removeEventListener('pagehide', hide)
+      document.removeEventListener('visibilitychange', visibility)
+    }
+  }, [])
   useEffect(() => {
     if (!revealed) return
-    const timer = setTimeout(() => setRevealed(null), 30000)
-    const hide = () => setRevealed(null)
-    window.addEventListener('blur', hide)
-    return () => {
-      clearTimeout(timer)
-      window.removeEventListener('blur', hide)
-    }
+    const timer = setTimeout(hideRevealed, 30000)
+    return () => clearTimeout(timer)
   }, [revealed])
   const update = (key, value) => {
     if (key === 'ENABLE_EMAIL_2FA' || emailFields.some(([field]) => field === key)) {
       setEmailEnrollment(null)
       setEmailProof('')
     }
-    setRevealed(null)
+    hideRevealed()
     setPatch(previous => ({ ...previous, [key]: value }))
   }
   const policy = { ...data?.policy, ...patch }
@@ -149,6 +163,7 @@ export default function SecuritySettings ({lang}) {
     : ''
   const canSave = !!data && dirty && !busy && !saveBlock
   const resetField = key => {
+    hideRevealed()
     if (emailFields.some(([field]) => field === key)) {
       setEmailEnrollment(null)
       setEmailProof('')
@@ -164,7 +179,7 @@ export default function SecuritySettings ({lang}) {
     const info = data.credentialStatus?.[key]
     const stored = info?.configured ?? (secret ? !!data.configuredSecrets[key] : !!data.settings[key])
     const source = info?.source
-    const visible = !edited && secret && revealed?.credentials?.[key]
+    const visible = !edited && secret && revealed?.field === key ? revealed.value : null
     const label = t(en, cn) + (key === 'RECAPTCHA_MIN_SCORE' ? t(' (optional, default 0.5)', '（可选，默认 0.5）') : '')
     const InputComponent = secret ? Input.Password : Input
     return (
@@ -179,7 +194,7 @@ export default function SecuritySettings ({lang}) {
             else update(key, e.target.value)
           }}
         />
-        {visible && <Input readOnly value={visible} aria-label={label + t(' (revealed)', '（已显示）')} autoComplete='off' />}
+        {visible !== null && <Input readOnly value={visible} aria-label={label + t(' (revealed)', '（已显示）')} autoComplete='off' />}
         <div className='plus-security-field-meta'>
           <Tag color={edited ? 'orange' : stored ? 'green' : undefined}>{edited
             ? (patch[key] ? t('Pending save', '待保存') : t('Pending removal', '待清除'))
@@ -187,6 +202,7 @@ export default function SecuritySettings ({lang}) {
               ? (source === 'environment' ? t('From environment', '启动环境已配置') : t('Saved', '已保存'))
               : t('Not configured', '未配置')}
           </Tag>
+          {secret && stored && !edited && renderReveal(key)}
           {edited && <Button type='link' size='small' disabled={busy} onClick={() => resetField(key)}>{t('Undo', '撤销修改')}</Button>}
           {secret && stored && source !== 'environment' && !edited && (
             <Button
@@ -200,16 +216,39 @@ export default function SecuritySettings ({lang}) {
       </div>
     )
   }
-  const revealProvider = provider => run(async () => {
-    setRevealed(null)
-    const response = await request(url + '/reveal-provider', 'POST', { revision: data.revision, provider })
+  const revealField = field => run(async () => {
+    const epoch = revealEpoch.current
+    const response = await request(url + '/reveal-field', 'POST', { revision: data.revision, field })
     if (!response.ok) {
-      setMessage({ type: 'error', text: t('Unable to view saved credentials. Check your session and settings revision.', '无法查看密钥，请检查登录状态及配置版本。') })
+      const detail = await response.json().catch(() => null)
+      const errors = {
+        'incorrect-password': t('Incorrect administrator password. Please try again.', '管理员密码不正确，请重新输入。'),
+        'reauth-rate-limited': t('Too many authentication attempts. Try again in one minute.', '验证次数过多，请一分钟后重试。'),
+        'revision-conflict': t('Settings changed. Reload and retry.', '配置版本已变化，请刷新后重试。'),
+        'field-not-configured': t('This field is not configured.', '此字段未配置。')
+      }
+      setMessage({ type: 'error', text: errors[detail?.error] || t('Unable to view this field. Check your session.', '无法查看此字段，请检查登录状态。') })
       return
     }
     const result = await response.json()
-    setRevealed({ provider, credentials: result.credentials })
+    if (epoch === revealEpoch.current && !document.hidden && typeof result.value === 'string') {
+      setRevealed({ field, value: result.value })
+    }
   })
+  const renderReveal = key => {
+    const visible = revealed?.field === key
+    return <Space wrap size={4}>
+      <Button size='small' type='link' aria-label={(visible?t('Hide','隐藏'):t('View','查看'))+' '+key}
+        disabled={busy || nativeSdkLoaded || dirty || !password}
+        title={t('Enter the current login password below. Hidden after 30 seconds or leaving the window.', '请在下方输入当前登录密码。30秒后或离开窗口自动隐藏。')}
+        onClick={()=>visible?hideRevealed():revealField(key)}>{visible?t('Hide','隐藏'):t('View','查看')}</Button>
+      {visible && <Button size='small' type='link' aria-label={t('Copy','复制')+' '+key} disabled={busy||nativeSdkLoaded}
+        onClick={async()=>{
+          try { await navigator.clipboard.writeText(revealed.value); setMessage({type:'success',text:t('Copied. Clear your clipboard when finished.','已复制，使用完毕后请清理剪贴板。')}) }
+          catch { setMessage({type:'warning',text:t('Clipboard unavailable. Select the visible value to copy manually.','无法访问剪贴板，请选中显示的原值手动复制。')}) }
+        }}>{t('Copy','复制')}</Button>}
+    </Space>
+  }
   const providerTitle = ([id, en, cn]) => {
     const { total, filled } = providerProgress(id, data.credentialStatus, patch)
     return (
@@ -224,7 +263,6 @@ export default function SecuritySettings ({lang}) {
   }
   const renderProvider = id => {
     const fields = providerFields[id]
-    const revealable = fields.some(([key, , , , secret]) => secret && data.credentialStatus?.[key]?.configured && data.credentialStatus[key].source === 'saved')
     return (
       <div className='plus-security-provider-fields'>
         {id === 'tencent'
@@ -249,12 +287,6 @@ export default function SecuritySettings ({lang}) {
             </>
             )
           : <div className='plus-security-grid'>{fields.map(renderField)}</div>}
-        {revealable && (
-          <Space wrap>
-            <Button disabled={busy || dirty || !password} onClick={() => revealed?.provider === id ? setRevealed(null) : revealProvider(id)}>{revealed?.provider === id ? t('Hide saved credentials', '隐藏已保存密钥') : t('View saved credentials', '查看已保存密钥')}</Button>
-            <span className='plus-security-muted'>{t('Hidden after 30 seconds or leaving the window.', '30 秒后或离开窗口自动隐藏。')}</span>
-          </Space>
-        )}
       </div>
     )
   }
@@ -534,9 +566,9 @@ export default function SecuritySettings ({lang}) {
                     key: provider[0],
                     label: providerTitle(provider),
                     children: renderProvider(provider[0])
-                  }))} onChange={() => setRevealed(null)}
+                  }))} onChange={() => hideRevealed()}
                 />
-                <p className='plus-security-muted'>{t('Configured means values are present, not that verification succeeded. Host environment secrets remain hidden.', '字段齐全仅表示已填写，不代表验证成功。启动环境中的密钥不通过网页显示。')}</p>
+                <p className='plus-security-muted'>{t('Configured means values are present, not that verification succeeded. Hidden fields can be viewed individually after password verification.', '字段齐全仅表示已填写，不代表验证成功。隐藏字段可验证密码后逐项查看。')}</p>
                 <Space wrap>
                   <Select aria-label={t('Provider to test', '测试验证码平台')} value={testProvider} disabled={busy || !!captchaTest} style={{ minWidth: 210 }} onChange={value => { setTestProvider(value); setTestMessage(null) }} options={[{ value: '', label: t('Current login combination', '当前登录组合') }, ...providers.map(([value, en, cn]) => ({ value, label: t(en, cn) }))]} />
                   <Button disabled={busy || dirty || !!captchaTest || nativeSdkLoaded} onClick={beginCaptchaTest}>{t('Test saved CAPTCHA', '测试已保存验证码')}</Button>
@@ -560,6 +592,7 @@ export default function SecuritySettings ({lang}) {
                       update('ENABLE_EMAIL_2FA', '0')
                       update('ENABLE_TOTP', '0')
                       resetField('TOTP_SECRET')
+                      hideRevealed()
                       setTotpProof('')
                       setShowManualSecret(false)
                     }
@@ -613,10 +646,16 @@ export default function SecuritySettings ({lang}) {
               <section className='plus-security-section' hidden={activeSection!=='mfa'}>
                 <div className='plus-security-heading'><h3>{t('Authenticator enrollment', '身份验证器绑定')}</h3><Tag>{data.configuredSecrets.TOTP_SECRET || data.policy.ENABLE_TOTP === '1' ? t('Existing configuration', '已有配置') : t('Not enrolled', '未绑定')}</Tag></div>
                 <p className='plus-security-muted'>{t('Generate a new secret, scan with an authenticator app, enter the current code, then confirm and save.', '生成密钥后使用身份验证器扫码，再输入当前六位动态验证码，确认并保存。')}</p>
+                {data.credentialStatus?.TOTP_SECRET?.configured && <div className='plus-security-field'>
+                  <label>{t('Existing authenticator secret','已绑定的身份验证器密钥')}</label>
+                  <Input readOnly autoComplete='off' aria-label='TOTP_SECRET' value={revealed?.field==='TOTP_SECRET'?revealed.value:t('Configured (hidden)','已配置（隐藏）')}/>
+                  {renderReveal('TOTP_SECRET')}
+                </div>}
                 <Space wrap>
                   <Button
                     disabled={busy} onClick={async () => {
                       if (data.policy.ENABLE_TOTP === '1' && !await confirmAction(t('Replace the existing authenticator? Keep it until the new binding is verified.', '更换已有身份验证器？请在新绑定验证成功之前保留原绑定。'))) return
+                      hideRevealed()
                       setTotpProof('')
                       setShowManualSecret(false)
                       setPatch(previous => ({ ...previous, ENABLE_TOTP: '1', TOTP_SECRET: new Secret({ size: 20 }).base32 }))
@@ -630,6 +669,7 @@ export default function SecuritySettings ({lang}) {
                     <label htmlFor='plus-manual-totp'>{t('Authenticator Base32 secret', '身份验证器 Base32 密钥')}</label>
                     <Input.Password
                       id='plus-manual-totp' aria-label={t('Authenticator Base32 secret', '身份验证器 Base32 密钥')} autoComplete='new-password' value={patch.TOTP_SECRET || ''} disabled={busy} onChange={e => {
+                        hideRevealed()
                         setTotpProof('')
                         setPatch(previous => ({ ...previous, ENABLE_TOTP: '1', TOTP_SECRET: e.target.value.trim().toUpperCase() }))
                       }} placeholder={t('Enter a Base32 secret (at least 20 random bytes)', '请输入 Base32 密钥（至少20字节随机数据）')}
@@ -661,8 +701,8 @@ export default function SecuritySettings ({lang}) {
               </section>
               <section className='plus-security-section' hidden={activeSection!=='deployment'}>
                 <div className='plus-security-heading'><h3>{t('Host settings','宿主启动参数')}</h3><Tag>{t('Read only','只读')}</Tag></div>
-                <p className='plus-security-muted'>{t('Change these parameters on the host. Private paths and credentials are hidden.','这些参数需在宿主修改，私有路径和密钥不会显示。')}</p>
-                <div className='plus-security-grid'>{Object.entries(data.deployment||{}).map(([key,item])=><div className='plus-security-field' key={key}><label>{key}</label><Input aria-label={key} readOnly value={Object.hasOwn(item,'value')?item.value||t('Unset','未设置'):item.configured?t('Configured (hidden)','已配置（隐藏）'):t('Unset','未设置')}/><span className='plus-security-field-meta'>{deploymentDescriptions[key] && t(...deploymentDescriptions[key])}</span></div>)}</div>
+                <p className='plus-security-muted'>{t('Change these parameters on the host. Private values are hidden by default; enter the current password to view them individually.','这些参数需在宿主修改。私有值默认隐藏，输入当前密码后可逐项查看。')}</p>
+                <div className='plus-security-grid'>{Object.entries(data.deployment||{}).map(([key,item])=><div className='plus-security-field' key={key}><label>{key}</label><Input aria-label={key} readOnly value={revealed?.field===key?revealed.value:Object.hasOwn(item,'value')?item.value||t('Unset','未设置'):item.configured?t('Configured (hidden)','已配置（隐藏）'):t('Unset','未设置')}/>{!Object.hasOwn(item,'value')&&item.configured&&renderReveal(key)}<span className='plus-security-field-meta'>{deploymentDescriptions[key] && t(...deploymentDescriptions[key])}</span></div>)}</div>
                 <div className='plus-security-heading'><h3>{t('Tianai runtime','天爱运行环境')}</h3><Tag>{data.tianaiService?.mode==='embedded'?(data.tianaiService.running?t('Running','运行中'):t('Not running','未运行')):t('External','外部服务')}</Tag></div>
                 <p className='plus-security-muted'>{t('Managed Java starts on demand and stops after five minutes without provider activity. Reload to check current status.','内置 Java 按需启动，五分钟无厂商操作后自动释放。刷新配置可查看最新状态。')}</p>
               </section>
@@ -692,8 +732,8 @@ export default function SecuritySettings ({lang}) {
           <div className='plus-security-footer'>
             {data && <div className='console-global-auth'>
               <label htmlFor='global-admin-password'><Glyph name='key' size={16}/><span>{t('Current Electerm password','当前 Electerm 登录密码')}</span></label>
-              <Input.Password id='global-admin-password' aria-label={t('Current Electerm password','当前 Electerm 登录密码')} autoComplete='current-password' value={password} onChange={e=>setPassword(e.target.value)} disabled={busy||nativeSdkLoaded} placeholder={t('Enter once for all sections','输入一次，适用于所有栏目')} />
-              <span className='plus-security-muted'>{t('Shared by all sections. Save all drafts together; the password is cleared after saving.','所有栏目共用此密码，一次保存全部草稿；保存成功后自动清空密码。')}</span>
+              <Input.Password id='global-admin-password' aria-label={t('Current Electerm password','当前 Electerm 登录密码')} autoComplete='current-password' value={password} onChange={e=>{hideRevealed();setPassword(e.target.value)}} disabled={busy||nativeSdkLoaded} placeholder={t('Enter once for all sections','输入一次，适用于所有栏目')} />
+              <span className='plus-security-muted'>{t('Shared by all sections for saving and viewing hidden fields. Clear after saving; revealed values expire after 30 seconds.','所有栏目共用此密码，可一次保存全部草稿或查看隐藏字段；保存成功后清空密码，显示值30秒后隐藏。')}</span>
             </div>}
             {saveBlock && <div className='console-save-reason' role='status'>{saveBlock}</div>}
             {message && <Alert type={message.type} showIcon message={message.text} />}

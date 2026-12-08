@@ -10,6 +10,8 @@ import { pathToFileURL } from 'node:url'
 import { Secret, TOTP } from 'otpauth'
 import { createExtension } from '../index.js'
 import { openSecurityStore } from '../settings/store.js'
+import { configuredFieldValue } from '../settings/reveal-fields.js'
+import { hiddenDeploymentFields } from '../settings/deployment-fields.js'
 import { host } from './host.js'
 
 const requireHost = createRequire(join(host,'package.json'))
@@ -212,4 +214,55 @@ test('registers the native settings link only when managed settings exist', asyn
   }])
   assert.equal(createExtension(env).settings, undefined)
   assert.equal(createExtension({ ...env, CAPTCHA_TYPE: 'altcha' }).settings, undefined)
+})
+
+test('hidden-field resolver is allowlisted, respects saved overrides and returns no unset values', () => {
+  const credentials=['TENCENT_APP_SECRET','TENCENT_SECRET_ID','TENCENT_SECRET_KEY','GEETEST_KEY','TURNSTILE_SECRET_KEY','HCAPTCHA_SECRET_KEY','RECAPTCHA_API_KEY','SMTP_PASS','TOTP_SECRET']
+  const bootstrap=Object.fromEntries([...hiddenDeploymentFields,...credentials].map(key=>[key,'fixture-env-'+key]))
+  bootstrap.UNRELATED_FIELD='fixture-unrelated'
+  const saved=Object.fromEntries(credentials.map(key=>[key,'fixture-saved-'+key]))
+  for(const key of hiddenDeploymentFields){
+    assert.deepEqual(configuredFieldValue(key,bootstrap,{[key]:'not-a-host-value'}),{value:bootstrap[key],deployment:true})
+  }
+  for(const key of credentials){
+    assert.deepEqual(configuredFieldValue(key,bootstrap,saved),{value:saved[key],deployment:false})
+    assert.deepEqual(configuredFieldValue(key,bootstrap,{}),{value:bootstrap[key],deployment:false})
+    assert.equal(configuredFieldValue(key,bootstrap,{[key]:''}),null)
+  }
+  for(const key of ['UNRELATED_FIELD','HOST','constructor','__proto__',null,[]]){
+    assert.throws(()=>configuredFieldValue(key,bootstrap,saved),TypeError)
+  }
+  assert.equal(configuredFieldValue('SMTP_PASS',{},{}),null)
+})
+test('individual field viewing requires a current authenticated session, password and revision; audits without storing values',async t=>{
+  const dir=await temporary(t)
+  const f=await fixture(t,dir,{}, {GEETEST_KEY:'fixture-environment-value',SMTP_PASS:'fixture-smtp-value'})
+  const endpoint='/captcha-settings/api/reveal-field'
+  const body={revision:0,password,field:'GEETEST_KEY'}
+  assert.equal((await f.req(endpoint,body)).status,401)
+  f.setCookie(await f.req('/api/login',{password}))
+  const ordinary=await(await f.req('/captcha-settings/api')).json()
+  assert.equal(ordinary.credentialStatus.GEETEST_KEY.value,undefined)
+  assert.equal(ordinary.credentialStatus.SMTP_PASS.value,undefined)
+  assert.equal((await f.req(endpoint,body,{origin:'https://other.example'})).status,403)
+  const rejected=await f.req(endpoint,{...body,password:'incorrect-fixture'})
+  assert.equal(rejected.status,403)
+  assert.deepEqual(await rejected.json(),{error:'incorrect-password'})
+  assert.equal((await f.req(endpoint,{...body,revision:1})).status,409)
+  assert.equal((await f.req(endpoint,{...body,field:'PATH'})).status,400)
+  assert.equal((await f.req(endpoint,{...body,field:'TOTP_SECRET'})).status,404)
+  const viewed=await f.req(endpoint,body)
+  assert.equal(viewed.status,200)
+  assert.equal(viewed.headers.get('cache-control'),'no-store')
+  assert.deepEqual(await viewed.json(),{value:'fixture-environment-value'})
+  assert.deepEqual(await(await f.req(endpoint,{...body,field:'SMTP_PASS'})).json(),{value:'fixture-smtp-value'})
+  assert.deepEqual(await(await f.req(endpoint,{...body,field:'CAPTCHA_SETTINGS_DIR'})).json(),{value:dir})
+  assert.equal((await f.req('/captcha-settings/api/save',{revision:0,password,patch:{GEETEST_KEY:'fixture-saved-value'}})).status,200)
+  assert.deepEqual(await(await f.req(endpoint,{...body,revision:1})).json(),{value:'fixture-saved-value'})
+  const audit=await(await f.req('/captcha-settings/api/audit')).json()
+  assert.equal(audit.entries.filter(e=>e.event==='credential-field-reveal').length,3)
+  assert.equal(audit.entries.filter(e=>e.event==='deployment-field-reveal').length,1)
+  assert.equal(JSON.stringify(audit).includes('fixture-saved-value'),false)
+  assert.equal(JSON.stringify(audit).includes('fixture-environment-value'),false)
+  assert.equal((await readFile(join(dir,'settings.sqlite'))).includes(Buffer.from('fixture-saved-value')),false)
 })

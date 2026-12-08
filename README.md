@@ -4,7 +4,7 @@
 
 An independent login-verification extension for the original [Electerm Web](https://github.com/electerm/electerm-web). Based on the official [login MFA example](https://github.com/electerm/electerm-web-login-mfa) and the evolved CAPTCHA modules of [Electerm Web Plus](https://github.com/nljie1103/electerm-web-plus).
 
-**v0.5.4 development preview — Plus .72 login-security updates, independent lightweight deployment.** No changes to the host authentication source or renderer are required. The extension supplies a bilingual form through the official login-extension API. It does not implement multi-user accounts or replace the terminal UI.
+**v0.5.5 development preview — Plus .72 login-security updates, independent lightweight deployment.** No changes to the host authentication source or renderer are required. The extension supplies a bilingual form through the official login-extension API. It does not implement multi-user accounts or replace the terminal UI.
 
 ## Providers
 
@@ -31,7 +31,7 @@ Requires Node.js 24+ and a built Electerm Web checkout supporting the official l
 Stop the host and back up its configuration, then run beside the host checkout:
 
 ```sh
-git clone --branch v0.5.4 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git && cd electerm-web-captcha-plus && npm ci --include=dev && node scripts/manage-host.js install /absolute/path/to/electerm-web
+git clone --branch v0.5.5 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git && cd electerm-web-captcha-plus && npm ci --include=dev && node scripts/manage-host.js install /absolute/path/to/electerm-web
 ```
 
 Replace the last path. The installer creates a registration file only when host `config.js` is absent. Existing custom files are preserved; in that case register manually, retaining unrelated extensions:
@@ -43,7 +43,7 @@ export const extensions = [createExtension()]
 
 Keep host `ENABLE_AUTH=1`, a strong private `SERVER_PASS`, and HTTPS `PUBLIC_ORIGIN`. Restart the host and open the settings page. See [.env.example](.env.example) for configuration.
 
-To upgrade, stop the host, back up the database and key, and run `git fetch --tags && git checkout v0.5.4 && npm ci --include=dev` in the existing extension directory before restarting. To uninstall, run `node scripts/manage-host.js uninstall /absolute/path/to/electerm-web`. It removes only its own generated registration; custom configurations require manual removal of this extension entry. Data and keys are preserved. Extension protections cease after host restart; retain host authentication and controlled access.
+To upgrade, stop the host, back up the database and key, and run `git fetch --tags && git checkout v0.5.5 && npm ci --include=dev` in the existing extension directory before restarting. To uninstall, run `node scripts/manage-host.js uninstall /absolute/path/to/electerm-web`. It removes only its own generated registration; custom configurations require manual removal of this extension entry. Data and keys are preserved. Extension protections cease after host restart; retain host authentication and controlled access.
 
 Java is optional. Installation no longer downloads a runtime. Before enabling Tianai, install Java 21+ or run `npm run setup` to prepare a checksum-verified private runtime. The bundled service starts when Tianai is enabled or tested. No separate container is needed. Native image/legacy slider rendering requires compatible canvas binaries and fonts. See the [Tianai guide](services/tianai/README.md).
 
@@ -51,9 +51,9 @@ Java is optional. Installation no longer downloads a runtime. Before enabling Ti
 
 Set `CAPTCHA_SETTINGS_DIR` to a persistent, absolute, private directory (e.g. `/var/lib/electerm-captcha`) in the host environment. The host process must own the directory (mode 0700) and have `ENABLE_AUTH=1` with a strong `SERVER_PASS`. Never place it under a web-served static directory. With this setting, the extension works even if all CAPTCHA and MFA features are initially off.
 
-Sign in to Electerm Web and choose **Settings → Login Security** on supported hosts. The extension automatically registers this native menu and opens its independent console in a new tab. On older hosts, open `/captcha-settings/` directly (prefix with the host's `BASE_PATH`, if set). The management page uses the host's existing session; it has no separate account. It provides provider configuration, IP allowlist, temporary IP bans, global login pause, independent provider and SMTP tests, email enrollment, local TOTP enrollment QR codes, recovery codes, audit records, explicit saved commercial credential reveal, configuration checks and rollback. Commercial tests use native official SDKs in the authenticated management document, with a trust warning before loading; reload before sensitive operations. Tianai retains its restricted local frame. A configuration check is not live vendor verification.
+Sign in to Electerm Web and choose **Settings → Login Security** on supported hosts. The extension automatically registers this native menu and opens its independent console in a new tab. On older hosts, open `/captcha-settings/` directly (prefix with the host's `BASE_PATH`, if set). The management page uses the host's existing session; it has no separate account. It provides provider configuration, IP allowlist, temporary IP bans, global login pause, independent provider and SMTP tests, email enrollment, local TOTP enrollment QR codes, recovery codes, audit records, individual reauthenticated viewing of hidden fields, configuration checks and rollback. Commercial tests use native official SDKs in the authenticated management document, with a trust warning before loading; reload before sensitive operations. Tianai retains its restricted local frame. A configuration check is not live vendor verification.
 
-Every save requires the current host password and confirmation of newly enabled or changed email/TOTP credentials. Secrets are masked by default; leave the field blank to retain it, explicitly clear it, or reveal saved commercial provider credentials after reauthentication with an audit event. Keep the host recovery route available. Saving atomically activates a new policy for new logins without restarting the host. Existing authenticated sessions remain valid. Outstanding CAPTCHA challenges, receipts and pending MFA from the prior policy are invalidated. Recovery codes can be generated after activation; a new set invalidates the previous one. Saved settings take precedence over environment defaults. Always keep `CAPTCHA_SETTINGS_DIR` pointing to the same volume on restart.
+Every save requires the current host password and confirmation of newly enabled or changed email/TOTP credentials. Secrets are masked by default; leave the field blank to retain it, explicitly clear it, or view and copy one configured hidden field after reauthentication, including host-only parameters, environment or saved commercial credentials, SMTP password and TOTP seed. The ordinary settings response never contains those values. A reveal is audited; values are hidden after 30 seconds, section changes or window blur. Clipboard contents are not automatically cleared. Reload the page after loading commercial SDKs before revealing sensitive values. Keep the host recovery route available. Saving atomically activates a new policy for new logins without restarting the host. Existing authenticated sessions remain valid. Outstanding CAPTCHA challenges, receipts and pending MFA from the prior policy are invalidated. Recovery codes can be generated after activation; a new set invalidates the previous one. Saved settings take precedence over environment defaults. Always keep `CAPTCHA_SETTINGS_DIR` pointing to the same volume on restart.
 
 Back up the directory as a unit while the host is stopped: `settings.sqlite` and `settings.key`. A missing key must be restored from backup; do not delete the key or database to work around a startup error. In a lockout, stop the host, restrict it to local access, and restore a known-good backup or use a deliberate host-only recovery procedure. Do not remove the settings directory configuration on a public server. This store is separate from the Plus project's database and is not an automatic migration.
 
@@ -76,6 +76,10 @@ Set `ELECTERM_WEB_DIR` to a built compatible checkout. Run `npm test` and `npm r
 ## License and credits
 
 MIT, preserving the original Electerm MFA example license. The local Tianai browser SDK retains its upstream license in [assets/tianai/LICENSE](assets/tianai/LICENSE). The original authentication contribution was [electerm-web#39](https://github.com/electerm/electerm-web/pull/39); the official extension API was introduced in [#41](https://github.com/electerm/electerm-web/pull/41).
+
+## v0.5.5 — Individual hidden-field viewing
+
+All previously hidden configured fields remain hidden by default. Use the shared current administrator password to view or copy a single field. Deployment settings remain read-only. The new endpoint accepts only explicitly allowed field names, checks the host session, origin, password and current revision, applies the existing rate limit and records a value-free audit event. It never returns arbitrary process environment entries. Do not copy secrets to untrusted clipboards. The native commercial SDK trust boundary remains unchanged; reload after vendor tests.
 
 ## v0.5.4 — Global save and bilingual deployment help
 

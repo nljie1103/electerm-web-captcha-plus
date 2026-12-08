@@ -4,7 +4,7 @@
 
 基于官方 Electerm Web 登录扩展接口，将 Electerm Web Plus 的验证码能力拆分为独立扩展。保持原版登录页面和终端，不修改宿主认证源码，不包含多用户功能。
 
-**v0.5.4 开发预览版：同步 Plus .72 登录安全修复，保持独立轻量部署。**
+**v0.5.5 开发预览版：同步 Plus .72 登录安全修复，保持独立轻量部署。**
 
 支持字符验证码、ALTCHA、天爱、腾讯云、极验 GT4、Cloudflare Turnstile、hCaptcha、Google reCAPTCHA Enterprise，以及为官方示例保留的旧版滑块。
 
@@ -19,7 +19,7 @@
 停止宿主并备份配置后，在宿主同级目录执行：
 
 ```sh
-git clone --branch v0.5.4 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git && cd electerm-web-captcha-plus && npm ci --include=dev && node scripts/manage-host.js install /absolute/path/to/electerm-web
+git clone --branch v0.5.5 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git && cd electerm-web-captcha-plus && npm ci --include=dev && node scripts/manage-host.js install /absolute/path/to/electerm-web
 ```
 
 替换最后的路径为宿主实际目录。安装器仅在不存在 `config.js` 时创建注册文件；如果已有自定义配置，则保留原文件，并提示手动将扩展添加至现有数组。不要删除其他扩展：
@@ -31,7 +31,7 @@ export const extensions = [createExtension()]
 
 宿主保持 `ENABLE_AUTH=1`、私有强密码 `SERVER_PASS`、HTTPS 的 `PUBLIC_ORIGIN`，重启后登录并打开管理页。全部启动配置见 [.env.example](.env.example)。
 
-升级前停机、备份配置数据库与密钥，在原扩展目录执行 `git fetch --tags && git checkout v0.5.4 && npm ci --include=dev`，然后重启宿主。卸载执行 `node scripts/manage-host.js uninstall /absolute/path/to/electerm-web`，仅移除安装器生成的注册文件，自定义配置需要手动删除本扩展注册。数据库、密钥、终端数据全部保留。卸载后扩展认证不再生效，请保留宿主认证及受控访问，避免在公网直接操作。
+升级前停机、备份配置数据库与密钥，在原扩展目录执行 `git fetch --tags && git checkout v0.5.5 && npm ci --include=dev`，然后重启宿主。卸载执行 `node scripts/manage-host.js uninstall /absolute/path/to/electerm-web`，仅移除安装器生成的注册文件，自定义配置需要手动删除本扩展注册。数据库、密钥、终端数据全部保留。卸载后扩展认证不再生效，请保留宿主认证及受控访问，避免在公网直接操作。
 
 天爱为可选功能：安装扩展不再自动下载 Java。需要天爱时先安装 Java 21+ 或执行 `npm run setup` 准备校验过的私有运行时。内置 JAR 在启用或测试天爱时启动，不需要独立容器。字符与旧版滑块需要受支持的 canvas 二进制和字体。详见[天爱配置](services/tianai/README.md)。
 
@@ -41,11 +41,15 @@ export const extensions = [createExtension()]
 
 登录 Electerm Web 后，在支持新接口的宿主中点击 **设置 → 登录安全**，自动在新标签页打开独立后台，无需手动注册菜单。旧宿主仍可直接访问 `/captcha-settings/`；如果设置了 `BASE_PATH=/terminal`，则打开 `/terminal/captcha-settings/`。不需要第二套登录账号。
 
-后台支持多个验证码、内置天爱、IP 白名单、单 IP 临时封禁、全局暂停登录、厂商参数与已保存密钥查看、SMTP 实际发送测试、邮箱绑定、TOTP 绑定二维码、一次性恢复码、安全审计、独立验证码测试、配置检查及恢复上一版。商业验证码默认在管理页面加载官方原生 SDK，测试前提示信任风险；测试后应刷新页面再执行敏感操作。天爱仍使用受限本地 iframe，无额外隔离容器。配置格式检查不等于真实厂商验证。
+后台支持多个验证码、内置天爱、IP 白名单、单 IP 临时封禁、全局暂停登录、厂商参数与隐藏字段逐项查看、SMTP 实际发送测试、邮箱绑定、TOTP 绑定二维码、一次性恢复码、安全审计、独立验证码测试、配置检查及恢复上一版。商业验证码默认在管理页面加载官方原生 SDK，测试前提示信任风险；测试后应刷新页面再执行敏感操作。天爱仍使用受限本地 iframe，无额外隔离容器。配置格式检查不等于真实厂商验证。
 
-密钥加密保存，常规读取不返回原值；留空保持原值，可显式清除。已保存的商业厂商密钥只能在已登录且重新验证宿主密码后查看，操作记入审计。修改需重新输入当前登录密码，新绑定邮箱及 TOTP 需确认验证码。**保存后立即生效，无需重启宿主。** 已登录会话保持有效，旧验证码挑战、验证回执及未完成的二次验证失效。恢复码可在启用 TOTP 后生成。
+密钥加密保存，常规读取不返回原值；留空保持原值，可显式清除。原本隐藏的字段默认仍隐藏；已登录且重新验证宿主密码后，可逐项查看和复制部署参数、环境变量或网页保存的厂商密钥、SMTP 密码及 TOTP 密钥。查看记入不含原值的审计记录，30 秒后、切换栏目或窗口失焦时自动隐藏；剪贴板不会自动清空。商业 SDK 加载后须刷新页面才能继续敏感操作。修改需重新输入当前登录密码，新绑定邮箱及 TOTP 需确认验证码。**保存后立即生效，无需重启宿主。** 已登录会话保持有效，旧验证码挑战、验证回执及未完成的二次验证失效。恢复码可在启用 TOTP 后生成。
 
 请始终保留主机恢复权限，保持同一个配置目录持久挂载。停机备份整个目录（包括 `settings.sqlite` 和 `settings.key`）。密钥丢失时从备份恢复，不要直接删除数据库或在公网取消配置目录以绕过认证。本扩展的配置库与 Plus 独立，不会自动迁移旧库。
+
+## v0.5.5 — 隐藏字段逐项查看
+
+保持所有原本隐藏的字段默认隐藏，共用当前管理员密码按需查看单个字段并复制。部署参数仍为只读。查看接口限制固定字段白名单，校验宿主会话、请求来源、密码与配置版本，并保留限流及不含原值的审计记录；常规读取仍不返回隐藏值。商业验证码原生 SDK 的信任边界不变，测试后须刷新页面。
 
 ## v0.5.4 — 全局保存与双语变量说明
 
