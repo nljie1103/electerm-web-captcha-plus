@@ -13,6 +13,8 @@ import { configuredFieldValue } from './reveal-fields.js'
 import { sendSmtpTest, smtpFailure } from '../smtp.js'
 import { deploymentFieldStatus } from './deployment-fields.js'
 import { parseCaptchaTypes } from '../captcha/types.js'
+import { createReleaseChecker, currentVersion } from './updates.js'
+import { createUpdateQueue } from './update-queue.js'
 
 const route = '/captcha-settings'
 const files = Object.fromEntries(['native.html', 'native.js', 'native.css'].map(name => [name, fileURLToPath(new URL(name, import.meta.url))]))
@@ -55,6 +57,8 @@ export function mountSettings (app, requireSession, bootstrap, runtime, options 
   // Require the actual host process to use the same authentication settings.
   if (!['1','true'].includes(process.env.ENABLE_AUTH) || process.env.SERVER_PASS !== bootstrap.SERVER_PASS) throw new Error('Managed settings require matching host authentication')
   const dir = bootstrap.CAPTCHA_SETTINGS_DIR
+  const checkRelease = createReleaseChecker({fetchRelease:options.fetchRelease})
+  const updateQueue = createUpdateQueue(dir)
   const tests = new Map()
   const cancelled = new Map()
   const requestIdValid = id => typeof id === 'string' && /^[a-f0-9]{32}$/.test(id)
@@ -155,6 +159,19 @@ export function mountSettings (app, requireSession, bootstrap, runtime, options 
   app.get(route+'/api', ...protect, (req,res) => {
     let store
     try { store=open(); res.json(snapshot(store,req)) } catch { err(res,503,'storage-unavailable') } finally { store?.close() }
+  })
+  app.get(route+'/api/update', ...protect, async (_req,res) => {
+    try { res.json({...await checkRelease(),agent:updateQueue.status()}) }
+    catch { res.status(503).json({error:'release-unavailable',currentVersion}) }
+  })
+  app.get(route+'/api/update/status', ...protect, (_req,res) => res.json(updateQueue.status()))
+  app.post(route+'/api/update/start', ...protect, reauthorize, proofLimit, async (req,res) => {
+    if(req.body.backupConfirmed!==true)return err(res,400,'backup-required')
+    try{
+      const release=await checkRelease()
+      if(!release.updateAvailable||req.body.tag!==release.latest?.tag)return err(res,409,'no-stable-update')
+      return res.status(202).json(updateQueue.enqueue(release.latest.tag))
+    }catch{return err(res,503,'update-unavailable-or-busy')}
   })
   app.get(route+'/api/audit', ...protect, (req,res) => {
     let store

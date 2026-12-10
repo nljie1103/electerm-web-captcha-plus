@@ -1,6 +1,5 @@
 import React from './host.js'
-import CaptchaStatus from './captcha-status.jsx'
-import { useEffect, useRef, useState } from './host.js'
+import { useEffect, useRef } from './host.js'
 
 let loadingSdk
 function loadSdk () {
@@ -32,7 +31,6 @@ export default function GeeTestCaptcha ({ challenge, lang, disabled, onProof, on
   const root = useRef(null)
   const callbacks = useRef({ onProof, onError })
   callbacks.current = { onProof, onError }
-  const [loading, setLoading] = useState(true)
   useEffect(() => {
     let disposed = false
     let settled = false
@@ -41,7 +39,6 @@ export default function GeeTestCaptcha ({ challenge, lang, disabled, onProof, on
       if (disposed || settled) return
       settled = true
       clearTimeout(timer)
-      setLoading(false)
       callbacks.current.onError('challenge-error')
     }
     const timer = setTimeout(fail, 20000)
@@ -69,7 +66,6 @@ export default function GeeTestCaptcha ({ challenge, lang, disabled, onProof, on
         captcha.onReady(() => {
           if (disposed || settled) return
           clearTimeout(timer)
-          setLoading(false)
         })
         captcha.appendTo(root.current)
       })
@@ -82,7 +78,6 @@ export default function GeeTestCaptcha ({ challenge, lang, disabled, onProof, on
   }, [challenge, lang])
   return (
     <div className='plus-geetest-native' inert={disabled ? true : undefined}>
-      {loading && <CaptchaStatus type={'geetest'} lang={lang} state='loading' />}
       <div ref={root} />
     </div>
   )

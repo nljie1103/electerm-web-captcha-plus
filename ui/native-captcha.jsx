@@ -1,5 +1,4 @@
 import React from './host.js'
-import CaptchaStatus from './captcha-status.jsx'
 import { useEffect, useRef, useState } from './host.js'
 import { Button } from './host.js'
 import { turnstileSdkError } from './turnstile-errors.js'
@@ -77,7 +76,7 @@ export default function NativeCaptcha ({ challenge, lang, mode, disabled, onProo
     parent?.appendChild(host)
     const provider = challenge.type
     const fail = code => {
-      if (disposed || failed) return
+      if (disposed || failed || delivered) return
       failed = true
       setState('failed')
       callbacks.current.onError(provider === 'recaptcha'
@@ -96,14 +95,14 @@ export default function NativeCaptcha ({ challenge, lang, mode, disabled, onProo
       })
     }
     const expired = () => {
-      if (disposed || failed) return
-      if (!delivered && challenge.waiting && widget != null && typeof api.reset === 'function') {
+      if (disposed || failed || delivered) return
+      if (challenge.waiting && widget != null && typeof api.reset === 'function') {
         try { api.reset(widget); return } catch { /* report failure below */ }
       }
       fail(provider === 'turnstile' ? 'turnstile-expired' : undefined)
     }
     const proof = token => {
-      if (disposed || failed) return
+      if (disposed || failed || delivered) return
       if (typeof token !== 'string' || !token) return fail()
       delivered = true
       callbacks.current.onProof({ token })
@@ -163,7 +162,6 @@ export default function NativeCaptcha ({ challenge, lang, mode, disabled, onProo
   }, [challenge, lang, mode])
   return (
     <div className={'plus-native-captcha plus-native-' + challenge.type} inert={disabled ? true : undefined}>
-      {state === 'loading' && <CaptchaStatus type={challenge.type} lang={lang} state='loading' />}
       <div ref={root} hidden={state === 'failed'} className='plus-native-captcha-widget' />
       {state === 'failed' && <div className='plus-captcha-retry'><Button size='small' disabled={disabled} onClick={onRefresh}>{refreshLabel}</Button></div>}
     </div>

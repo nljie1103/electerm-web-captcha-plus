@@ -7,7 +7,7 @@
 Add CAPTCHA, multi-factor authentication and access controls
 to a self-hosted Electerm Web without replacing its terminal or patching its authentication source.
 
-[![Version](https://img.shields.io/badge/version-v0.5.8-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.5.8)
+[![Version](https://img.shields.io/badge/version-v0.5.9-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.5.9)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -28,6 +28,7 @@ to a self-hosted Electerm Web without replacing its terminal or patching its aut
 | Access controls | Trusted IP sources, allowlist, temporary IP bans and global login pause |
 | Security console | Bilingual UI, unified saving, independent tests and reauthenticated hidden-field viewing |
 | Persistence | Encrypted credentials, audit, configuration rollback and TOTP replay protection |
+| Online updates | Stable release checks, optional host updater and terminal fallback |
 | Installer | Source and standard official Docker Compose installation, upgrade, status and uninstall |
 
 The extension uses the official login extension API. It does not implement multi-user accounts or replace the terminal.
@@ -55,7 +56,7 @@ See the [provider credential guide](docs/providers.md) for commercial services.
 
 Tested host baseline: Electerm Web 6.3.6 (`0ea3040`). Native Settings navigation requires [PR #43](https://github.com/electerm/electerm-web/pull/43) (`f9bca38` or compatible later build); older compatible hosts retain direct URL access. Character images and legacy sliders require working canvas binaries and fonts.
 
-This is a development preview. Real official Docker 6.3.6 install, uninstall and upgrade startup checks passed; production and real commercial account acceptance are not complete.
+Stable versions are published through GitHub Releases. Real official Docker 6.3.6 install, uninstall and upgrade startup checks passed; commercial accounts still require provider-specific acceptance.
 
 ---
 
@@ -68,7 +69,7 @@ This is a development preview. Real official Docker 6.3.6 install, uninstall and
 After reviewing and trusting the [bootstrap script](bootstrap.sh), paste this single command in your server terminal (curl required):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.5.8/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.5.9/bootstrap.sh | bash
 ```
 
 The script fetches a pinned version, discovers compatible source hosts and official Compose projects, and opens the action menu directly when there is a unique match.
@@ -102,6 +103,8 @@ The installer preserves custom config.js. Register the actual extension entry in
 ## ⚙️ Usage and configuration
 
 Sign in to the official host and choose **Settings → Login Security**. The independent console opens in a new tab using the existing host session, without a second account. Older hosts use `/captcha-settings/` directly, prefixed by BASE_PATH when set.
+
+The **Online update** section checks stable releases. An independently configured host updater supports direct upgrades; see the [installation guide](docs/install.md#online-updates).
 
 The console is available even before CAPTCHA is enabled. Saved policy changes apply to new logins immediately without restarting; existing sessions remain valid, while old challenges, receipts and pending MFA are invalidated.
 

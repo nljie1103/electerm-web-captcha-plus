@@ -12,6 +12,7 @@ const paths = {
   sun: <><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M19 5l-1.5 1.5m-11 11L5 19"/></>,
   moon: <path d="M21 13a9 9 0 1 1-10-10 7 7 0 0 0 10 10Z"/>,
   refresh: <><path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5"/></>,
+  update: <><path d='M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5'/></>,
   key: <><circle cx="8" cy="9" r="4"/><path d="m11 12 9 9m-3-3 2-2m-5-1 2-2"/></>
 }
 export function Glyph({name,size=19}) {
@@ -23,7 +24,8 @@ export const sections = [
   ['mfa','Two-factor authentication','二次验证','Manage email, authenticator and recovery codes','管理邮箱、身份验证器与恢复码'],
   ['network','Access protection','访问防护','Manage trusted IP addresses and login limits','管理可信 IP 与登录失败限制'],
   ['audit','Audit & recovery','审计与恢复','Review security events and restore previous settings','查看安全事件与恢复历史配置'],
-  ['deployment','Deployment','部署环境','Inspect host settings and runtime status','查看主机配置与运行状态']
+  ['deployment','Deployment','部署环境','Inspect host settings and runtime status','查看主机配置与运行状态'],
+  ['update','Online update','在线更新','Check official extension releases','检查扩展正式版本']
 ]
 export function Overview({data,t,navigate}) {
   const policy=data.policy

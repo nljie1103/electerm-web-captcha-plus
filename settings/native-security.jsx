@@ -5,6 +5,7 @@ import { useState, useRef, useEffect } from 'react'
 import { Alert, Button, Checkbox, Collapse, Input, QRCode, Radio, Select, Space, Tag, Switch, Modal, Spin } from 'antd'
 import { Secret, TOTP } from 'otpauth'
 import NativeTest from './native-test.jsx'
+import UpdatePanel from './update-panel.jsx'
 import {Glyph, sections, Overview} from './console-ui.jsx'
 import { deploymentDescriptions } from './deployment-descriptions.js'
 
@@ -83,11 +84,13 @@ export default function SecuritySettings ({lang}) {
     }
     return fetch(path,{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
   }
+  const applySnapshot = snap => {
+    setData({...snap,policy:snap.settings,ipWhitelist:snap.ipStatus,tianaiService:snap.tianaiService})
+  }
   const load = async () => {
     const response = await request(url)
     if (!response.ok) throw new Error('load')
-    const snap=await response.json()
-    setData({...snap,policy:snap.settings,ipWhitelist:snap.ipStatus,tianaiService:snap.tianaiService})
+    applySnapshot(await response.json())
   }
   const run = async fn => {
     if (pending.current || nativeSdkLoaded) return
@@ -129,6 +132,7 @@ export default function SecuritySettings ({lang}) {
     return () => clearTimeout(timer)
   }, [revealed])
   const update = (key, value) => {
+    setMessage(previous => previous?.type === 'success' ? null : previous)
     if (key === 'ENABLE_EMAIL_2FA' || emailFields.some(([field]) => field === key)) {
       setEmailEnrollment(null)
       setEmailProof('')
@@ -154,7 +158,6 @@ export default function SecuritySettings ({lang}) {
   const saveBlock = !data || !dirty ? '' : nativeSdkLoaded
     ? t('Reload the page after commercial testing before making changes.', '商业验证码测试后请刷新页面再修改。')
     : restoreRequirements ? t('Complete or cancel the restore first.', '请先完成或取消配置恢复。')
-    : !password ? t('Enter your current login password below to save all changes.', '请在下方输入当前登录密码，即可一次保存所有修改。')
     : whitelistEnabled && (!ipSourceReady || !whitelistEntries.length) ? t('Complete the IP whitelist and trusted IP source in Access protection.', '请在访问防护中完善 IP 白名单和可信 IP 来源。')
     : selectedProviders.includes('tianai') && invalidTianai ? t('Select at least one Tianai verification type.', '请至少选择一种天爱验证码。')
     : mfaEnabled && policy.ENABLE_EMAIL_2FA !== '1' && policy.ENABLE_TOTP !== '1' ? t('Select at least one second factor.', '请选择至少一种二次验证方式。')
@@ -162,6 +165,8 @@ export default function SecuritySettings ({lang}) {
     : needsTotpProof && (!validTotpProof(totpProof) || (Object.hasOwn(patch, 'TOTP_SECRET') && !enrollmentUri)) ? t('Complete authenticator enrollment in Two-factor authentication.', '请在二次验证栏目完成身份验证器绑定。')
     : ''
   const canSave = !!data && dirty && !busy && !saveBlock
+  const saveHint = saveBlock || (dirty && !password
+    ? t('Enter your current login password below to save all changes.', '请在下方输入当前登录密码，即可一次保存所有修改。') : '')
   const resetField = key => {
     hideRevealed()
     if (emailFields.some(([field]) => field === key)) {
@@ -290,66 +295,73 @@ export default function SecuritySettings ({lang}) {
       </div>
     )
   }
-  const write = restore => run(async () => {
+  const write = restore => {
     if (!restore && !canSave) return
-    if (restore && !restoreRequirements) {
-      const check = await request(url + '/check','POST',{revision:data.revision,restore:true})
-      if (!check.ok) {
-        setMessage({type:'error',text:t('Cannot check previous settings. Verify your current password and revision.','无法检查历史配置，请核对当前密码和配置版本。')})
-        return
-      }
-      const requirements = await check.json()
-      if (requirements.emailConfirmation || requirements.totpConfirmation) {
-        clearDraft()
-        setRestoreRequirements(requirements)
-        return
-      }
-    }
-    // Keep server-side verification mandatory. When a new local QR secret is
-    // present, catch obvious typing errors before submitting the configuration.
-    if (!restore && needsTotpProof && enrollmentUri) {
-      const authenticator = new TOTP({ secret: Secret.fromBase32(patch.TOTP_SECRET.toUpperCase()), algorithm: 'SHA1', digits: 6, period: 30 })
-      if (authenticator.validate({ token: totpProof, window: 1 }) === null) {
-        setMessage({ type: 'error', text: t('The code does not match. Enter the current six-digit code and try again.', '验证码不匹配，请输入身份验证器当前的六位验证码后重试。') })
-        return
-      }
-    }
-    setRecoveryCodes([])
-    const response = await request(restore ? url + '/restore' : url, restore ? 'POST' : 'PUT', restore
-      ? { revision: data.revision,totpProof,emailEnrollmentId:emailEnrollment?.id,emailProof }
-      : {
-          revision: data.revision,
-          patch,
-          ...(totpProof ? { totpProof } : {}),
-          ...(needsEmailProof ? { emailEnrollmentId: emailEnrollment.id, emailProof } : {})
-        })
-    if (!response.ok) {
-      const messages = {
-        400: t('Invalid configuration. Check the fields and retry.', '配置不合法，请检查字段后重试。'),
-        401: t('Sign in again.', '请重新登录。'),
-        403: t('Request denied. Check the access origin and authentication configuration.', '请求被拒绝，请检查访问域名及认证配置。'),
-        409: t('Settings changed or no history is available. Reload settings.', '配置版本冲突或没有历史记录，请刷新配置。')
-      }
-      const detail = await response.json().catch(() => null)
-      setMessage({
-        type: 'error',
-        text: detail?.error === 'incorrect-password' ? t('Incorrect administrator password. Please try again.', '管理员密码不正确，请重新输入。')
-          : detail?.error === 'reauth-rate-limited' ? t('Too many authentication attempts. Try again in one minute.', '验证次数过多，请一分钟后重试。')
-          : detail?.error === 'invalid-ip-whitelist'
-          ? t('Invalid IP whitelist or missing trusted IP source. Check the addresses and server configuration.', 'IP 白名单地址或网段不合法，或服务器未配置可信 IP 来源，请检查后重试。')
-          : detail?.error === 'tianai-not-configured'
-            ? t('Tianai runtime unavailable. Check the built-in runtime or external service.', '天爱运行环境不可用，请检查内置组件或外部服务。')
-            : ['email-proof-required','email-confirmation-required'].includes(detail?.error)
-              ? t('Email verification is required or invalid. Check the code or resend. Restore cannot activate unverified email.', '邮箱验证码错误、过期或配置已改变，请重新发码验证。恢复旧版不能直接启用未经验证的邮箱。')
-              : detail?.error === 'totp-confirmation-required' ? t('Authenticator confirmation required. Check the six-digit code.','需要验证身份验证器，请检查六位动态码。') : messages[response.status] || t('Save failed.', '保存失败。')
-      })
+    if (!password) {
+      document.getElementById('global-admin-password')?.focus()
       return
     }
-    clearDraft()
-    setPassword('');setRecoveryProof('')
-    await load()
-    setMessage({ type: 'success', text: t('Saved and active. The next login uses the new policy.', '保存成功，配置已生效，下次登录立即使用新验证策略。') })
-  })
+    return run(async () => {
+      if (restore && !restoreRequirements) {
+        const check = await request(url + '/check','POST',{revision:data.revision,restore:true})
+        if (!check.ok) {
+          setMessage({type:'error',text:t('Cannot check previous settings. Verify your current password and revision.','无法检查历史配置，请核对当前密码和配置版本。')})
+          return
+        }
+        const requirements = await check.json()
+        if (requirements.emailConfirmation || requirements.totpConfirmation) {
+          clearDraft()
+          setRestoreRequirements(requirements)
+          return
+        }
+      }
+      // Keep server-side verification mandatory. When a new local QR secret is
+      // present, catch obvious typing errors before submitting the configuration.
+      if (!restore && needsTotpProof && enrollmentUri) {
+        const authenticator = new TOTP({ secret: Secret.fromBase32(patch.TOTP_SECRET.toUpperCase()), algorithm: 'SHA1', digits: 6, period: 30 })
+        if (authenticator.validate({ token: totpProof, window: 1 }) === null) {
+          setMessage({ type: 'error', text: t('The code does not match. Enter the current six-digit code and try again.', '验证码不匹配，请输入身份验证器当前的六位验证码后重试。') })
+          return
+        }
+      }
+      setRecoveryCodes([])
+      const response = await request(restore ? url + '/restore' : url, restore ? 'POST' : 'PUT', restore
+        ? { revision: data.revision,totpProof,emailEnrollmentId:emailEnrollment?.id,emailProof }
+        : {
+            revision: data.revision,
+            patch,
+            ...(totpProof ? { totpProof } : {}),
+            ...(needsEmailProof ? { emailEnrollmentId: emailEnrollment.id, emailProof } : {})
+          })
+      if (!response.ok) {
+        const messages = {
+          400: t('Invalid configuration. Check the fields and retry.', '配置不合法，请检查字段后重试。'),
+          401: t('Sign in again.', '请重新登录。'),
+          403: t('Request denied. Check the access origin and authentication configuration.', '请求被拒绝，请检查访问域名及认证配置。'),
+          409: t('Settings changed or no history is available. Reload settings.', '配置版本冲突或没有历史记录，请刷新配置。')
+        }
+        const detail = await response.json().catch(() => null)
+        setMessage({
+          type: 'error',
+          text: detail?.error === 'incorrect-password' ? t('Incorrect administrator password. Please try again.', '管理员密码不正确，请重新输入。')
+            : detail?.error === 'reauth-rate-limited' ? t('Too many authentication attempts. Try again in one minute.', '验证次数过多，请一分钟后重试。')
+            : detail?.error === 'invalid-ip-whitelist'
+            ? t('Invalid IP whitelist or missing trusted IP source. Check the addresses and server configuration.', 'IP 白名单地址或网段不合法，或服务器未配置可信 IP 来源，请检查后重试。')
+            : detail?.error === 'tianai-not-configured'
+              ? t('Tianai runtime unavailable. Check the built-in runtime or external service.', '天爱运行环境不可用，请检查内置组件或外部服务。')
+              : ['email-proof-required','email-confirmation-required'].includes(detail?.error)
+                ? t('Email verification is required or invalid. Check the code or resend. Restore cannot activate unverified email.', '邮箱验证码错误、过期或配置已改变，请重新发码验证。恢复旧版不能直接启用未经验证的邮箱。')
+                : detail?.error === 'totp-confirmation-required' ? t('Authenticator confirmation required. Check the six-digit code.','需要验证身份验证器，请检查六位动态码。') : messages[response.status] || t('Save failed.', '保存失败。')
+        })
+        return
+      }
+      // Use the authoritative committed revision returned by the save endpoint.
+      applySnapshot(await response.json())
+      clearDraft()
+      setPassword('');setRecoveryProof('')
+      setMessage({ type: 'success', text: t('Saved and active. The next login uses the new policy.', '保存成功，配置已生效，下次登录立即使用新验证策略。') })
+    })
+  }
   const sendBindingCode = () => run(async () => {
     const mailPatch = Object.fromEntries(emailFields.filter(([key]) => Object.hasOwn(patch, key)).map(([key]) => [key, patch[key]]))
     const response = await request(url + '/email-enrollment', 'POST', { revision: data.revision, patch: mailPatch,...(restoreRequirements?{restore:true}:{}) })
@@ -481,6 +493,7 @@ export default function SecuritySettings ({lang}) {
           {busy && !data && <div className='console-loading' role='status'><Spin/> {t('Loading security settings…', '正在加载安全设置…')}</div>}
           {data && (
             <>
+              {activeSection==='update'&&<UpdatePanel lang={lang} disabled={busy||nativeSdkLoaded||dirty} password={password} onPasswordRequired={()=>document.getElementById('global-admin-password')?.focus()} onAccepted={()=>{setPassword('');hideRevealed()}}/>}
               {activeSection==='overview'&&<><Overview data={data} t={t} navigate={navigate}/><Alert className='console-guidance' type='info' showIcon message={t('Changes apply to the next login immediately.', '保存后立即生效，下次登录采用新验证策略。')} description={t('Sensitive changes require the administrator password. New email and authenticator bindings require proof. Keep host recovery access.', '敏感操作需要当前管理员密码，新增邮箱及身份验证器绑定须验证。请保留主机恢复权限。')}/></>}
 
 
@@ -732,10 +745,10 @@ export default function SecuritySettings ({lang}) {
           <div className='plus-security-footer'>
             {data && <div className='console-global-auth'>
               <label htmlFor='global-admin-password'><Glyph name='key' size={16}/><span>{t('Current Electerm password','当前 Electerm 登录密码')}</span></label>
-              <Input.Password id='global-admin-password' aria-label={t('Current Electerm password','当前 Electerm 登录密码')} autoComplete='current-password' value={password} onChange={e=>{hideRevealed();setPassword(e.target.value)}} disabled={busy||nativeSdkLoaded} placeholder={t('Enter once for all sections','输入一次，适用于所有栏目')} />
-              <span className='plus-security-muted'>{t('Shared by all sections for saving and viewing hidden fields. Clear after saving; revealed values expire after 30 seconds.','所有栏目共用此密码，可一次保存全部草稿或查看隐藏字段；保存成功后清空密码，显示值30秒后隐藏。')}</span>
+              <Input.Password id='global-admin-password' aria-label={t('Current Electerm password','当前 Electerm 登录密码')} autoComplete='current-password' value={password} onChange={e=>{hideRevealed();setPassword(e.target.value)}} disabled={busy||nativeSdkLoaded} onPressEnter={()=>{if(canSave&&password)write(false)}} placeholder={t('Enter once for all sections','输入一次，适用于所有栏目')} />
+              <span className='plus-security-muted'>{t('Shared by all sections for saving and viewing hidden fields. After saving, enter the password again or press Save to focus this field; no page reload is required. Revealed values expire after 30 seconds.','所有栏目共用此密码，可一次保存全部草稿或查看隐藏字段；保存后清空密码；再次保存时点击保存即可定位密码框，无需刷新页面。显示值30秒后隐藏。')}</span>
             </div>}
-            {saveBlock && <div className='console-save-reason' role='status'>{saveBlock}</div>}
+            {saveHint && <div className='console-save-reason' role='status'>{saveHint}</div>}
             {message && <Alert type={message.type} showIcon message={message.text} />}
             <div className='plus-security-footer-row'>
               <span className='plus-security-muted'><span className={'console-dirty-dot '+(dirty?'dirty':'')}/>{dirty ? t('Unsaved changes · '+Object.keys(patch).length, '有未保存的修改 · '+Object.keys(patch).length) : t('No unsaved changes', '暂无未保存修改')}</span>

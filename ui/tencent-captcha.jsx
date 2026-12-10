@@ -1,6 +1,5 @@
 import React from './host.js'
-import CaptchaStatus from './captcha-status.jsx'
-import { useEffect, useRef, useState } from './host.js'
+import { useEffect, useRef } from './host.js'
 
 let loadingSdk
 let loadedRegion
@@ -32,7 +31,6 @@ function loadSdk (region) {
   return loadingSdk
 }
 export default function TencentCaptcha ({ challenge, lang, disabled, onProof, onError }) {
-  const [busy, setBusy] = useState(true)
   const root = useRef(null)
   const callbacks = useRef({ onProof, onError })
   callbacks.current = { onProof, onError }
@@ -43,12 +41,10 @@ export default function TencentCaptcha ({ challenge, lang, disabled, onProof, on
     const fail = code => {
       if (disposed || settled) return
       settled = true
-      setBusy(false)
       // Preserve the genuine provider error category without logging tickets.
       console.warn('[Tencent CAPTCHA]', code)
       callbacks.current.onError(code)
     }
-    setBusy(true)
     loadSdk(challenge.tencentRegion ?? 'cn').then(SDK => {
       if (disposed || !root.current) return
       widget = new SDK(root.current, challenge.captchaAppId, result => {
@@ -58,8 +54,7 @@ export default function TencentCaptcha ({ challenge, lang, disabled, onProof, on
           return fail(errorCode >= 1001 && errorCode <= 1099 && Number.isInteger(errorCode) ? 'tencent-' + errorCode : 'tencent-provider-error')
         }
         settled = true
-        setBusy(false)
-        callbacks.current.onProof({ ticket: result.ticket, randstr: result.randstr })
+          callbacks.current.onProof({ ticket: result.ticket, randstr: result.randstr })
       }, {
         type: 'embed',
         enableAutoCheck: false,
@@ -69,7 +64,6 @@ export default function TencentCaptcha ({ challenge, lang, disabled, onProof, on
       // show() is invoked, the native SDK owns its waiting UI and errors.
       // Never destroy an interactive widget because ready() has not fired.
       widget.show()
-      if (!disposed && !settled) setBusy(false)
     }).catch(err => fail(err.message === 'tencent-region-reload' ? err.message : 'tencent-1001'))
     return () => {
       disposed = true
@@ -78,7 +72,6 @@ export default function TencentCaptcha ({ challenge, lang, disabled, onProof, on
   }, [challenge, lang])
   return (
     <div className='plus-tencent-native' inert={disabled ? true : undefined}>
-      {busy && <CaptchaStatus type={'tencent'} lang={lang} state='loading' />}
       <div className='plus-tencent-embed' ref={root} />
     </div>
   )

@@ -1,6 +1,6 @@
 {
   "name": "electerm-web-captcha-plus",
-  "version": "0.5.8",
+  "version": "0.5.9",
   "private": true,
   "type": "module",
   "description": "Multi-provider CAPTCHA, email OTP and TOTP login extension for Electerm Web",
@@ -12,7 +12,7 @@
     "build": "esbuild form.jsx --bundle --minify --format=esm --outfile=form.js --loader:.css=text && esbuild settings/native-entry.jsx --bundle --minify --format=esm --outfile=settings/native.js --define:process.env.NODE_ENV=\\\"production\\\"",
     "prepare": "npm run build",
     "test": "node --test test/*.test.js",
-    "test:browser": "node --test test/browser.js",
+    "test:browser": "node --test test/browser.js test/browser-commercial.js",
     "setup": "node scripts/install-runtime.js",
     "test:runtime": "node test/runtime-lifecycle.js",
     "test:installer": "python3 -m unittest discover -s test -p 'test_*install*.py'"

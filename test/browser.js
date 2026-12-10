@@ -252,6 +252,31 @@ test('native host session opens visual settings, saves multiple providers and ac
   assert.equal(await page.getByRole('button',{name:'Copy CAPTCHA_SETTINGS_DIR',exact:true}).count(),0)
   await adminCredential.fill('')
   console.log('PASS individual field, incorrect password, clipboard, manual hide, blur and 30-second timeout')
+  // Multiple independent drafts must remain saveable on the same page.
+  await navigate('Access protection')
+  const repeatedSave=page.getByRole('button',{name:'Save settings',exact:true})
+  const ban=page.getByRole('switch',{name:'IP temporary ban',exact:true})
+  const initialRevision=(await(await page.request.get(base+'/captcha-settings/api')).json()).revision
+  const initialBan=await ban.getAttribute('aria-checked')
+  for(let i=1;i<=2;i++){
+    await ban.click()
+    assert.equal(await repeatedSave.isEnabled(),true)
+    await repeatedSave.click()
+    assert.equal(await adminCredential.evaluate(el=>document.activeElement===el),true)
+    await adminCredential.fill(password)
+    const result=page.waitForResponse(r=>r.url()===base+'/captcha-settings/api/save'&&r.request().method()==='POST')
+    if(i===2)await adminCredential.press('Enter')
+    else await repeatedSave.click()
+    const response=await result
+    assert.equal(response.status(),200)
+    assert.equal((await response.json()).revision,initialRevision+i)
+    await page.getByText('Saved and active. The next login uses the new policy.',{exact:true}).waitFor()
+    assert.equal(await adminCredential.inputValue(),'')
+    assert.equal(await repeatedSave.isDisabled(),true)
+  }
+  assert.equal(await ban.getAttribute('aria-checked'),initialBan)
+  console.log('PASS consecutive saves with new revisions and no page refresh')
+
 
   await navigate('CAPTCHA')
   const providerSelect=page.getByRole('combobox',{name:'CAPTCHA providers',exact:true})
@@ -260,8 +285,10 @@ test('native host session opens visual settings, saves multiple providers and ac
   await page.locator('.ant-select-dropdown:visible').getByText('ALTCHA proof of work',{exact:true}).click()
   await page.keyboard.press('Escape')
   await page.getByText('Enter your current login password below to save all changes.',{exact:true}).waitFor()
-  assert.equal(await page.getByRole('button',{name:'Save settings',exact:true}).isDisabled(),true)
+  assert.equal(await page.getByRole('button',{name:'Save settings',exact:true}).isEnabled(),true)
   const credential=page.getByLabel('Current Electerm password',{exact:true})
+  await page.getByRole('button',{name:'Save settings',exact:true}).click()
+  assert.equal(await credential.evaluate(el=>document.activeElement===el),true)
   await credential.fill(password)
   await navigate('Access protection')
   assert.equal(await credential.inputValue(),password)

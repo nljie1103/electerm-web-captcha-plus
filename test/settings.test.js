@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, readFile, stat, rename } from 'node:fs/promises'
+import { mkdtemp, rm, readFile, stat, rename, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
@@ -265,4 +265,32 @@ test('individual field viewing requires a current authenticated session, passwor
   assert.equal(JSON.stringify(audit).includes('fixture-saved-value'),false)
   assert.equal(JSON.stringify(audit).includes('fixture-environment-value'),false)
   assert.equal((await readFile(join(dir,'settings.sqlite'))).includes(Buffer.from('fixture-saved-value')),false)
+})
+
+
+test('online update is session protected, reauthenticated and pinned to the latest stable tag',async t=>{
+  const dir=await temporary(t)
+  const f=await fixture(t,dir,{fetchRelease:async()=>new Response(JSON.stringify({tag_name:'v99.0.0',draft:false,prerelease:false}))})
+  const endpoint='/captcha-settings/api/update'
+  assert.equal((await f.req(endpoint)).status,401)
+  const login=await f.req('/api/login',{password})
+  assert.equal(login.status,200);f.setCookie(login)
+  const first=await(await f.req(endpoint)).json()
+  assert.equal(first.latest.tag,'v99.0.0')
+  assert.equal(first.agent.available,false)
+  const queue=join(dir,'online-update')
+  await mkdir(queue,{mode:0o700})
+  await writeFile(join(queue,'status.json'),JSON.stringify({state:'idle',updatedAt:Date.now()}),{mode:0o600})
+  const body={tag:'v99.0.0',backupConfirmed:true,password}
+  assert.equal((await f.req(endpoint+'/start',body,{origin:'https://other.example'})).status,403)
+  assert.equal((await f.req(endpoint+'/start',{...body,password:'wrong'})).status,403)
+  assert.equal((await f.req(endpoint+'/start',{...body,backupConfirmed:false})).status,400)
+  assert.equal((await f.req(endpoint+'/start',{...body,tag:'v98.0.0'})).status,409)
+  const accepted=await f.req(endpoint+'/start',body)
+  assert.equal(accepted.status,202)
+  assert.equal((await accepted.json()).state,'queued')
+  assert.equal((await f.req(endpoint+'/start',body)).status,503)
+  const job=JSON.parse(await readFile(join(queue,'request.json'),'utf8'))
+  assert.equal(job.tag,'v99.0.0')
+  assert.deepEqual(Object.keys(job).sort(),['id','tag'])
 })
