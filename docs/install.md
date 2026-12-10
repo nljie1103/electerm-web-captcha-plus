@@ -3,7 +3,7 @@
 For a built Electerm Web with the official login extension API. Linux/macOS with Bash, Python 3, Git and tar are required. Source mode requires Node.js 24+ and npm; Docker mode uses Node inside the official image and requires Docker Engine, a compatible Compose v2+ CLI and Docker permissions. The installer does not install OS packages or elevate the build process. Managing systemd services may request sudo authorization.
 
 ```bash
-git clone --branch v0.6.0 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
+git clone --branch v0.6.1 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
 cd electerm-web-captcha-plus
 ```
 
@@ -14,7 +14,7 @@ Without `--version`, the installer uses its repository's committed HEAD, not unc
 Back up existing host data and keys first. Review and trust [bootstrap.sh](../bootstrap.sh). Run in an interactive terminal with curl, Git, Python 3, Bash and tar:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.0/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.1/bootstrap.sh | bash
 ```
 
 A uniquely detected compatible source host or official Compose project opens its action menu directly; registered extensions default to upgrade. Backup/restart confirmations default to Yes (back up first); entering n or closing input cancels. New installations default to Tianai Java, while upgrades inherit existing runtime files and skip setup when healthy. Ambiguous or missing paths require selection or input. Choose other to return to the deployment menu. A new deployment binds to localhost by default and stores a generated administrator password in a mode-0600 .env file. Use an HTTPS proxy for remote access. If discovery is ambiguous, enter the actual path. No OS dependency installation is performed.
@@ -22,7 +22,7 @@ A uniquely detected compatible source host or official Compose project opens its
 For noninteractive installation, pass explicit arguments after backup:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.0/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.1/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml
 ```
 
 ## Existing source host
@@ -45,7 +45,7 @@ The default installation directory is electerm-web-captcha-plus-installed beside
 
 ```bash
 ./install.sh source status --host /opt/electerm-web
-./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.6.0
+./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.6.1
 ./install.sh source uninstall --host /opt/electerm-web --stopped
 ```
 
@@ -73,7 +73,7 @@ Otherwise a recreated container will not load the extension. Do not use the over
 
 ```bash
 ./install.sh docker status --compose-file /opt/electerm/docker-compose.yml
-./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.6.0
+./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.6.1
 ./install.sh docker uninstall --compose-file /opt/electerm/docker-compose.yml
 ```
 

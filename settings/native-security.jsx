@@ -4,6 +4,7 @@ import { turnstileErrorText } from '../ui/turnstile-errors.js'
 import { useState, useRef, useEffect } from 'react'
 import { Alert, Button, Checkbox, Collapse, Input, QRCode, Radio, Select, Space, Tag, Switch, Modal, Spin } from 'antd'
 import { Secret, TOTP } from 'otpauth'
+import { newTotpSuffix, totpEnrollment } from './totp-label.js'
 import NativeTest from './native-test.jsx'
 import UpdatePanel from './update-panel.jsx'
 import {Glyph, sections, Overview} from './console-ui.jsx'
@@ -25,6 +26,7 @@ export default function SecuritySettings ({lang}) {
   const [revealed, setRevealed] = useState(null)
   const [patch, setPatch] = useState({})
   const [totpProof, setTotpProof] = useState('')
+  const [enrollmentSuffix, setEnrollmentSuffix] = useState('')
   const [showManualSecret, setShowManualSecret] = useState(false)
   const [recoveryCodes, setRecoveryCodes] = useState([])
   const [auditEntries, setAuditEntries] = useState(null)
@@ -47,12 +49,16 @@ export default function SecuritySettings ({lang}) {
     if (current) fetch('api/test/action',{method:'POST',credentials:'same-origin',cache:'no-store',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({...current,action:'cancel'})}).catch(()=>{})
   }
   const clearCaptchaTest = () => { cancelTest(); setCaptchaTest(null) }
-  const clearDraft = () => { setRestoreRequirements(null); setTestMessage(null); setEmailEnrollment(null); setEmailProof(''); setChooseMfa(false); hideRevealed(); setPatch({}); setTotpProof(''); setShowManualSecret(false); clearCaptchaTest() }
-  let enrollmentUri = ''
-  if (patch.TOTP_SECRET && patch.ENABLE_TOTP !== '0') {
+  const clearDraft = () => { setRestoreRequirements(null); setTestMessage(null); setEmailEnrollment(null); setEmailProof(''); setChooseMfa(false); hideRevealed(); setPatch({}); setTotpProof(''); setEnrollmentSuffix(''); setShowManualSecret(false); clearCaptchaTest() }
+  let enrollmentUri = '', enrollmentName = ''
+  if (patch.TOTP_SECRET && enrollmentSuffix && patch.ENABLE_TOTP !== '0') {
     try {
       const secret = Secret.fromBase32(patch.TOTP_SECRET.toUpperCase())
-      if (secret.buffer.byteLength >= 20) enrollmentUri = new TOTP({ issuer: 'Electerm Web Plus', label: 'Administrator', secret, algorithm: 'SHA1', digits: 6, period: 30 }).toString()
+      if (secret.buffer.byteLength >= 20) {
+        const enrollment=totpEnrollment(secret,window.location.hostname,enrollmentSuffix)
+        enrollmentUri=enrollment.uri
+        enrollmentName=enrollment.name
+      }
     } catch { /* Incomplete manual secret. */ }
   }
   const zh = lang === 'zh'
@@ -169,6 +175,7 @@ export default function SecuritySettings ({lang}) {
     ? t('Enter your current login password below to save all changes.', '请在下方输入当前登录密码，即可一次保存所有修改。') : '')
   const resetField = key => {
     hideRevealed()
+    if(key==='TOTP_SECRET')setEnrollmentSuffix('')
     if (emailFields.some(([field]) => field === key)) {
       setEmailEnrollment(null)
       setEmailProof('')
@@ -671,6 +678,7 @@ export default function SecuritySettings ({lang}) {
                       hideRevealed()
                       setTotpProof('')
                       setShowManualSecret(false)
+                      setEnrollmentSuffix(newTotpSuffix())
                       setPatch(previous => ({ ...previous, ENABLE_TOTP: '1', TOTP_SECRET: new Secret({ size: 20 }).base32 }))
                     }}
                   >{enrollmentUri ? t('Regenerate QR code', '重新生成二维码') : t('Generate enrollment QR code', '生成绑定二维码')}
@@ -684,6 +692,7 @@ export default function SecuritySettings ({lang}) {
                       id='plus-manual-totp' aria-label={t('Authenticator Base32 secret', '身份验证器 Base32 密钥')} autoComplete='new-password' value={patch.TOTP_SECRET || ''} disabled={busy} onChange={e => {
                         hideRevealed()
                         setTotpProof('')
+                        setEnrollmentSuffix(newTotpSuffix())
                         setPatch(previous => ({ ...previous, ENABLE_TOTP: '1', TOTP_SECRET: e.target.value.trim().toUpperCase() }))
                       }} placeholder={t('Enter a Base32 secret (at least 20 random bytes)', '请输入 Base32 密钥（至少20字节随机数据）')}
                     />
@@ -691,7 +700,7 @@ export default function SecuritySettings ({lang}) {
                 )}
                 {needsTotpProof && (
                   <div className='plus-security-enrollment'>
-                    {enrollmentUri && <div className='plus-security-qr'><h4>{t('1. Scan the QR code', '1. 扫描绑定二维码')}</h4><QRCode value={enrollmentUri} bgColor='#fff' color='#111' size={160} /></div>}
+                    {enrollmentUri && <div className='plus-security-qr'><h4>{t('1. Scan the QR code', '1. 扫描绑定二维码')}</h4><QRCode value={enrollmentUri} bgColor='#fff' color='#111' size={200} /><p className='plus-security-muted' data-testid='totp-enrollment-name' style={{overflowWrap:'anywhere'}}>{enrollmentName}</p></div>}
                     <div className='plus-security-enroll-form'>
                       <h4>{t('Confirm your authenticator', '输入动态验证码并确认绑定')}</h4>
                       <p className='plus-security-muted'>{t('Enter the current six-digit code from your authenticator.', '请输入扫码后身份验证器显示的当前六位验证码。')}</p>
