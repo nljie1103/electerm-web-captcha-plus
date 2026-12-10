@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 import repair_proxy as p
@@ -46,3 +47,30 @@ class ProxyRepairTests(unittest.TestCase):
         files=p.split_dump(data)
         self.assertEqual(files['/etc/nginx/sites-enabled/electerm'],VHOST)
         self.assertTrue(files['/etc/nginx/nginx.conf'].startswith('\nhttp'))
+
+    def test_recognized_active_layouts(self):
+        for main,site,layout in [
+            ('/etc/nginx/nginx.conf','/etc/nginx/sites-enabled/electerm','system'),
+            ('/www/server/nginx/conf/nginx.conf','/www/server/panel/vhost/nginx/electerm.example.conf','panel'),
+            ('/www/server/nginx/conf/nginx.conf','/www/server/nginx/conf/vhosts/electerm.conf','panel'),
+        ]:
+            with self.subTest(site=site),patch.object(p,'root_owned') as owned:
+                files={main:'http {}',site:VHOST}
+                self.assertEqual(p.config_layout(files,site),(layout,Path(site)))
+                self.assertEqual([c.args[0] for c in owned.call_args_list],[Path(main),Path(site)])
+                self.assertEqual(p.locate_route(files,'electerm.example',5577)[0],site)
+
+    def test_layout_rejects_unrelated_path_and_symlink_escape(self):
+        with patch.object(p,'root_owned'):
+            for main,site in [
+                ('/www/server/nginx/conf/nginx.conf','/tmp/electerm.conf'),
+                ('/etc/nginx/nginx.conf','/www/server/panel/vhost/nginx/electerm.conf'),
+                ('/opt/nginx/conf/nginx.conf','/opt/nginx/conf/electerm.conf'),
+                ('/www/server/nginx/conf/nginx.conf','/www/server/panel/vhost/nginx-other/electerm.conf'),
+            ]:
+                with self.subTest(site=site),self.assertRaises(m.InstallError):
+                    p.config_layout({main:'http {}',site:VHOST},site)
+            site='/www/server/panel/vhost/nginx/electerm.conf'
+            main='/www/server/nginx/conf/nginx.conf'
+            with patch.object(Path,'resolve',lambda path:Path('/tmp/escape.conf') if str(path)==site else path):
+                with self.assertRaises(m.InstallError):p.config_layout({main:'http {}',site:VHOST},site)
