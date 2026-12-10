@@ -5,7 +5,8 @@ import { realpathSync, existsSync } from 'node:fs'
 import { openSecurityStore, managedSecurityFields, validate } from './store.js'
 import { createEmailEnrollment, needsEmailEnrollment } from './email-enrollment.js'
 import { createLoginMfa, createTotp } from '../login-mfa.js'
-import { Secret, TOTP } from 'otpauth'
+import { Secret } from 'otpauth'
+import { enrollmentHostname, totpEnrollment } from './totp-label.js'
 import QRCode from 'qrcode'
 import { loginGuardDefaults } from './login-guard.js'
 import { credentialStatus, savedCommercialCredentials } from './credential-status.js'
@@ -285,8 +286,8 @@ export function mountSettings (app, requireSession, bootstrap, runtime, options 
   app.post(route+'/api/seed', ...protect, reauthorize, proofLimit, async (req,res) => {
     try {
       const secret = new Secret({size:20})
-      const uri = new TOTP({issuer:'Electerm Web',label:'Administrator',secret,algorithm:'SHA1',digits:6,period:30}).toString()
-      res.json({secret:secret.base32,qr:await QRCode.toDataURL(uri,{width:200,margin:2})})
+      const {name,uri}=totpEnrollment(secret,enrollmentHostname(bootstrap.PUBLIC_ORIGIN,req.headers.host))
+      res.json({secret:secret.base32,name,qr:await QRCode.toDataURL(uri,{width:200,margin:2})})
     } catch {err(res,503,'qr-unavailable')}
   })
   app.post(route+'/api/check', ...protect, reauthorize, (req,res) => {
