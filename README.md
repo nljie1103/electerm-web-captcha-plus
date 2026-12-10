@@ -7,7 +7,7 @@
 面向自托管 Electerm Web 的部署管理员，
 在保留官方终端与登录界面的同时，按需增加验证码、二次验证和访问防护。
 
-[![Version](https://img.shields.io/badge/version-v0.5.7-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.5.7)
+[![Version](https://img.shields.io/badge/version-v0.5.8-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.5.8)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -71,10 +71,10 @@
 确认信任本项目的 [安装脚本](bootstrap.sh) 后，在服务器终端复制以下一条命令（需要 curl）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.5.7/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.5.8/bootstrap.sh | bash
 ```
 
-自动下载固定版本、检测常见宿主路径和 Compose 项目，并显示交互菜单：
+自动下载固定版本、检测常见宿主路径和官方 Compose 项目；唯一匹配时直接进入操作菜单，存在歧义时才显示部署选择：
 
 | 选项 | 用途 |
 |:---|:---|
@@ -82,7 +82,7 @@ curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus
 | 2 | 已有源码宿主：安装、升级、查询、卸载 |
 | 3 | 全新 Docker 部署：官方镜像、独立数据卷、自动生成管理员密码 |
 
-新部署默认监听 `127.0.0.1:8082`，密码保存在新部署目录的私有 `.env` 文件中；通过 HTTPS 反向代理远程访问。已有服务需先确认备份及允许停启；不会自动提权、安装系统依赖或覆盖自定义配置。
+新部署默认监听 `127.0.0.1:8082`，密码保存在新部署目录的私有 `.env` 文件中；通过 HTTPS 反向代理远程访问。已有服务需先确认备份及允许停启；不会以 root 运行构建、安装系统依赖或覆盖自定义配置；systemd 停启可能需要 sudo 授权。
 
 已有 Compose 服务须使用持久化 `/home/electerm/data` 和对应的 DB_PATH，后续手动操作须附加生成的 override。直接 docker run 和复杂自定义配置需人工适配。无交互终端时可传入明确参数，详见 [安装指南](docs/install.zh-CN.md)。
 

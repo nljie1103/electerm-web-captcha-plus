@@ -1,27 +1,27 @@
 # 安装管理器
 
-适用于已构建、支持登录扩展接口的 Electerm Web（Node.js 24+，Linux/macOS）。Docker 模式使用官方镜像内的 Node.js，不要求宿主另装 Node.js。需要 Bash、Python 3、Git、tar；Docker 模式需要 Docker Engine、Compose v2 或兼容的新版本以及当前用户的 Docker 权限。安装器不自动获取 root 权限、不自动安装系统组件。
+适用于已构建、支持登录扩展接口的 Electerm Web（Node.js 24+，Linux/macOS）。Docker 模式使用官方镜像内的 Node.js，不要求宿主另装 Node.js。需要 Bash、Python 3、Git、tar；Docker 模式需要 Docker Engine、Compose v2 或兼容的新版本以及当前用户的 Docker 权限。安装器不以 root 运行构建或安装、不自动安装系统组件；管理 systemd 服务时仅对停启命令申请 sudo 授权。
 
 ## 一键安装
 
 先备份现有宿主数据与密钥，确认信任 [bootstrap.sh](../bootstrap.sh)。在有交互终端且已安装 curl、Git、Python 3、Bash、tar 的服务器上执行：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.5.7/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.5.8/bootstrap.sh | bash
 ```
 
-根据菜单选择已有 Compose、已有源码或新建 Docker。全新部署默认只监听本机，随机管理员密码保存在权限 0600 的 .env 文件中；需要远程访问时配置 HTTPS 反向代理。没有合适的自动检测结果时输入实际路径。脚本不会安装系统依赖或自动提权。
+唯一识别到官方 Compose 或源码宿主时直接进入操作菜单，已注册的扩展默认升级；路径不唯一或检测失败时才选择或输入。选择 other 可返回部署方式菜单。全新部署默认只监听本机，随机管理员密码保存在权限 0600 的 .env 文件中；需要远程访问时配置 HTTPS 反向代理。没有合适的自动检测结果时输入实际路径。脚本不会安装系统依赖，也不会以 root 运行构建。
 
 无交互终端可向 bootstrap 传入参数，例如已备份的标准 Compose 安装：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.5.7/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.5.8/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml
 ```
 
 ## 下载安装管理器
 
 ```bash
-git clone --branch v0.5.7 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
+git clone --branch v0.5.8 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
 cd electerm-web-captcha-plus
 ```
 
@@ -37,7 +37,7 @@ cd electerm-web-captcha-plus
 ./install.sh source install --host /opt/electerm-web --stopped
 ```
 
-如果宿主由 systemd 管理，可以显式指定真实服务名，安装器会在构建完成后停止、注册并重新启动该服务：
+交互安装会从 systemd 的 WorkingDirectory 和 ExecStart 匹配宿主；唯一匹配自动使用，未知启动包装器或多服务时请手动指定。构建完成后，仅对停启服务申请 sudo 授权，通常复用一次密码验证（授权过期或系统策略限制时可能再次验证）。也可显式指定真实服务名：
 
 ```bash
 ./install.sh source install --host /opt/electerm-web --systemd electerm-web.service
@@ -47,7 +47,7 @@ cd electerm-web-captcha-plus
 
 ```bash
 ./install.sh source status --host /opt/electerm-web
-./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.5.7
+./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.5.8
 ./install.sh source uninstall --host /opt/electerm-web --stopped
 ```
 
@@ -75,7 +75,7 @@ docker compose -f docker-compose.yml -f .captcha-plus-electerm-web/compose.overr
 
 ```bash
 ./install.sh docker status --compose-file /opt/electerm/docker-compose.yml
-./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.5.7
+./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.5.8
 ./install.sh docker uninstall --compose-file /opt/electerm/docker-compose.yml
 ```
 

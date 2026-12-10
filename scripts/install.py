@@ -64,7 +64,7 @@ def detect_host(explicit):
         require(host_ok(host), 'Not a compatible Electerm Web source directory: ' + str(host))
         return host
     candidates = {p.resolve() for p in (
-        Path.cwd(), Path.cwd() / 'electerm-web', ROOT.parent / 'electerm-web',
+        Path.cwd(), Path.cwd() / 'electerm-web', Path.home() / 'electerm-web', ROOT.parent / 'electerm-web',
         Path('/opt/electerm-web'), Path('/app/electerm-web')
     ) if host_ok(p)}
     require(len(candidates) == 1, 'Cannot uniquely detect Electerm Web. Specify --host /path/to/electerm-web.')
@@ -171,6 +171,51 @@ def version(path):
     return json.loads((path/'package.json').read_text())['version']
 
 
+class SystemdControl:
+    """Authorize only service management, not npm or the installer itself."""
+    def __init__(self, unit):
+        require(re.fullmatch(r'[A-Za-z0-9_.@-]+\.service',unit) and not unit.startswith('-'),
+                'Specify a systemd .service unit name.')
+        self.unit=unit
+        self.binary=shutil.which('systemctl')
+        require(self.binary, 'systemctl not found; stop manually and use --stopped.')
+        self.sudo=None
+        self.passwordless=False
+        if os.geteuid()!=0:
+            self.sudo=shutil.which('sudo')
+            require(self.sudo, 'sudo not found; stop manually and use --stopped.')
+            # Some NOPASSWD policies authorize specific commands but reject
+            # sudo -v (e.g. verifypw=all). Inspect exact command permissions.
+            self.passwordless=all(self.no_password(action) for action in ('stop','start'))
+            if not self.passwordless:
+                run(self.sudo,'-v')
+            for action in ('stop','start'):
+                run(self.sudo,'-n','-l','--',self.binary,action,self.unit,capture=True)
+
+    def no_password(self, action):
+        result=subprocess.run([self.sudo,'-n','-ll','--',self.binary,action,self.unit],
+                              stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,
+                              env={**os.environ,'LC_ALL':'C'})
+        if result.returncode:
+            return False
+        # Require every matching entry to explicitly mark !authenticate.
+        entries=re.split(r'^Sudoers entry:',result.stdout,flags=re.M)[1:]
+        return bool(entries) and all(
+            any('!authenticate' in line.split(':',1)[1].replace(',',' ').split()
+                for line in entry.splitlines() if line.strip().startswith('Options:'))
+            for entry in entries)
+
+    def command(self, action):
+        if self.sudo:
+            # Refresh the existing timestamp; ask again only if it expired.
+            if not self.passwordless and subprocess.run([self.sudo,'-n','-v'],stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL).returncode:
+                run(self.sudo,'-v')
+            run(self.sudo,'-n','--',self.binary,action,self.unit)
+        else:
+            run(self.binary,action,self.unit)
+
+
 def source(args):
     check_node()
     host=detect_host(args.host)
@@ -197,16 +242,17 @@ def source_locked(args,host,destination):
         return
     require(args.systemd or args.stopped, 'Stop the host first and pass --stopped, or specify --systemd UNIT.')
     if args.systemd:
-        require(re.fullmatch(r'[A-Za-z0-9_.@-]+\.service',args.systemd), 'Specify a systemd .service unit name.')
+        require(re.fullmatch(r'[A-Za-z0-9_.@-]+\.service',args.systemd) and not args.systemd.startswith('-'), 'Specify a systemd .service unit name.')
     if args.action == 'uninstall':
         require(managed(destination),'No installer-managed extension to unregister.')
-        if args.systemd:
-            run('systemctl','stop',args.systemd)
+        control=SystemdControl(args.systemd) if args.systemd else None
+        if control:
+            control.command('stop')
         try:
             register('uninstall')
         finally:
-            if args.systemd:
-                run('systemctl','start',args.systemd)
+            if control:
+                control.command('start')
         print('Code and security database retained.')
         return
     check_source_auth(host,args.auth_configured)
@@ -220,15 +266,17 @@ def source_locked(args,host,destination):
     backup=None
     swapped=False
     stopped=False
+    control=None
     try:
         if args.systemd:
-            run('systemctl','stop',args.systemd)
+            control=SystemdControl(args.systemd)
+            control.command('stop')
             stopped=True
         backup=activate(stage,destination)
         swapped=True
         register('install')
-        if args.systemd:
-            run('systemctl','start',args.systemd)
+        if control:
+            control.command('start')
     except BaseException:
         if swapped:
             if not backup:
@@ -236,7 +284,7 @@ def source_locked(args,host,destination):
                 except Exception: pass
             restore(destination,backup)
         if stopped:
-            run('systemctl','start',args.systemd)
+            control.command('start')
         raise
     finally:
         if stage.exists(): shutil.rmtree(stage)

@@ -7,7 +7,7 @@
 Add CAPTCHA, multi-factor authentication and access controls
 to a self-hosted Electerm Web without replacing its terminal or patching its authentication source.
 
-[![Version](https://img.shields.io/badge/version-v0.5.7-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.5.7)
+[![Version](https://img.shields.io/badge/version-v0.5.8-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.5.8)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -68,10 +68,10 @@ This is a development preview. Real official Docker 6.3.6 install, uninstall and
 After reviewing and trusting the [bootstrap script](bootstrap.sh), paste this single command in your server terminal (curl required):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.5.7/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.5.8/bootstrap.sh | bash
 ```
 
-The script fetches a pinned version, discovers common host paths and Compose projects, and opens an interactive menu.
+The script fetches a pinned version, discovers compatible source hosts and official Compose projects, and opens the action menu directly when there is a unique match.
 
 | Option | Purpose |
 |:---|:---|
@@ -79,7 +79,7 @@ The script fetches a pinned version, discovers common host paths and Compose pro
 | 2 | Existing source host: install, upgrade, status, uninstall |
 | 3 | New Docker deployment: official image, independent data volume, generated administrator password |
 
-New deployments bind to `127.0.0.1:8082` by default and store the generated password in a private `.env` file. Use an HTTPS reverse proxy for remote access. Existing services require backup and restart confirmation; the installer does not elevate privileges, install OS dependencies or overwrite custom configuration.
+New deployments bind to `127.0.0.1:8082` by default and store the generated password in a private `.env` file. Use an HTTPS reverse proxy for remote access. Existing services require backup and restart confirmation; the installer does not elevate the build process, install OS dependencies or overwrite custom configuration; systemd management may request sudo authorization.
 
 Existing Compose deployments require persistent `/home/electerm/data` and matching DB_PATH. Include the generated override in subsequent manual Compose operations. Standalone docker run and complex configurations require manual integration. For noninteractive deployments, pass explicit arguments as described in the [installation guide](docs/install.md).
 

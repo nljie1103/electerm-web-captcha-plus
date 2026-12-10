@@ -70,6 +70,35 @@ class InstallTests(unittest.TestCase):
             with self.assertRaises(m.InstallError):
                 with m.operation_lock(lock): pass
 
+    def test_systemd_single_authorization(self):
+        with patch.object(m.os,'geteuid',return_value=1000), patch.object(m.shutil,'which',side_effect=lambda name:'/usr/bin/'+name), patch.object(m,'run') as run, patch.object(m.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='')):
+            ctl=m.SystemdControl('electerm-web.service')
+            ctl.command('stop')
+            ctl.command('start')
+            commands=[call.args for call in run.call_args_list]
+            self.assertEqual(commands.count(('/usr/bin/sudo','-v')),1)
+            self.assertIn(('/usr/bin/sudo','-n','--','/usr/bin/systemctl','stop','electerm-web.service'),commands)
+            self.assertIn(('/usr/bin/sudo','-n','--','/usr/bin/systemctl','start','electerm-web.service'),commands)
+
+    def test_systemd_passwordless_policy_skips_validation(self):
+        listing='Sudoers entry: /etc/sudoers.d/example\n    Options: !authenticate\n'
+        with patch.object(m.os,'geteuid',return_value=1000), patch.object(m.shutil,'which',side_effect=lambda name:'/usr/bin/'+name), patch.object(m,'run') as run, patch.object(m.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout=listing)):
+            ctl=m.SystemdControl('electerm-web.service')
+            ctl.command('stop')
+            ctl.command('start')
+            self.assertTrue(ctl.passwordless)
+            self.assertNotIn(('/usr/bin/sudo','-v'),[call.args for call in run.call_args_list])
+
+    def test_systemd_root_no_sudo(self):
+        with patch.object(m.os,'geteuid',return_value=0), patch.object(m.shutil,'which',return_value='/usr/bin/systemctl'), patch.object(m,'run') as run:
+            ctl=m.SystemdControl('electerm-web.service')
+            ctl.command('stop')
+            run.assert_called_once_with('/usr/bin/systemctl','stop','electerm-web.service')
+
+    def test_systemd_rejects_option_as_unit(self):
+        with self.assertRaises(m.InstallError):
+            m.SystemdControl('--bad.service')
+
     def service(self):
         return {'image':'zxdong262/electerm-web:6.3.6','environment':{'ENABLE_AUTH':'1','SERVER_PASS':'fixture-only','DB_PATH':m.DATA},'volumes':[{'type':'volume','source':'data','target':m.DATA}]}
 
