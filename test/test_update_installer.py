@@ -73,5 +73,28 @@ class UpdateAgentTests(unittest.TestCase):
             self.assertEqual(con.execute('select value from sample').fetchone(),(42,))
         self.assertEqual((backup/'settings.sqlite').stat().st_mode&0o777,0o600)
 
+    def test_repair_fixed_action_and_authorization(self):
+        def publish(**extra):
+            path=self.queue/'request.json'
+            path.write_text(json.dumps({'id':'a'*36,'action':'repair-ip',**extra}))
+            path.chmod(0o600)
+        command=['source','upgrade']
+        with patch.object(a,'upgrade') as upgrade:
+            repair=__import__('unittest.mock',fromlist=['Mock']).Mock()
+            publish(domain='other.example')
+            self.assertEqual(a.process_request(self.queue,self.root,self.dest,command,upgrade,repair,'fixture.example')[0],'failed')
+            repair.assert_not_called()
+            publish()
+            self.assertEqual(a.process_request(self.queue,self.root,self.dest,command,upgrade,repair)[0],'failed')
+            repair.assert_not_called()
+            publish()
+            self.assertEqual(a.process_request(self.queue,self.root,self.dest,command,upgrade,repair,'fixture.example'),('succeeded',None))
+            repair.assert_called_once()
+            self.assertEqual(repair.call_args.args[:3],(self.root,self.dest,command))
+            status=json.loads((self.queue/'status.json').read_text())
+            self.assertEqual(status['operation'],'repair-ip')
+            self.assertEqual(status['repairDomain'],'fixture.example')
+            upgrade.assert_not_called()
+
 
 if __name__=='__main__':unittest.main()

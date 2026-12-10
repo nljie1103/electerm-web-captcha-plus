@@ -8,6 +8,7 @@ import { newTotpSuffix, totpEnrollment } from './totp-label.js'
 import NativeTest from './native-test.jsx'
 import IsolatedTest from './isolated-test.jsx'
 import UpdatePanel from './update-panel.jsx'
+import ProxyRepairPanel from './proxy-repair-panel.jsx'
 import {Glyph, sections, Overview} from './console-ui.jsx'
 import { deploymentDescriptions } from './deployment-descriptions.js'
 
@@ -35,7 +36,6 @@ export default function SecuritySettings ({lang}) {
   const [testProvider, setTestProvider] = useState('')
   const [testMessage, setTestMessage] = useState(null)
   const [busy, setBusy] = useState(false)
-  const [showIpRepair,setShowIpRepair]=useState(false)
   const [message, setMessage] = useState(null)
   const pending = useRef(false)
   const revealEpoch = useRef(0)
@@ -151,7 +151,7 @@ export default function SecuritySettings ({lang}) {
   const whitelistEnabled = policy.ENABLE_IP_WHITELIST === '1'
   const whitelistEntries = (policy.IP_WHITELIST || '').split(',').filter(Boolean)
   const repairDomain=window.location.hostname
-  const repairCommand=window.location.protocol==='https:'&&/^[a-z0-9.-]+$/.test(repairDomain)&&/^[0-9]+\.[0-9]+\.[0-9]+$/.test(data?.extensionVersion||'')? 'curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v'+data.extensionVersion+'/bootstrap.sh | bash -s -- source repair-ip --domain '+repairDomain:''
+  const repairCommand=window.location.protocol==='https:'&&/^[a-z0-9.-]+$/.test(repairDomain)&&/^[0-9]+\.[0-9]+\.[0-9]+$/.test(data?.extensionVersion||'')? 'curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v'+data.extensionVersion+'/bootstrap.sh | bash -s -- source authorize-repair --domain '+repairDomain:''
   const ipSourceReady = data?.ipWhitelist?.source !== 'disabled' && !!data?.ipWhitelist
   const selectedProviders = (policy.CAPTCHA_TYPE || 'none').split(',').filter(p => p !== 'none')
   const commercialTest = (testProvider ? [testProvider] : (data?.policy?.CAPTCHA_TYPE || 'none').split(',')).some(p=>['tencent','geetest','turnstile','hcaptcha','recaptcha'].includes(p))
@@ -516,12 +516,7 @@ export default function SecuritySettings ({lang}) {
                 </Space>
                 {data.ipWhitelist?.authenticatedProxy&&data.ipWhitelist?.currentIp&&<p className='plus-security-muted'>{t('Confirm this is your own client egress IP, not a shared CDN or upstream proxy, before adding it.','添加前请确认这是自己的客户端出口 IP，而不是 CDN 或其他用户共用的上游代理地址。')}</p>}
                 {!ipSourceReady && <Alert type='warning' showIcon message={t('Trusted IP source is not configured', '服务器尚未配置可信 IP 来源')} description={t('The whitelist can be saved but cannot be enabled until direct access or a trusted reverse proxy is configured on the host.', '可以先保存名单，但启用前必须在主机配置直连或可信反向代理。不能直接信任端口穿透传入的 IP 请求头。')} />}
-                {!data.ipWhitelist?.currentIp&&<Alert type='info' showIcon message={t('Reverse proxy IP repair','反向代理 IP 一键修复')} description={<div>
-                  <p>{t('Connection peer: ','当前连接来源：')}{data.ipWhitelist?.peer||'-'} · {t('No IP is trusted until the proxy is configured.','尚未确认真实客户端 IP。')}</p>
-                  <p>{t('For a local Nginx reverse proxy and systemd source host, run the repair on the host once. It verifies the proxy route, installs a private proxy proof, backs up configuration and restarts only the selected service. No whitelist is enabled automatically.','本机 Nginx + systemd 源码部署可在宿主执行一次修复：核对代理路由、配置私有代理校验、备份并重启指定服务。不会自动启用白名单。')}</p>
-                  {repairCommand&&<Button size='small' onClick={()=>setShowIpRepair(v=>!v)}>{t('One-command repair','一键修复命令')}</Button>}
-                  {showIpRepair&&repairCommand&&<><Input.TextArea readOnly value={repairCommand} autoSize onFocus={e=>e.target.select()}/><Button size='small' onClick={async()=>{try{await navigator.clipboard.writeText(repairCommand);setMessage({type:'success',text:t('Command copied','修复命令已复制')})}catch{setMessage({type:'info',text:t('Select and copy the command above','请选中上方命令并复制')})}}}>{t('Copy command','复制命令')}</Button></>}
-                </div>}/>}
+                {activeSection==='network'&&<ProxyRepairPanel lang={lang} disabled={busy||dirty} password={password} ip={data.ipWhitelist?.currentIp} peer={data.ipWhitelist?.peer} command={repairCommand} onPasswordRequired={()=>document.getElementById('global-admin-password')?.focus()} onAccepted={()=>{setPassword('');hideRevealed()}} onRefresh={load}/>}
                 <div className='plus-security-field'>
                   <label htmlFor='plus-ip-whitelist'>{t('Allowed IP addresses or networks', '白名单 IP 地址或网段')}</label>
                   <Input.TextArea id='plus-ip-whitelist' aria-label={t('Allowed IP addresses or networks', '白名单 IP 地址或网段')} autoSize={{ minRows: 3, maxRows: 8 }} maxLength={4096} disabled={busy} value={policy.IP_WHITELIST || ''} onChange={e => update('IP_WHITELIST', e.target.value.replace(/[\r\n]+/g, ','))} placeholder={t('203.0.113.10, 2001:db8::10, 198.51.100.0/24', '例如：203.0.113.10, 2001:db8::10, 198.51.100.0/24')} />

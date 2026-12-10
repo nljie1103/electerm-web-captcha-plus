@@ -547,8 +547,8 @@ def docker_locked(args,path,cmd,name,service,home):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode',choices=['source','docker'])
-    parser.add_argument('action',choices=['install','upgrade','status','uninstall','repair-ip'])
-    parser.add_argument('--domain',help='Exact public hostname for local Nginx IP repair')
+    parser.add_argument('action',choices=['install','upgrade','status','uninstall','repair-ip','authorize-repair'])
+    parser.add_argument('--domain',help='Exact public hostname for local Nginx IP repair or one-time web authorization')
     parser.add_argument('--version',help='Exact release tag; default: current checkout HEAD')
     parser.add_argument('--tianai',action='store_true',help='Prepare optional Java runtime; existing private runtime is inherited')
     parser.add_argument('--online-update',action='store_true',help='Configure the persistent host updater')
@@ -563,6 +563,21 @@ def main():
     parser.add_argument('--project-name')
     args=parser.parse_args()
     try:
+        if args.action=='authorize-repair':
+            require(args.mode=='source' and args.domain,'Specify source authorize-repair --domain your.public.domain')
+            from quick_install import systemd_candidates
+            from provision_updater import provision
+            from proxy_web import configure
+            args.host=str(detect_host(args.host))
+            if not args.systemd:
+                units=systemd_candidates(Path(args.host))
+                require(len(units)==1,'Specify --systemd for the exact source service')
+                args.systemd=units[0]
+            destination=Path(args.extension_dir).expanduser().absolute() if args.extension_dir else Path(args.host).parent/'electerm-web-captcha-plus-installed'
+            require(managed(destination) and tuple(map(int,version(destination).split('.')))>=(0,6,6),'Upgrade the installed extension to v0.6.6 or later first')
+            settings=provision(args)
+            configure(args,settings,args.domain)
+            return 0
         if args.action=='repair-ip':
             require(args.mode=='source','Automatic proxy repair currently supports source deployment only')
             from repair_proxy import repair
@@ -573,15 +588,25 @@ def main():
             try:
                 from provision_updater import disable
                 disable(args)
+                if args.mode=='source':
+                    from proxy_web import revoke
+                    revoke(args)
             except (InstallError,OSError,subprocess.SubprocessError,ValueError) as exc:
                 print('Online update: could not disable updater; check host service: '+str(exc),file=sys.stderr)
         if args.online_update and args.action in ('install','upgrade'):
             try:
                 from provision_updater import provision
-                provision(args)
+                settings=provision(args)
             except (InstallError,OSError,subprocess.SubprocessError,ValueError) as exc:
                 print('Online update: not enabled; '+str(exc),file=sys.stderr)
                 print('Extension installation succeeded. Terminal upgrades remain available.',file=sys.stderr)
+            else:
+                if args.mode=='source':
+                    try:
+                        from proxy_web import configure
+                        configure(args,settings,args.domain)
+                    except (InstallError,OSError,subprocess.SubprocessError,ValueError) as exc:
+                        print('Web proxy repair: not authorized; '+str(exc),file=sys.stderr)
     except (InstallError,OSError,subprocess.CalledProcessError,ValueError) as exc:
         print('Installation manager:',str(exc),file=sys.stderr)
         return 1

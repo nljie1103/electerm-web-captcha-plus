@@ -3,7 +3,7 @@
 For a built Electerm Web with the official login extension API. Linux/macOS with Bash, Python 3, Git and tar are required. Source mode requires Node.js 24+ and npm; Docker mode uses Node inside the official image and requires Docker Engine, a compatible Compose v2+ CLI and Docker permissions. The installer does not install OS packages or elevate the build process. Managing systemd services may request sudo authorization.
 
 ```bash
-git clone --branch v0.6.5 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
+git clone --branch v0.6.6 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
 cd electerm-web-captcha-plus
 ```
 
@@ -14,7 +14,7 @@ Without `--version`, the installer uses its repository's committed HEAD, not unc
 Back up existing host data and keys first. Review and trust [bootstrap.sh](../bootstrap.sh). Run in an interactive terminal with curl, Git, Python 3, Bash and tar:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.5/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.6/bootstrap.sh | bash
 ```
 
 A uniquely detected compatible source host or official Compose project opens its action menu directly; registered extensions default to upgrade. Backup/restart confirmations default to Yes (back up first); entering n or closing input cancels. New installations default to Tianai Java, while upgrades inherit existing runtime files and skip setup when healthy. Ambiguous or missing paths require selection or input. Choose other to return to the deployment menu. A new deployment binds to localhost by default and stores a generated administrator password in a mode-0600 .env file. Use an HTTPS proxy for remote access. If discovery is ambiguous, enter the actual path. No OS dependency installation is performed.
@@ -22,7 +22,7 @@ A uniquely detected compatible source host or official Compose project opens its
 For noninteractive installation, pass explicit arguments after backup:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.5/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.6/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml
 ```
 
 ## Existing source host
@@ -45,7 +45,7 @@ The default installation directory is electerm-web-captcha-plus-installed beside
 
 ```bash
 ./install.sh source status --host /opt/electerm-web
-./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.6.5
+./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.6.6
 ./install.sh source uninstall --host /opt/electerm-web --stopped
 ```
 
@@ -73,7 +73,7 @@ Otherwise a recreated container will not load the extension. Do not use the over
 
 ```bash
 ./install.sh docker status --compose-file /opt/electerm/docker-compose.yml
-./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.6.5
+./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.6.6
 ./install.sh docker uninstall --compose-file /opt/electerm/docker-compose.yml
 ```
 
@@ -120,10 +120,18 @@ Commercial CAPTCHA tests run in an opaque-origin sandbox, with only a fixed test
 
 ## Reverse proxy IP repair
 
-After upgrading, the Access protection page offers a host repair command for an unverified client IP. For a standard local Nginx/systemd source host, run:
+For an unverified client IP, a supported local Nginx/systemd source host can be authorized once during an interactive install or upgrade. Enter the actual HTTPS hostname and explicitly approve the fixed helper. Then use Access protection → Reverse proxy IP repair → Repair now, with the current administrator password and backup, direct visitor connection and restart confirmation. Progress and results appear in the console; no terminal commands are needed for normal repairs.
+
+If you upgraded online or skipped authorization, provision it once on the host (substitute your hostname):
+
+    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.6/bootstrap.sh | bash -s -- source authorize-repair --domain login.example.com
+
+The host worker shares the exclusive update queue. The browser can submit only a fixed repair action; the domain, Nginx binary and site are pinned in a root-owned helper/plan. Authorization permits only the helper's four exact operations (check/apply/rollback/commit), not general sudo commands. A restart may interrupt the session; sign in again for the result. Interrupted jobs are not replayed; consult the host logs and recovery backups. The privileged helper is installed with explicit host authorization and is not replaced by web updates. Uninstalling with the designated systemd service revokes the installer-owned helper rule while retaining proxy configuration and backups.
+
+For terminal-only repair without granting the web repair authorization, use:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.5/bootstrap.sh | bash -s -- source repair-ip --domain login.example.com
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.6/bootstrap.sh | bash -s -- source repair-ip --domain login.example.com
 ```
 
 The administrator must confirm that Nginx directly receives visitor connections, that the unique TLS vhost proxies its root location to the local Electerm listener, and that configuration can be backed up and the service restarted. The helper supports nginx.service and recognized system /etc/nginx or BT/aaPanel /www/server/nginx/conf and /www/server/panel/vhost/nginx layouts, HOST=127.0.0.1, no BASE_PATH, and explicit local proxy headers. It creates an independent private proxy proof, verifies the actual HTTPS forwarding path, and attempts rollback on failure. It never automatically adds an IP or enables the whitelist and never grants web-side system permissions. CDN/multi-hop, Docker, other unrecognized config paths and complex real-IP/header inheritance require manual review. Never whitelist a shared proxy address. Legacy manual trusted-proxy mode still requires one overwritten X-Forwarded-For value from an exact configured peer. When PLUS_TRUSTED_PROXY_TOKEN is set, a single private X-Electerm-Proxy-Token and X-Electerm-Client-IP are required instead; keep the token private.

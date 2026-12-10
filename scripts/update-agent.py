@@ -43,11 +43,11 @@ def read_private(path):
         return json.loads(f.read(4097))
 
 
-def write_status(queue,state,tag=None,phase=None,error=None):
+def write_status(queue,state,tag=None,phase=None,error=None,operation=None,repair_domain=None):
     fd,name=tempfile.mkstemp(prefix='.status-',dir=queue)
     try:
         with os.fdopen(fd,'w') as f:
-            json.dump({'state':state,'tag':tag,'updatedAt':int(time.time()*1000),'phase':phase,'error':error},f)
+            json.dump({'state':state,'tag':tag,'updatedAt':int(time.time()*1000),'phase':phase,'error':error,'operation':operation,'repairDomain':repair_domain},f)
         os.replace(name,queue/'status.json')
     finally:
         with contextlib.suppress(FileNotFoundError): os.unlink(name)
@@ -138,7 +138,33 @@ def upgrade(tag,settings,destination,command,progress=lambda phase:None):
             subprocess.run(['systemctl','is-active','--quiet',command[command.index('--systemd')+1]],check=True)
 
 
-def process_request(queue,settings,destination,command,perform=upgrade):
+_repair_probe_cache={}
+
+
+def repair_capability(settings,command):
+    if command[:2]!=['source','upgrade']:return None
+    try:
+        from proxy_web import read_plan,helper_for,root_owned
+        plan=read_plan(settings)
+        helper=helper_for(Path(command[command.index('--host')+1]).resolve(),command[command.index('--systemd')+1])
+        root_owned(helper)
+        if helper.resolve()!=helper:return None
+        key=(str(helper),plan['domain'],(settings/'proxy-repair.json').stat().st_mtime_ns)
+        previous=_repair_probe_cache.get(key)
+        now=time.monotonic()
+        if previous and now-previous[0]<30:return previous[1]
+        result=subprocess.run(['/usr/bin/sudo','-k','-n','--',str(helper),'check'],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10)
+        domain=plan['domain'] if result.returncode==0 else None
+        _repair_probe_cache.clear()
+        _repair_probe_cache[key]=(now,domain)
+        return domain
+    except (OSError,ValueError,TypeError,KeyError,IndexError,RuntimeError):return None
+    except Exception:
+        # No privileged helper or invalid private plan means no web repair.
+        return None
+
+
+def process_request(queue,settings,destination,command,perform=upgrade,repair=None,repair_domain=None):
     request=queue/'request.json'
     active=queue/'active.json'
     if not request.exists():return None
@@ -149,26 +175,38 @@ def process_request(queue,settings,destination,command,perform=upgrade):
     with os.fdopen(os.open(active,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600),'w') as marker:
         marker.write('running\n')
     tag=None
+    operation=None
     stop=threading.Event()
     thread=None
     phase='checking'
     error=None
     try:
         job=read_private(request)
-        if set(job)!= {'id','tag'} or not isinstance(job['id'],str) or not re.fullmatch(r'[a-f0-9-]{36}',job['id']):
+        if not isinstance(job,dict) or not isinstance(job.get('id'),str) or not re.fullmatch(r'[a-f0-9-]{36}',job['id']):
             raise ValueError('Malformed job')
-        tag=job['tag']
-        version_tuple(tag)
+        if set(job)=={'id','tag'}:
+            tag=job['tag']
+            version_tuple(tag)
+            operation='update'
+        elif set(job)=={'id','action'} and job['action']=='repair-ip':
+            operation='repair-ip'
+            if not repair_domain or command[:2]!=['source','upgrade']:raise ValueError('Repair not authorized')
+        else:raise ValueError('Malformed job')
         def progress(next_phase):
             nonlocal phase
             phase=next_phase
-            write_status(queue,'running',tag,phase)
+            write_status(queue,'running',tag,phase,operation=operation,repair_domain=repair_domain)
         progress('checking')
         def heartbeat():
-            while not stop.wait(5):write_status(queue,'running',tag,phase)
+            while not stop.wait(5):write_status(queue,'running',tag,phase,operation=operation,repair_domain=repair_domain)
         thread=threading.Thread(target=heartbeat,daemon=True)
         thread.start()
-        if perform is upgrade:perform(tag,settings,destination,command,progress)
+        if operation=='repair-ip':
+            if repair is None:
+                from proxy_web import repair_job
+                repair=repair_job
+            repair(settings,destination,command,progress)
+        elif perform is upgrade:perform(tag,settings,destination,command,progress)
         else:perform(tag,settings,destination,command)
         state='succeeded'
     except Exception as exc:
@@ -179,7 +217,7 @@ def process_request(queue,settings,destination,command,perform=upgrade):
         stop.set()
         if thread:thread.join()
         request.unlink(missing_ok=True)
-    write_status(queue,state,tag if isinstance(tag,str) and TAG.fullmatch(tag) else None,phase,error)
+    write_status(queue,state,tag if isinstance(tag,str) and TAG.fullmatch(tag) else None,phase,error,operation,repair_domain)
     active.unlink(missing_ok=True)
     return state,tag if isinstance(tag,str) and TAG.fullmatch(tag) else None
 
@@ -197,6 +235,7 @@ def main():
     args=parser.parse_args()
     if os.geteuid()==0:parser.error('Run the updater as the unprivileged deployment administrator, not root')
     os.umask(0o077)
+    os.environ['CAPTCHA_PLUS_NONINTERACTIVE']='1'
     settings=Path(args.settings_dir).absolute()
     private_dir(settings)
     destination,command=plan(args)
@@ -207,26 +246,31 @@ def main():
     with os.fdopen(fd,'w') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         state,tag='idle',None
-        phase,error=None,None
+        phase,error,operation=None,None,None
         try:
             last=read_private(queue/'status.json')
             if last.get('state') in ('succeeded','failed'):
                 state,tag=last['state'],last.get('tag')
-                phase,error=last.get('phase'),last.get('error')
+                phase,error,operation=last.get('phase'),last.get('error'),last.get('operation')
         except (OSError,ValueError,TypeError):pass
         # Never replay a job interrupted by a crash.
         if (queue/'active.json').exists():
+            try:
+                job=read_private(queue/'request.json')
+                operation='repair-ip' if job.get('action')=='repair-ip' else 'update'
+            except (OSError,ValueError,TypeError):pass
             (queue/'request.json').unlink(missing_ok=True)
             (queue/'active.json').unlink()
             state='failed';error='interrupted'
         while True:
-            write_status(queue,state,tag,phase,error)
-            result=process_request(queue,settings,destination,command)
+            domain=repair_capability(settings,command)
+            write_status(queue,state,tag,phase,error,operation,domain)
+            result=process_request(queue,settings,destination,command,repair_domain=domain)
             if result:
                 state,tag=result
                 last=read_private(queue/'status.json')
-                phase,error=last.get('phase'),last.get('error')
-                if state=='succeeded':
+                phase,error,operation=last.get('phase'),last.get('error'),last.get('operation')
+                if state=='succeeded' and operation=='update':
                     # Load the updater shipped with the newly installed release.
                     import sys
                     os.execv(sys.executable,[sys.executable,str(destination/'scripts/update-agent.py'),*sys.argv[1:]])
