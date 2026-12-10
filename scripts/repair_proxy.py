@@ -14,7 +14,11 @@ import install as manager
 from quick_install import systemd_candidates
 from provision_updater import properties, unit_matches_host
 
-PRIVATE_DIR=Path('/etc/nginx/captcha-plus-private')
+# Only recognized installation layouts from the live nginx -T dump.
+SYSTEM_CONFIG=Path('/etc/nginx')
+PANEL_CONFIG=Path('/www/server/nginx/conf')
+PANEL_VHOST=Path('/www/server/panel/vhost/nginx')
+PRIVATE_DIR=Path('/etc/captcha-plus-nginx')
 KEYS=('PLUS_LOGIN_IP_SOURCE','PLUS_TRUSTED_PROXY_IPS','PLUS_TRUSTED_PROXY_TOKEN')
 TOKEN_RE=re.compile(r'[a-f0-9]{64}\Z')
 DOMAIN_RE=re.compile(r'(?=.{1,253}\Z)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z')
@@ -51,6 +55,27 @@ def directives(node,name):
 def split_dump(text):
     markers=list(re.finditer(r'^# configuration file (/[^:\n]+):[ \t]*\n',text,re.M))
     return {m.group(1):text[m.end():markers[i+1].start() if i+1<len(markers) else len(text)] for i,m in enumerate(markers)}
+
+def config_layout(files, name):
+    # The first nginx -T file is the main configuration. Restrict both the
+    # installation root and the resolved vhost, not just the textual path.
+    manager.require(bool(files) and name in files,'Missing active Nginx configuration')
+    main=Path(next(iter(files))).resolve()
+    config=Path(name).resolve()
+    if main==SYSTEM_CONFIG/'nginx.conf':
+        roots=(SYSTEM_CONFIG,)
+        layout='system'
+    elif main==PANEL_CONFIG/'nginx.conf':
+        roots=(PANEL_CONFIG,PANEL_VHOST)
+        layout='panel'
+    else:
+        raise manager.InstallError('Unsupported Nginx main configuration: '+str(main))
+    manager.require(any(root in config.parents for root in roots),
+                    'Active vhost is outside the recognized Nginx configuration roots')
+    root_owned(main)
+    root_owned(config)
+    return layout,config
+
 
 def locate_route(files,domain,port):
     manager.require(DOMAIN_RE.fullmatch(domain),'Specify an exact public hostname (without scheme or port)')
@@ -149,14 +174,13 @@ def repair(args):
     nginx=str(Path(nginx).resolve());root_owned(Path(nginx))
     manager.require(subprocess.run(['systemctl','is-active','--quiet','nginx.service']).returncode==0,'A running standard nginx.service is required')
     nginx_unit=manager.run('systemctl','show','nginx.service','-p','ExecStart','--value',capture=True)
-    manager.require(not re.search(r'(?<!\S)-(?:c|p)(?:\s|[^\s;])',nginx_unit),'Custom Nginx configuration paths require manual review')
+    manager.require(not re.search(r'(?<!\S)-(?:c|p)(?:\s|[^\s;])',nginx_unit),'Explicit custom Nginx -c/-p options require manual review')
     with manager.operation_lock(host/'.captcha-plus-install.lock'):
         dump=manager.run('sudo',nginx,'-T',capture=True)
         files=split_dump(dump)
         name,_=locate_route(files,args.domain,port)
-        config=Path(name).resolve()
-        manager.require(Path('/etc/nginx') in config.parents,'Automatic repair supports standard /etc/nginx configuration only')
-        root_owned(config)
+        layout,config=config_layout(files,name)
+        print('Detected Nginx layout:',layout,'; active site:',config)
         old=manager.run('sudo','cat',config,capture=True)
         manager.require(old.rstrip('\n')==files[name].rstrip('\n'),'Nginx configuration changed during detection')
         _,at=locate_route({str(config):old},args.domain,port)
@@ -183,7 +207,7 @@ def repair(args):
         if PRIVATE_DIR.exists():
             manager.require(not PRIVATE_DIR.is_symlink() and PRIVATE_DIR.stat().st_uid==0 and stat.S_IMODE(PRIVATE_DIR.stat().st_mode)==0o700,'Existing private Nginx directory is not secure')
         else:manager.run('sudo','install','-d','-o','root','-g','root','-m','0700',PRIVATE_DIR)
-        manager.require(subprocess.run(['sudo','test','-e',str(include)]).returncode==1,'Existing private proxy file requires manual review')
+        manager.require(subprocess.run(['sudo','test','-e',str(include)]).returncode==1 and subprocess.run(['sudo','test','-L',str(include)]).returncode==1,'Existing private proxy file requires manual review')
         st=config.stat()
         def install_config(path):
             manager.run('sudo','install','-o','root','-g',str(st.st_gid),'-m',format(stat.S_IMODE(st.st_mode),'04o'),path,config)

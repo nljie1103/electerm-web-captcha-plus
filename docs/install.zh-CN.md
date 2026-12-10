@@ -7,7 +7,7 @@
 先备份现有宿主数据与密钥，确认信任 [bootstrap.sh](../bootstrap.sh)。在有交互终端且已安装 curl、Git、Python 3、Bash、tar 的服务器上执行：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.4/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.5/bootstrap.sh | bash
 ```
 
 唯一识别到官方 Compose 或源码宿主时直接进入操作菜单，已注册的扩展默认升级；确认备份及允许停启的默认值为 Y（仍须实际备份），输入 n 或关闭输入即取消；全新安装天爱默认 Y，升级自动继承旧运行时、验证可用性，必要时修复，不再重复询问；路径不唯一或检测失败时才选择或输入。选择 other 可返回部署方式菜单。全新部署默认只监听本机，随机管理员密码保存在权限 0600 的 .env 文件中；需要远程访问时配置 HTTPS 反向代理。没有合适的自动检测结果时输入实际路径。脚本不会安装系统依赖，也不会以 root 运行构建。
@@ -15,13 +15,13 @@ curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus
 无交互终端可向 bootstrap 传入参数，例如已备份的标准 Compose 安装：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.4/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.5/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml
 ```
 
 ## 下载安装管理器
 
 ```bash
-git clone --branch v0.6.4 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
+git clone --branch v0.6.5 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
 cd electerm-web-captcha-plus
 ```
 
@@ -47,7 +47,7 @@ cd electerm-web-captcha-plus
 
 ```bash
 ./install.sh source status --host /opt/electerm-web
-./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.6.4
+./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.6.5
 ./install.sh source uninstall --host /opt/electerm-web --stopped
 ```
 
@@ -75,7 +75,7 @@ docker compose -f docker-compose.yml -f .captcha-plus-electerm-web/compose.overr
 
 ```bash
 ./install.sh docker status --compose-file /opt/electerm/docker-compose.yml
-./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.6.4
+./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.6.5
 ./install.sh docker uninstall --compose-file /opt/electerm/docker-compose.yml
 ```
 
@@ -125,9 +125,9 @@ chmod 600 /opt/electerm/.env
 访问防护显示“当前可信 IP：无法确认”时，不能直接信任浏览器提交的转发头。已升级至本版的标准本机 Nginx + systemd 源码宿主，可在控制台复制一键修复命令，也可在宿主运行（将域名换成实际域名）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.4/bootstrap.sh | bash -s -- source repair-ip --domain login.example.com
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.5/bootstrap.sh | bash -s -- source repair-ip --domain login.example.com
 ```
 
-自动修复要求：Nginx 直接接收访客连接、标准 nginx.service 及 /etc/nginx 配置、TLS 443 的唯一站点、明确的 location / 和 loopback proxy_pass、宿主 HOST=127.0.0.1、无 BASE_PATH、用户持有宿主管理权限。命令先识别路由并明确确认，再备份 .env 与 Nginx 配置，配置专用 IP 头和随机私有代理校验值，验证 Nginx 语法、重载 Nginx、重启指定 Electerm 服务，并从独立 loopback 地址实际通过 HTTPS 验证伪造头被覆盖。失败时尝试恢复配置。不会自动打开白名单或添加任何 IP，也不向网页进程授予系统权限。
+自动修复要求：Nginx 直接接收访客连接、标准 nginx.service，支持 /etc/nginx 或宝塔/aaPanel 的 /www/server/nginx/conf 与 /www/server/panel/vhost/nginx 配置、TLS 443 的唯一站点、明确的 location / 和 loopback proxy_pass、宿主 HOST=127.0.0.1、无 BASE_PATH、用户持有宿主管理权限。命令先识别路由并明确确认，再备份 .env 与 Nginx 配置，配置专用 IP 头和随机私有代理校验值，验证 Nginx 语法、重载 Nginx、重启指定 Electerm 服务，并从独立 loopback 地址实际通过 HTTPS 验证伪造头被覆盖。失败时尝试恢复配置。不会自动打开白名单或添加任何 IP，也不向网页进程授予系统权限。
 
-成功后刷新控制台，对照自身公网出口地址确认“当前可信 IP”，再添加当前 IP、启用白名单并保存。域名并不证明访客地址。如果有 Cloudflare/CDN、远程代理、多个代理层、Docker、Nginx 自定义配置路径、继承头部或复杂 real-IP 设置，自动修复会拒绝或不适用，需管理员核实每一跳。不要将 CDN 或共享代理的地址加入白名单。手动方式仍可设置 PLUS_LOGIN_IP_SOURCE=trusted-proxy 和精确的 PLUS_TRUSTED_PROXY_IPS，前提是可信代理覆盖而非追加单值 X-Forwarded-For；若设置 PLUS_TRUSTED_PROXY_TOKEN，则改为严格核验专用 X-Electerm-Proxy-Token 与单值 X-Electerm-Client-IP。私有校验值必须由宿主和代理安全保存，不得输出给网页或用户端。
+成功后刷新控制台，对照自身公网出口地址确认“当前可信 IP”，再添加当前 IP、启用白名单并保存。域名并不证明访客地址。如果有 Cloudflare/CDN、远程代理、多个代理层、Docker、其他未经识别的 Nginx 配置路径、继承头部或复杂 real-IP 设置，自动修复会拒绝或不适用，需管理员核实每一跳。不要将 CDN 或共享代理的地址加入白名单。手动方式仍可设置 PLUS_LOGIN_IP_SOURCE=trusted-proxy 和精确的 PLUS_TRUSTED_PROXY_IPS，前提是可信代理覆盖而非追加单值 X-Forwarded-For；若设置 PLUS_TRUSTED_PROXY_TOKEN，则改为严格核验专用 X-Electerm-Proxy-Token 与单值 X-Electerm-Client-IP。私有校验值必须由宿主和代理安全保存，不得输出给网页或用户端。
