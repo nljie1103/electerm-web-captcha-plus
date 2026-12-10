@@ -107,13 +107,19 @@ def stage_release(destination, ref, docker_image=None, tianai=False, previous=No
             archive.seek(0)
             subprocess.run(['tar', '-xf', '-', '-C', str(stage)], stdin=archive, check=True)
         stage.chmod(0o755)
-        if previous and (previous / '.runtime').is_dir():
-            shutil.copytree(previous / '.runtime', stage / '.runtime', symlinks=True)
+        old_runtime=previous/'.runtime' if previous else None
+        if old_runtime and old_runtime.is_dir():
+            shutil.copytree(old_runtime,stage/'.runtime',symlinks=True)
+        # Older releases did not record the optional setup choice. A private
+        # JRE proves it was enabled; a usable system Java needs no installation.
+        wanted=tianai or bool(old_runtime and ((old_runtime/'tianai-enabled').is_file() or (old_runtime/'jre').exists()))
+        check='node scripts/check-runtime.js'
+        setup=check + " && echo 'Tianai: existing Java ready; skip setup' || npm run setup"
         if docker_image:
             args = ['docker','run','--rm','--user',f'{os.getuid()}:{os.getgid()}',
                     '--mount',f'type=bind,src={stage},dst=/work','-w','/work',
                     '-e','HOME=/tmp','-e','npm_config_cache=/tmp/npm-cache','--entrypoint','sh',docker_image,
-                    '-c','npm ci --include=dev' + (' && npm run setup' if tianai else '')]
+                    '-c','npm ci --include=dev' + (' && ('+setup+')' if wanted else '')]
             run(*args)
             runtime=stage/'.runtime'
             if runtime.is_dir():
@@ -122,8 +128,14 @@ def stage_release(destination, ref, docker_image=None, tianai=False, previous=No
                         item.chmod(item.stat().st_mode | (0o055 if item.is_dir() else 0o044))
         else:
             run('npm','ci','--include=dev',cwd=stage)
-            if tianai:
-                run('npm','run','setup',cwd=stage)
+            if wanted:
+                if subprocess.run(['node','scripts/check-runtime.js'],cwd=stage).returncode==0:
+                    print('Tianai: existing Java ready; skip setup')
+                else:
+                    run('npm','run','setup',cwd=stage)
+        if wanted:
+            (stage/'.runtime').mkdir(exist_ok=True)
+            (stage/'.runtime/tianai-enabled').touch()
         require((stage/'form.js').is_file() and (stage/'settings/native.js').is_file(), 'Extension build missing.')
         (stage/MARKER).write_text('Electerm Web CAPTCHA Plus installer\n')
         return stage
@@ -478,7 +490,8 @@ def main():
     parser.add_argument('mode',choices=['source','docker'])
     parser.add_argument('action',choices=['install','upgrade','status','uninstall'])
     parser.add_argument('--version',help='Exact release tag; default: current checkout HEAD')
-    parser.add_argument('--tianai',action='store_true',help='Prepare optional Java runtime')
+    parser.add_argument('--tianai',action='store_true',help='Prepare optional Java runtime; existing private runtime is inherited')
+    parser.add_argument('--online-update',action='store_true',help='Configure optional persistent host updater when permissions allow')
     parser.add_argument('--host')
     parser.add_argument('--extension-dir')
     parser.add_argument('--systemd')
@@ -490,6 +503,19 @@ def main():
     args=parser.parse_args()
     try:
         (source if args.mode=='source' else docker)(args)
+        if args.action=='uninstall':
+            try:
+                from provision_updater import disable
+                disable(args)
+            except (InstallError,OSError,subprocess.SubprocessError,ValueError) as exc:
+                print('Online update: could not disable updater; check host service: '+str(exc),file=sys.stderr)
+        if args.online_update and args.action in ('install','upgrade'):
+            try:
+                from provision_updater import provision
+                provision(args)
+            except (InstallError,OSError,subprocess.SubprocessError,ValueError) as exc:
+                print('Online update: not enabled; '+str(exc),file=sys.stderr)
+                print('Extension installation succeeded. Terminal upgrades remain available.',file=sys.stderr)
     except (InstallError,OSError,subprocess.CalledProcessError,ValueError) as exc:
         print('Installation manager:',str(exc),file=sys.stderr)
         return 1
@@ -497,4 +523,6 @@ def main():
 
 
 if __name__=='__main__':
+    # Provisioning imports the same installer module and exception class.
+    sys.modules.setdefault('install',sys.modules[__name__])
     sys.exit(main())

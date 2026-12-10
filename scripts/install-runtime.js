@@ -40,7 +40,18 @@ try {
   execFileSync('tar',['-xf',archive,'-C',extracted],{timeout:120000,stdio:'inherit'})
   const dirs=(await readdir(extracted,{withFileTypes:true})).filter(d=>d.isDirectory())
   if(dirs.length!==1)throw new Error('Unexpected Java archive layout')
-  await rename(join(extracted,dirs[0].name),join(runtimeDir,'jre'))
-  if(!findJava())throw new Error('Downloaded Java runtime is not runnable (check OS libraries)')
+  // Repair only the staged private JRE; leave system Java untouched.
+  const old=join(runtimeDir,'jre')
+  const backup=join(temp,'previous-jre')
+  let moved=false
+  try { await rename(old,backup); moved=true } catch(error) { if(error.code!=='ENOENT')throw error }
+  try {
+    await rename(join(extracted,dirs[0].name),old)
+    if(!findJava())throw new Error('Downloaded Java runtime is not runnable (check OS libraries)')
+  } catch(error) {
+    await rm(old,{recursive:true,force:true})
+    if(moved)await rename(backup,old)
+    throw error
+  }
   console.log('Tianai: verified private Java runtime installed')
 } finally {await rm(temp,{recursive:true,force:true})}

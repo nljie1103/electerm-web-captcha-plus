@@ -7,7 +7,7 @@
 Add CAPTCHA, multi-factor authentication and access controls
 to a self-hosted Electerm Web without replacing its terminal or patching its authentication source.
 
-[![Version](https://img.shields.io/badge/version-v0.5.9-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.5.9)
+[![Version](https://img.shields.io/badge/version-v0.6.0-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.6.0)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -69,7 +69,7 @@ Stable versions are published through GitHub Releases. Real official Docker 6.3.
 After reviewing and trusting the [bootstrap script](bootstrap.sh), paste this single command in your server terminal (curl required):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.5.9/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.0/bootstrap.sh | bash
 ```
 
 The script fetches a pinned version, discovers compatible source hosts and official Compose projects, and opens the action menu directly when there is a unique match.
@@ -104,7 +104,7 @@ The installer preserves custom config.js. Register the actual extension entry in
 
 Sign in to the official host and choose **Settings → Login Security**. The independent console opens in a new tab using the existing host session, without a second account. Older hosts use `/captcha-settings/` directly, prefixed by BASE_PATH when set.
 
-The **Online update** section checks stable releases. An independently configured host updater supports direct upgrades; see the [installation guide](docs/install.md#online-updates).
+The **Online update** section checks stable releases. The installer attempts to enable an independent host updater when existing permissions and data mounts permit; this supports direct upgrades; see the [installation guide](docs/install.md#online-updates).
 
 The console is available even before CAPTCHA is enabled. Saved policy changes apply to new logins immediately without restarting; existing sessions remain valid, while old challenges, receipts and pending MFA are invalidated.
 

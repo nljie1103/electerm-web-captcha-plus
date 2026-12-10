@@ -7,21 +7,21 @@
 先备份现有宿主数据与密钥，确认信任 [bootstrap.sh](../bootstrap.sh)。在有交互终端且已安装 curl、Git、Python 3、Bash、tar 的服务器上执行：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.5.9/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.0/bootstrap.sh | bash
 ```
 
-唯一识别到官方 Compose 或源码宿主时直接进入操作菜单，已注册的扩展默认升级；路径不唯一或检测失败时才选择或输入。选择 other 可返回部署方式菜单。全新部署默认只监听本机，随机管理员密码保存在权限 0600 的 .env 文件中；需要远程访问时配置 HTTPS 反向代理。没有合适的自动检测结果时输入实际路径。脚本不会安装系统依赖，也不会以 root 运行构建。
+唯一识别到官方 Compose 或源码宿主时直接进入操作菜单，已注册的扩展默认升级；确认备份及允许停启的默认值为 Y（仍须实际备份），输入 n 或关闭输入即取消；全新安装天爱默认 Y，升级自动继承旧运行时、验证可用性，必要时修复，不再重复询问；路径不唯一或检测失败时才选择或输入。选择 other 可返回部署方式菜单。全新部署默认只监听本机，随机管理员密码保存在权限 0600 的 .env 文件中；需要远程访问时配置 HTTPS 反向代理。没有合适的自动检测结果时输入实际路径。脚本不会安装系统依赖，也不会以 root 运行构建。
 
 无交互终端可向 bootstrap 传入参数，例如已备份的标准 Compose 安装：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.5.9/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.0/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml
 ```
 
 ## 下载安装管理器
 
 ```bash
-git clone --branch v0.5.9 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
+git clone --branch v0.6.0 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
 cd electerm-web-captcha-plus
 ```
 
@@ -47,7 +47,7 @@ cd electerm-web-captcha-plus
 
 ```bash
 ./install.sh source status --host /opt/electerm-web
-./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.5.9
+./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.6.0
 ./install.sh source uninstall --host /opt/electerm-web --stopped
 ```
 
@@ -75,7 +75,7 @@ docker compose -f docker-compose.yml -f .captcha-plus-electerm-web/compose.overr
 
 ```bash
 ./install.sh docker status --compose-file /opt/electerm/docker-compose.yml
-./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.5.9
+./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.6.0
 ./install.sh docker uninstall --compose-file /opt/electerm/docker-compose.yml
 ```
 
@@ -102,7 +102,7 @@ chmod 600 /opt/electerm/.env
 
 ## 在线更新
 
-登录安全控制台的“在线更新”仅检查 GitHub 正式 Release，忽略 Draft 和 Pre-release。未连接宿主更新服务时可以复制固定版本安装命令。直接升级采用显式启用的独立宿主进程：网页不能提交任意命令、宿主路径或 Docker 参数，也不会直接获得 root 或 Docker socket。
+登录安全控制台的“在线更新”仅检查 GitHub 正式 Release，忽略 Draft 和 Pre-release。交互安装和升级默认尝试注册独立 systemd 更新服务并开机启动；已正常运行的相同服务直接复用。显式安装命令可加 --online-update 启用此步骤。安装器不修改 sudoers、不授予 Docker 权限；若源码服务没有非交互式停启权限，或 Compose 数据不是可安全共享的宿主绑定目录，扩展仍正常安装，更新服务暂不启用。未连接宿主更新服务时可以复制固定版本安装命令。直接升级采用显式启用的独立宿主进程：网页不能提交任意命令、宿主路径或 Docker 参数，也不会直接获得 root 或 Docker socket。
 
 管理员首次配置时，在宿主以实际部署用户获取独立的可信版本仓库（不要使用会在升级时被替换的 installed 目录）。备份宿主数据后，将下面的路径换成实际配置；以 Ubuntu 源码部署为例：
 
@@ -116,4 +116,4 @@ chmod 600 /opt/electerm/.env
 
 保留实际 Compose 项目名（必要时追加 --project-name）。该进程需要宿主 Docker 权限，配置目录必须与容器内的私有扩展配置目录对应、属主 UID 一致。无法安全共享配置目录的命名卷或容器 UID 不一致时，继续通过终端安装，不要放宽目录权限或挂载 Docker socket。可选 --tianai 用于准备内置 Java 运行时。
 
-在线更新要求当前管理会话、管理员密码及备份/重启确认。独立进程再次检查正式版本、备份 settings.sqlite 和 settings.key 后调用安装管理器；数据库备份保存在私有 update-backups 目录，仍须自行备份整个宿主数据目录。已有代码保留机制不等于完整宿主回滚。更新期间网页可能短暂断开；任务异常中断后检查宿主日志和状态，不自动重放。独立更新服务本身需要由管理员维护，不会由网页自动安装或提权。
+在线更新要求当前管理会话、管理员密码及备份/重启确认。独立进程再次检查正式版本、备份 settings.sqlite 和 settings.key 后调用安装管理器；数据库备份保存在私有 update-backups 目录，仍须自行备份整个宿主数据目录。已有代码保留机制不等于完整宿主回滚。更新期间网页可能短暂断开；任务异常中断后检查宿主日志和状态，不自动重放。独立更新服务由宿主安装器或管理员维护，不会由网页自动安装或提权。

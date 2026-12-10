@@ -2,7 +2,7 @@
 # Download an exact release into a private temporary directory.
 set -euo pipefail
 main() {
-  local version=v0.5.9
+  local version=v0.6.0
   local repo=https://github.com/nljie1103/electerm-web-captcha-plus.git
   local tool
   for tool in git python3 tar; do

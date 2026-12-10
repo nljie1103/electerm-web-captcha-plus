@@ -25,7 +25,7 @@ def ask(tty, prompt, default=None):
 
 
 def confirm(tty, prompt):
-    if ask(tty, prompt + ' (y/N)', 'N').lower() not in ('y', 'yes'):
+    if ask(tty, prompt + ' (Y/n)', 'Y').lower() not in ('y', 'yes'):
         raise manager.InstallError('Cancelled.')
 
 
@@ -183,6 +183,7 @@ def create_new(tty):
               f'Local address: http://127.0.0.1:{port}\n'
               'A random administrator password will be stored in a private .env file.\n')
     confirm(tty,'创建并启动新服务？ / Create and start this service?')
+    tianai=ask(tty,'安装天爱 Java？ / Prepare Tianai Java? (Y/n)','Y').lower() in ('y','yes')
     target.mkdir(parents=True,mode=0o700,exist_ok=False)
     config=target/'compose.yml'
     # A new project must not accidentally reuse a stopped project's named volume.
@@ -199,7 +200,10 @@ def create_new(tty):
     for key in ('SERVER_PASS','PUBLIC_ORIGIN','ELECTERM_WEB_PORT','ELECTERM_WEB_TAG',
                 'COMPOSE_PROJECT_NAME','COMPOSE_FILE','COMPOSE_ENV_FILES','COMPOSE_DISABLE_ENV_FILE'):
         os.environ.pop(key,None)
-    manager.run('bash',manager.ROOT/'install.sh','docker','install','--compose-file',config)
+    args=['docker','install','--compose-file',config]
+    if tianai: args+=['--tianai']
+    args+=['--online-update']
+    manager.run('bash',manager.ROOT/'install.sh',*args)
     tty.write(f'\n部署成功 / Deployed: {origin or f"http://127.0.0.1:{port}"}\n'
               f'管理员密码保存在 / Administrator password saved in: {envfile}\n'
               'Use a trusted HTTPS reverse proxy for remote access.\n')
@@ -270,7 +274,9 @@ def wizard(tty):
     composes=compose_candidates()
     tty.write('\nElecterm Web CAPTCHA Plus · 一键安装 / Quick setup\n'
               '现有宿主必须已备份，保留主机恢复权限；仅服务管理可能需要系统授权。\n'
-              'Back up existing data. Only service management may require system authorization.\n')
+              'Back up existing data. Only service management may require system authorization.\n'
+              '安装及升级默认尝试启用在线更新服务，不修改 sudo 或 Docker 授权。\n'
+              'Install and upgrade try to enable the host updater without changing sudo or Docker permissions.\n')
     mode='1' if len(composes)==1 and not sources else '2' if len(sources)==1 and not composes else None
     if mode:
         tty.write(('已识别源码部署 / Detected source deployment\n' if mode=='2'
@@ -294,6 +300,7 @@ def wizard(tty):
     manager.require(action in ('install','upgrade','status','uninstall'),'Invalid action.')
     if mode=='1':
         path=choose_path(tty,composes,'Compose file')
+        registered=compose_registered(path) if action=='install' else action=='upgrade'
         args=['docker',action,'--compose-file',str(path)]
         project=compose_project(path)
         if project: args+=['--project-name',project]
@@ -301,6 +308,7 @@ def wizard(tty):
             confirm(tty,'确认已备份，允许重建选定容器？ / Backed up and allow selected service recreation?')
     else:
         host=choose_path(tty,sources,'Electerm Web directory')
+        registered=source_registered(host) if action=='install' else action=='upgrade'
         args=['source',action,'--host',str(host)]
         data=source_data_path(host)
         if data:
@@ -313,8 +321,13 @@ def wizard(tty):
             else:
                 confirm(tty,'确认已备份且宿主已经停止？ / Backed up and host is stopped?')
                 args+=['--stopped']
-    if action in ('install','upgrade') and ask(tty,'安装可选天爱 Java？ / Prepare optional Tianai Java? (y/N)','N').lower() in ('y','yes'):
-        args+=['--tianai']
+    if action in ('install','upgrade'):
+        if action=='install' and not registered:
+            if ask(tty,'安装天爱 Java？ / Prepare Tianai Java? (Y/n)','Y').lower() in ('y','yes'):
+                args+=['--tianai']
+        else:
+            tty.write('自动继承已安装的天爱环境 / Preserve existing Tianai runtime automatically.\n')
+        args+=['--online-update']
     manager.run('bash',manager.ROOT/'install.sh',*args)
 
 

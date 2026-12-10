@@ -31,13 +31,13 @@ class QuickInstallTests(unittest.TestCase):
         path=Path('/fixture/electerm-web')
         with patch.object(q,'source_candidates',return_value=[path]), patch.object(q,'compose_candidates',return_value=[]), patch.object(q,'systemd_candidates',return_value=[]), patch.object(q,'source_registered',return_value=False), patch.object(q.manager,'run') as run:
             q.wizard(Terminal('\n\ny\nn\n'))
-            run.assert_called_once_with('bash',q.manager.ROOT/'install.sh','source','install','--host',str(path),'--stopped')
+            run.assert_called_once_with('bash',q.manager.ROOT/'install.sh','source','install','--host',str(path),'--stopped','--online-update')
 
     def test_docker_upgrade_reuses_project(self):
         path=Path('/fixture/compose.yml')
         with patch.object(q,'source_candidates',return_value=[]), patch.object(q,'compose_candidates',return_value=[path]), patch.object(q,'compose_project',return_value='existing-project'), patch.object(q,'compose_registered',return_value=True), patch.object(q.manager,'run') as run:
             q.wizard(Terminal('upgrade\ny\ny\n'))
-            run.assert_called_once_with('bash',q.manager.ROOT/'install.sh','docker','upgrade','--compose-file',str(path),'--project-name','existing-project','--tianai')
+            run.assert_called_once_with('bash',q.manager.ROOT/'install.sh','docker','upgrade','--compose-file',str(path),'--project-name','existing-project','--online-update')
 
     def test_cancel_and_eof(self):
         path=Path('/fixture/compose.yml')
@@ -51,16 +51,20 @@ class QuickInstallTests(unittest.TestCase):
         tty=Terminal('\ny\nn\n')
         with patch.object(q,'source_candidates',return_value=[host]), patch.object(q,'compose_candidates',return_value=[]), patch.object(q,'systemd_candidates',return_value=['custom.service']), patch.object(q,'source_registered',return_value=False), patch.object(q.manager,'run') as run:
             q.wizard(tty)
-            run.assert_called_once_with('bash',q.manager.ROOT/'install.sh','source','install','--host',str(host),'--systemd','custom.service')
+            run.assert_called_once_with('bash',q.manager.ROOT/'install.sh','source','install','--host',str(host),'--systemd','custom.service','--online-update')
         self.assertNotIn('number or path',tty.writer.getvalue())
         self.assertNotIn('unit or number',tty.writer.getvalue())
 
     def test_registered_defaults_upgrade(self):
         host=Path('/fixture/electerm-web')
-        tty=Terminal('\ny\nn\n')
+        tty=Terminal('\n\n')
         with patch.object(q,'source_candidates',return_value=[host]), patch.object(q,'compose_candidates',return_value=[]), patch.object(q,'systemd_candidates',return_value=['custom.service']), patch.object(q,'source_registered',return_value=True), patch.object(q.manager,'run') as run:
             q.wizard(tty)
             self.assertIn('upgrade',run.call_args.args)
+            self.assertIn('--online-update',run.call_args.args)
+            self.assertNotIn('--tianai',run.call_args.args)
+        self.assertNotIn('Prepare Tianai Java?',tty.writer.getvalue())
+        self.assertIn('(Y/n) [Y]',tty.writer.getvalue())
 
     def test_ambiguous_or_missing_paths(self):
         paths=[Path('/one'),Path('/two')]
@@ -92,7 +96,7 @@ class QuickInstallTests(unittest.TestCase):
     def test_registered_compose_defaults_upgrade(self):
         path=Path('/fixture/compose.yml')
         with patch.object(q,'source_candidates',return_value=[]), patch.object(q,'compose_candidates',return_value=[path]), patch.object(q,'compose_registered',return_value=True), patch.object(q,'compose_project',return_value='existing-project'), patch.object(q.manager,'run') as run:
-            q.wizard(Terminal('\ny\nn\n'))
+            q.wizard(Terminal('\n\n'))
             self.assertIn('upgrade',run.call_args.args)
 
     def test_data_path_does_not_print_other_env_values(self):
@@ -105,7 +109,7 @@ class QuickInstallTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             dest=Path(root)/'new'
             with patch.object(q.shutil,'which',return_value='/usr/bin/docker'), patch.object(q.manager,'run') as run, patch.dict(os.environ,{'SERVER_PASS':'fixture-overridden'}):
-                q.create_new(Terminal(str(dest)+'\n8090\n\ny\n'))
+                q.create_new(Terminal(str(dest)+'\n8090\n\ny\n\n'))
                 self.assertNotIn('SERVER_PASS',os.environ)
             env=(dest/'.env').read_text()
             self.assertNotIn('fixture-overridden',env)
