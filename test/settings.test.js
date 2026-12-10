@@ -334,3 +334,23 @@ test('reCAPTCHA default score is effective and accurately labelled even without 
   assert.equal(saved.settings.RECAPTCHA_MIN_SCORE,'0.5')
   assert.deepEqual(saved.credentialStatus.RECAPTCHA_MIN_SCORE,{configured:true,source:'default',value:'0.5'})
 })
+
+test('proxy repair probe returns no data and never exposes or accepts web-configured proof secrets',async t=>{
+  const dir=await temporary(t)
+  const token='e'.repeat(64)
+  const f=await fixture(t,dir,{},{
+    PLUS_LOGIN_IP_SOURCE:'trusted-proxy',PLUS_TRUSTED_PROXY_IPS:'127.0.0.1',PLUS_TRUSTED_PROXY_TOKEN:token
+  })
+  const headers={'x-electerm-client-ip':'127.0.0.2','x-electerm-proxy-token':token}
+  assert.equal((await f.req('/captcha-settings/proxy-check')).status,404)
+  assert.equal((await f.req('/captcha-settings/proxy-check',undefined,{'x-forwarded-for':'127.0.0.2'})).status,404)
+  const probe=await f.req('/captcha-settings/proxy-check',undefined,headers)
+  assert.equal(probe.status,204)
+  assert.equal(await probe.text(),'')
+  f.setCookie(await f.req('/api/login',{password}))
+  const snap=await(await f.req('/captcha-settings/api',undefined,headers)).json()
+  assert.equal(snap.ipStatus.currentIp,'127.0.0.2')
+  assert.equal(snap.ipStatus.authenticatedProxy,true)
+  assert.equal(JSON.stringify(snap).includes(token),false)
+  assert.equal((await f.req('/captcha-settings/api/save',{password,revision:0,patch:{PLUS_TRUSTED_PROXY_TOKEN:'f'.repeat(64)}})).status,400)
+})

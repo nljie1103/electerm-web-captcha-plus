@@ -129,7 +129,7 @@ export function mountSettings (app, requireSession, bootstrap, runtime, options 
     for (const key of ['ENABLE_TOTP','ENABLE_EMAIL_2FA','ENABLE_IP_WHITELIST']) settings[key] = enabled(settings[key]) ? '1' : '0'
     settings.RECAPTCHA_MIN_SCORE=effective.RECAPTCHA_MIN_SCORE||'0.5'
     const runningRevision = runtime.revision()
-    return { deployment:deploymentFieldStatus(bootstrap), credentialStatus:credentialStatus(bootstrap,value), ipStatus:runtime.ipStatus(req), revision, runningRevision, restartRequired: revision !== runningRevision, settings, configuredSecrets, hasPrevious: store.hasPrevious(), tianaiConfigured: runtime.tianaiMode === 'managed' || !!bootstrap.TIANAI_TOKEN, tianaiMode: runtime.tianaiMode, tianaiService:runtime.tianaiStatus(), recoveryCount: store.recoveryCount(), authEnabled: true }
+    return { extensionVersion:currentVersion, deployment:deploymentFieldStatus(bootstrap), credentialStatus:credentialStatus(bootstrap,value), ipStatus:runtime.ipStatus(req), revision, runningRevision, restartRequired: revision !== runningRevision, settings, configuredSecrets, hasPrevious: store.hasPrevious(), tianaiConfigured: runtime.tianaiMode === 'managed' || !!bootstrap.TIANAI_TOKEN, tianaiMode: runtime.tianaiMode, tianaiService:runtime.tianaiStatus(), recoveryCount: store.recoveryCount(), authEnabled: true }
   }
   function candidate (store, body) {
     const current = store.read()
@@ -167,6 +167,8 @@ export function mountSettings (app, requireSession, bootstrap, runtime, options 
   app.get(route+'/test-assets/native.css',headers,(req,res)=>res.sendFile(files['native.css']))
   app.get(route+'/isolated-test.js',headers,(req,res)=>res.sendFile(files['isolated-test.js']))
   for (const name of ['native.js','native.css']) app.get(route+'/'+name, ...protect, (req,res) => res.sendFile(files[name]))
+  // Host repair's loopback-only proof probe returns no configuration or IP data.
+  app.get(route+'/proxy-check',headers,(req,res)=>res.status(runtime.proxyProbe(req)?204:404).end())
   app.get(route+'/api', ...protect, (req,res) => {
     let store
     try { store=open(); res.json(snapshot(store,req)) } catch { err(res,503,'storage-unavailable') } finally { store?.close() }
