@@ -146,7 +146,7 @@
 
 验证码控制台只生成 CaptchaAppId 和 AppSecretKey 两项。SecretId 与 SecretKey 不是重复字段，而是调用官方云 API 的签名凭据，须在访问管理（CAM）中另外创建。项目界面将这两组凭据分开显示；建议使用专用最小权限子账号。
 
-CaptchaAppId 不等于腾讯云账号 APPID。官方 SDK 可能依据平台设置返回正常票据而无需互动，项目无法从票据推断人是否实际拖动滑块。若明确要求每次交互，必须核实同一 AppId 的策略；项目仍拒绝容灾票据、错误回调和未通过服务端核查的票据。项目按 TENCENT_REGION 选择前后端官方接口。中国站使用 TJCaptcha.js 与 captcha.tencentcloudapi.com；国际站使用 https://ca.turing.captcha.qcloud.com/TJNCaptcha-global.js 与 captcha.intl.tencentcloudapi.com。两者均调用 DescribeCaptchaResult。保留始终验证与拦截策略托管；项目明确禁用自动勾选。切换所属站点保存后，如当前页面已加载旧 SDK，请刷新网页再测试。代理部署时 UserIp 取直接连接对端，必须现场核实票据验证是否适用该网络拓扑。
+CaptchaAppId 不等于腾讯云账号 APPID。官方 SDK 可能依据平台设置返回正常票据而无需互动，项目无法从票据推断人是否实际拖动滑块。若明确要求每次交互，必须核实同一 AppId 的策略；项目仍拒绝容灾票据、错误回调和未通过服务端核查的票据。项目按 TENCENT_REGION 选择前后端官方接口。中国站使用 TJCaptcha.js 与 captcha.tencentcloudapi.com；国际站使用 https://ca.turing.captcha.qcloud.com/TJNCaptcha-global.js 与 captcha.intl.tencentcloudapi.com。两者均调用 DescribeCaptchaResult。保留始终验证与拦截策略托管；项目明确禁用自动勾选。切换所属站点保存后，重新启动独立测试即可，无需刷新配置控制台。代理部署时 UserIp 取直接连接对端，必须现场核实票据验证是否适用该网络拓扑。
 
 [快速入门](https://cloud.tencent.com/document/product/1110/36839) · [操作指南](https://cloud.tencent.com/document/product/1110/36831) · [服务端 API](https://cloud.tencent.com/document/api/1110/36926) · [票据核查及 CAM 授权](https://cloud.tencent.com/document/product/1110/75489) · [不弹出验证码的排查](https://cloud.tencent.com/document/faq/1110/36828)
 

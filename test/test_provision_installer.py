@@ -59,6 +59,7 @@ class ProvisionTests(unittest.TestCase):
                     (cwd/'form.js').touch()
                     (cwd/'settings').mkdir()
                     (cwd/'settings/native.js').touch()
+                    (cwd/'settings/isolated-test.js').touch()
             with patch.object(m,'run',side_effect=fake_run) as run, patch.object(m.subprocess,'run',return_value=SimpleNamespace(returncode=0)):
                 stage=m.stage_release(root/'new','HEAD',previous=previous)
                 self.assertEqual((stage/'.runtime/jre/fixture').read_text(),'existing runtime')
@@ -77,3 +78,10 @@ class ProvisionTests(unittest.TestCase):
                 self.assertEqual(m.main(),0)
             install.assert_called_once()
             self.assertIn('Extension installation succeeded',output.getvalue())
+
+    def test_authorization_rule_is_exact_and_validates_inputs(self):
+        rule=p.permission_rule('ubuntu','/usr/bin/systemctl','electerm-web.service')
+        self.assertIn('ubuntu ALL=(root) NOPASSWD: /usr/bin/systemctl stop electerm-web.service, /usr/bin/systemctl start electerm-web.service',rule)
+        self.assertNotIn('*',rule)
+        for user,bin,unit in [('ubuntu','/usr/bin/systemctl','*.service'),('ubuntu','/usr/bin/systemctl','--bad.service'),('bad name','/usr/bin/systemctl','host.service')]:
+            with self.assertRaises(m.InstallError):p.permission_rule(user,bin,unit)

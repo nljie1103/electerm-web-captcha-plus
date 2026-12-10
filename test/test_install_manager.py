@@ -153,6 +153,16 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(m.version(destination),'1.0.0')
         self.assertEqual(override.read_text(),original)
         self.assertTrue(any('up' in cmd and str(override) in cmd for cmd in commands))
+    def test_source_online_health_failure_restores_previous_version(self):
+        import os
+        self.dest=self.candidate('0.6.1')
+        stage=self.candidate('0.6.2')
+        args=SimpleNamespace(action='upgrade',systemd='host.service',stopped=False,auth_configured=True,version=None,tianai=False)
+        with patch.dict(os.environ,{'CAPTCHA_PLUS_NONINTERACTIVE':'1'}), patch.object(m,'check_source_auth'), patch.object(m,'source_probe_config',return_value=('127.0.0.1',5577,'')), patch.object(m,'stage_release',return_value=stage), patch.object(m,'SystemdControl') as ctl, patch.object(m,'run'), patch.object(m,'check_source_http',side_effect=m.InstallError('startup failed')):
+            with self.assertRaises(m.InstallError):m.source_locked(args,self.host,self.dest)
+            self.assertEqual(m.version(self.dest),'0.6.1')
+            self.assertEqual([call.args[0] for call in ctl.return_value.command.call_args_list],['stop','start','stop','start'])
+
 
 if __name__=='__main__':
     unittest.main()

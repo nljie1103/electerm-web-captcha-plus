@@ -18,7 +18,7 @@ import { createReleaseChecker, currentVersion } from './updates.js'
 import { createUpdateQueue } from './update-queue.js'
 
 const route = '/captcha-settings'
-const files = Object.fromEntries(['native.html', 'native.js', 'native.css'].map(name => [name, fileURLToPath(new URL(name, import.meta.url))]))
+const files = Object.fromEntries(['native.html', 'native.js', 'native.css','isolated-test.html','isolated-test.js'].map(name => [name, fileURLToPath(new URL(name, import.meta.url))]))
 const secrets = new Set(['SMTP_PASS', 'TOTP_SECRET', 'TENCENT_SECRET_KEY', 'TENCENT_SECRET_ID', 'TENCENT_APP_SECRET', 'GEETEST_KEY', 'TURNSTILE_SECRET_KEY', 'HCAPTCHA_SECRET_KEY', 'RECAPTCHA_API_KEY'])
 const defaults = { ...loginGuardDefaults, ENABLE_IP_WHITELIST:'0', IP_WHITELIST:'', CAPTCHA_TYPE: 'none', TIANAI_TYPE: 'SLIDER', TIANAI_MODE: 'random', TENCENT_REGION: 'cn', ENABLE_EMAIL_2FA: '0', SMTP_PORT: '587', ENABLE_TOTP: '0', MFA_MODE: 'all', RECAPTCHA_MIN_SCORE: '0.5' }
 const digest = value => createHash('sha256').update(value).digest()
@@ -154,8 +154,17 @@ export function mountSettings (app, requireSession, bootstrap, runtime, options 
   const base = (bootstrap.BASE_PATH || '').replace(/\/$/, '')
   app.get(route, ...protect, (req,res) => {
     if (!req.path.endsWith('/')) return res.redirect(302, base + route + '/')
-    res.set('Content-Security-Policy', nativeCsp).sendFile(files['native.html'])
+    res.set('Content-Security-Policy',"default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; frame-src 'self'; worker-src 'self' blob:; font-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'").sendFile(files['native.html'])
   })
+  // Public static sandbox document, no session or credentials needed. The
+  // browser enforces opaque origin even if opened outside the parent iframe.
+  app.get(route+'/isolated-test.html',headers,(req,res)=>{
+    res.removeHeader('X-Frame-Options')
+    res.set('Content-Security-Policy',nativeCsp.replace("frame-ancestors 'none'","frame-ancestors 'self'")+"; sandbox allow-scripts allow-forms")
+    res.sendFile(files['isolated-test.html'])
+  })
+  app.get(route+'/test-assets/native.css',headers,(req,res)=>res.sendFile(files['native.css']))
+  app.get(route+'/isolated-test.js',headers,(req,res)=>res.sendFile(files['isolated-test.js']))
   for (const name of ['native.js','native.css']) app.get(route+'/'+name, ...protect, (req,res) => res.sendFile(files[name]))
   app.get(route+'/api', ...protect, (req,res) => {
     let store

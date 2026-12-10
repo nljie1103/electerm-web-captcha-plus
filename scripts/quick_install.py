@@ -275,8 +275,8 @@ def wizard(tty):
     tty.write('\nElecterm Web CAPTCHA Plus · 一键安装 / Quick setup\n'
               '现有宿主必须已备份，保留主机恢复权限；仅服务管理可能需要系统授权。\n'
               'Back up existing data. Only service management may require system authorization.\n'
-              '安装及升级默认尝试启用在线更新服务，不修改 sudo 或 Docker 授权。\n'
-              'Install and upgrade try to enable the host updater without changing sudo or Docker permissions.\n')
+              '安装及升级默认启用在线更新服务，若需要一次性停启授权将单独确认。\n'
+              'Install and upgrade enable the host updater; any required service authorization is confirmed separately.\n')
     mode='1' if len(composes)==1 and not sources else '2' if len(sources)==1 and not composes else None
     if mode:
         tty.write(('已识别源码部署 / Detected source deployment\n' if mode=='2'

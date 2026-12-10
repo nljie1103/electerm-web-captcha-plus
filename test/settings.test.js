@@ -60,6 +60,12 @@ test('settings requires host auth; CSRF, wrong password, bad keys and concurrent
   const page=await f.req('/captcha-settings/')
   assert.equal(page.status,200)
   assert.match(page.headers.get('content-security-policy'),/frame-ancestors 'none'/)
+  assert.doesNotMatch(page.headers.get('content-security-policy'),/challenges\.cloudflare\.com/)
+  const sandbox=await f.req('/captcha-settings/isolated-test.html')
+  assert.equal(sandbox.status,200)
+  assert.match(sandbox.headers.get('content-security-policy'),/sandbox allow-scripts allow-forms/)
+  assert.doesNotMatch(sandbox.headers.get('content-security-policy'),/allow-same-origin/)
+
   assert.match(await page.text(),/CAPTCHA Plus/)
   const snap=await(await f.req('/captcha-settings/api')).json()
   assert.equal(snap.revision,0)

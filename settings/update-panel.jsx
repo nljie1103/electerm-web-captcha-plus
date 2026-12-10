@@ -50,6 +50,7 @@ export default function UpdatePanel({lang,disabled,password,onPasswordRequired,o
   const command=latest&&/^v\d+\.\d+\.\d+$/.test(latest.tag)
     ? 'curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/'+latest.tag+'/bootstrap.sh | bash' : ''
   const active=['queued','running'].includes(agent?.state)
+  const phaseText={checking:t('Checking release','校验正式版本'),backup:t('Backing up settings','备份安全配置'),download:t('Downloading release','下载正式版本'),install:t('Building, installing and restarting','构建、安装并重启服务'),health:t('Checking service health','检查服务健康状态')}
   return <section className='plus-security-section'>
     <div className='plus-security-heading'><h3>{t('Extension updates','扩展更新')}</h3><Button loading={busy} disabled={disabled||busy} onClick={check}>{t('Check for updates','检查更新')}</Button></div>
     <div className='console-policy-row'><span>{t('Installed version','当前版本')}</span><strong>{result?.currentVersion?'v'+result.currentVersion:'—'}</strong></div>
@@ -57,9 +58,9 @@ export default function UpdatePanel({lang,disabled,password,onPasswordRequired,o
     {error?<Alert type='error' showIcon message={t('Unable to check releases. Try again later.','无法检查正式版本，请稍后重试。')}/>:result&&!latest?<Alert type='info' showIcon message={t('No stable release is currently published.','目前尚无可用的正式发布版本。')}/>:result&&<Tag color={result.updateAvailable?'blue':'green'}>{result.updateAvailable?t('Update available','发现新版本'):t('No newer stable version','没有更新的正式版本')}</Tag>}
     <div className='console-policy-row'><span>{t('Host update agent','宿主更新服务')}</span><Tag color={agent?.available?'green':'default'}>{agent?.available?t('Connected','已连接'):t('Not connected','未连接')}</Tag></div>
     {active&&!agent?.available&&<Alert type='warning' showIcon message={t('Updater heartbeat unavailable. Check the host before retrying.','更新服务心跳中断，请先在宿主检查任务状态。')}/>}
-    {active&&<Alert type='info' showIcon message={t('Update queued or running. The service may restart briefly.','更新已提交或正在执行，服务可能短暂重启。')}/>}
+    {active&&<Alert type='info' showIcon message={phaseText[agent?.phase]||t('Update queued or running','更新已提交，等待执行')} description={t('The service may restart briefly.','服务可能短暂重启。')}/>}
     {agent?.state==='succeeded'&&<Alert type='success' showIcon message={t('Host update completed. Reload the page to load the new version.','宿主更新完成，请刷新页面加载新版。')} action={<Button onClick={()=>location.reload()}>{t('Reload page','刷新页面')}</Button>}/>}
-    {agent?.state==='failed'&&<Alert type='error' showIcon message={t('Host update failed. Check the host updater logs before retrying.','宿主更新失败，请查看宿主更新服务日志后重试。')}/>}
+    {agent?.state==='failed'&&<Alert type='error' showIcon message={t('Host update failed','宿主更新失败')} description={(phaseText[agent?.phase]||'')+' · '+t('Check host updater logs and recovery status before retrying.','请查看宿主更新日志及回滚状态后重试。')}/>}
     {startError&&<Alert type='error' showIcon message={startError==='password'?t('Incorrect administrator password. Please try again.','管理员密码不正确，请重新输入。'):t('Update unavailable, busy or release changed. Check again.','更新不可用、正在执行或版本已变化，请重新检查。')}/>}
     {result?.updateAvailable&&agent?.available&&!active&&<>
       <Checkbox checked={confirmed} disabled={disabled||submitting} onChange={e=>setConfirmed(e.target.checked)}>{t('I have backed up the host data and allow a restart.','我已备份宿主数据，允许重启服务。')}</Checkbox>
@@ -73,6 +74,6 @@ export default function UpdatePanel({lang,disabled,password,onPasswordRequired,o
         <a href={latest.url} target='_blank' rel='noreferrer'>{t('Release notes','发布说明')}</a>
       </Space>
     </>}
-    <p className='plus-security-muted'>{t('Only stable releases are shown. Direct updates require the separately configured host agent; without it, use the host command.','仅检查本项目正式发布版本。直接更新需要独立配置的宿主更新服务，未连接时请使用宿主命令。')}</p>
+    <p className='plus-security-muted'>{t('Only stable releases are shown. The installer configures the host updater; if it is not connected, run the host installer once to repair it.','仅检查本项目正式发布版本。安装器配置宿主更新服务；未连接时请在宿主运行一次安装器完成修复。')}</p>
   </section>
 }

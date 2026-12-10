@@ -10,3 +10,5 @@ settings/test-frame.css
 
 __pycache__/
 *.pyc
+
+/settings/isolated-test.js

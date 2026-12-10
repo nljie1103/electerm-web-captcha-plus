@@ -1,6 +1,6 @@
 {
   "name": "electerm-web-captcha-plus",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "private": true,
   "type": "module",
   "description": "Multi-provider CAPTCHA, email OTP and TOTP login extension for Electerm Web",
@@ -9,7 +9,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "esbuild form.jsx --bundle --minify --format=esm --outfile=form.js --loader:.css=text && esbuild settings/native-entry.jsx --bundle --minify --format=esm --outfile=settings/native.js --define:process.env.NODE_ENV=\\\"production\\\"",
+    "build": "esbuild form.jsx --bundle --minify --format=esm --outfile=form.js --loader:.css=text && esbuild settings/native-entry.jsx --bundle --minify --format=esm --outfile=settings/native.js --define:process.env.NODE_ENV=\\\"production\\\" && esbuild settings/isolated-test-entry.jsx --bundle --minify --format=iife --outfile=settings/isolated-test.js --define:process.env.NODE_ENV=\\\"production\\\"",
     "prepare": "npm run build",
     "test": "node --test test/*.test.js",
     "test:browser": "node --test test/browser.js test/browser-commercial.js",

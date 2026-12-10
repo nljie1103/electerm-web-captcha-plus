@@ -3,7 +3,7 @@
 For a built Electerm Web with the official login extension API. Linux/macOS with Bash, Python 3, Git and tar are required. Source mode requires Node.js 24+ and npm; Docker mode uses Node inside the official image and requires Docker Engine, a compatible Compose v2+ CLI and Docker permissions. The installer does not install OS packages or elevate the build process. Managing systemd services may request sudo authorization.
 
 ```bash
-git clone --branch v0.6.1 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
+git clone --branch v0.6.2 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
 cd electerm-web-captcha-plus
 ```
 
@@ -14,7 +14,7 @@ Without `--version`, the installer uses its repository's committed HEAD, not unc
 Back up existing host data and keys first. Review and trust [bootstrap.sh](../bootstrap.sh). Run in an interactive terminal with curl, Git, Python 3, Bash and tar:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.1/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.2/bootstrap.sh | bash
 ```
 
 A uniquely detected compatible source host or official Compose project opens its action menu directly; registered extensions default to upgrade. Backup/restart confirmations default to Yes (back up first); entering n or closing input cancels. New installations default to Tianai Java, while upgrades inherit existing runtime files and skip setup when healthy. Ambiguous or missing paths require selection or input. Choose other to return to the deployment menu. A new deployment binds to localhost by default and stores a generated administrator password in a mode-0600 .env file. Use an HTTPS proxy for remote access. If discovery is ambiguous, enter the actual path. No OS dependency installation is performed.
@@ -22,7 +22,7 @@ A uniquely detected compatible source host or official Compose project opens its
 For noninteractive installation, pass explicit arguments after backup:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.1/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.2/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml
 ```
 
 ## Existing source host
@@ -45,7 +45,7 @@ The default installation directory is electerm-web-captcha-plus-installed beside
 
 ```bash
 ./install.sh source status --host /opt/electerm-web
-./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.6.1
+./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.6.2
 ./install.sh source uninstall --host /opt/electerm-web --stopped
 ```
 
@@ -73,7 +73,7 @@ Otherwise a recreated container will not load the extension. Do not use the over
 
 ```bash
 ./install.sh docker status --compose-file /opt/electerm/docker-compose.yml
-./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.6.1
+./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.6.2
 ./install.sh docker uninstall --compose-file /opt/electerm/docker-compose.yml
 ```
 
@@ -100,13 +100,13 @@ Run `npm run test:installer` for installer regression tests (Docker subprocesses
 
 ## Online updates
 
-The Online update section checks GitHub stable releases only (no drafts or pre-releases). Interactive install and upgrade attempt to register an independent systemd updater at boot, reusing the identical active service. Explicit installation commands can add --online-update. Existing noninteractive source service permissions or compatible Docker data bind mounts are required; the installer never modifies sudoers or grants Docker access. If requirements are missing, the extension installation still succeeds and terminal upgrades remain available. Without a connected host updater, copy the pinned host installation command. Direct updates are opt-in and use a separate host-side process; the web application cannot supply arbitrary commands, host paths or Docker arguments.
+The Online update section checks GitHub stable releases only (no drafts or pre-releases). Interactive install and upgrade attempt to register an independent systemd updater at boot, reusing the identical active service. Explicit installation commands can add --online-update. If a standard source systemd service lacks noninteractive stop/start authorization, the installer requests explicit one-time consent for exactly those two commands, validates the sudoers rule, and does not grant other privileges. Docker requires an already authorized host user with access to the private settings mount; no Docker rights are granted. If requirements are missing, the extension installation still succeeds and terminal upgrades remain available. Without a connected host updater, copy the pinned host installation command. Direct updates are opt-in and use a separate host-side process; the web application cannot supply arbitrary commands, host paths or Docker arguments.
 
 Use a separate trusted release checkout that will not be replaced during upgrades. Back up all host data. For a source deployment, adapt the following to the actual host:
 
     python3 scripts/update-agent.py --settings-dir /home/ubuntu/electerm-data/captcha-plus --host /home/ubuntu/electerm-web --systemd electerm-web.service
 
-Run as the non-root deployment administrator with Node.js 24+, npm, Git and Python 3 available in PATH. The designated service must already be manageable noninteractively. An administrator can configure a separate persistent systemd service with permissions limited to that host service. Do not give the web application unrestricted sudo.
+Run as the non-root deployment administrator with Node.js 24+, npm, Git and Python 3 available in PATH. The designated service must be manageable noninteractively; the installer offers explicit narrow authorization when required. The interactive installer can configure a persistent systemd service with permissions limited to that host service after consent. Do not give the web application unrestricted sudo.
 
 For a supported Compose deployment, use:
 
@@ -115,3 +115,5 @@ For a supported Compose deployment, use:
 Supply the actual project name when necessary using --project-name. The host-side process needs Docker permission and must share the private extension settings directory with the same owner UID as the container. When safe directory sharing is unavailable, retain the terminal workflow. Never expose the Docker socket to the web application. Optionally use --tianai.
 
 Updates require the active administrator session, password and explicit backup/restart confirmation. The worker independently rechecks the latest stable tag, backs up settings.sqlite and settings.key into the private update-backups directory, then invokes the installer. Back up all host data separately. A restart may interrupt the browser connection. Check host logs after a failed/interrupted job; interrupted jobs are not replayed automatically. The independent updater itself requires administrator maintenance and is not installed or elevated by the web application.
+
+Commercial CAPTCHA tests run in an opaque-origin sandbox, with only a fixed test-action message bridge; saved settings remain editable after testing. Real provider compatibility depends on provider policies. Web upgrades display stages and source upgrades verify local HTTP health before accepting the new installation; failed activation attempts restore the previous code.
