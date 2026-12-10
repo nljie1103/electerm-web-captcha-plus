@@ -547,7 +547,8 @@ def docker_locked(args,path,cmd,name,service,home):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode',choices=['source','docker'])
-    parser.add_argument('action',choices=['install','upgrade','status','uninstall'])
+    parser.add_argument('action',choices=['install','upgrade','status','uninstall','repair-ip'])
+    parser.add_argument('--domain',help='Exact public hostname for local Nginx IP repair')
     parser.add_argument('--version',help='Exact release tag; default: current checkout HEAD')
     parser.add_argument('--tianai',action='store_true',help='Prepare optional Java runtime; existing private runtime is inherited')
     parser.add_argument('--online-update',action='store_true',help='Configure the persistent host updater')
@@ -562,6 +563,11 @@ def main():
     parser.add_argument('--project-name')
     args=parser.parse_args()
     try:
+        if args.action=='repair-ip':
+            require(args.mode=='source','Automatic proxy repair currently supports source deployment only')
+            from repair_proxy import repair
+            repair(args)
+            return 0
         (source if args.mode=='source' else docker)(args)
         if args.action=='uninstall':
             try:

@@ -1,4 +1,5 @@
 import { BlockList, isIP } from 'node:net'
+import { timingSafeEqual } from 'node:crypto'
 
 // Canonicalize mapped IPv4 addresses as IPv4. No ports, zones or hostnames.
 export function normalizeIp (value) {
@@ -38,13 +39,21 @@ export function parseWhitelist (value = '') {
   })
 }
 
-const forwarded = ['forwarded', 'x-forwarded-for', 'x-real-ip', 'cf-connecting-ip', 'true-client-ip']
+const forwarded = ['forwarded', 'x-forwarded-for', 'x-real-ip', 'cf-connecting-ip', 'true-client-ip', 'x-electerm-client-ip', 'x-electerm-proxy-token']
 
 // Host-only trust boundary. A web setting must never make a proxy trusted.
 export function createIpSource (env) {
   const mode = env.PLUS_LOGIN_IP_SOURCE || 'disabled'
   if (!['disabled', 'direct', 'trusted-proxy'].includes(mode)) throw new TypeError('Invalid login IP source')
   const proxies = new Set()
+  const token=env.PLUS_TRUSTED_PROXY_TOKEN||''
+  if(token&&(typeof token!=='string'||! /^[a-f0-9]{64}$/.test(token)))throw new TypeError('Invalid trusted proxy token')
+  const header=(req,name)=>{
+    if(!Array.isArray(req.rawHeaders))return null
+    const values=[]
+    for(let i=0;i<req.rawHeaders.length;i+=2)if(req.rawHeaders[i].toLowerCase()===name)values.push(req.rawHeaders[i+1])
+    return values.length===1&&values[0]===req.headers?.[name]?values[0]:null
+  }
   if (mode === 'trusted-proxy') {
     const values = String(env.PLUS_TRUSTED_PROXY_IPS || '').split(',').map(v => v.trim())
     if (values.length > 32 || values.some(v => !normalizeIp(v))) throw new TypeError('Trusted proxies require exact IP addresses')
@@ -59,20 +68,21 @@ export function createIpSource (env) {
       return peer
     }
     if (!proxies.has(peer)) return null
-    // The trusted proxy MUST overwrite, not append, this one header. Reject
-    // missing, multiple, duplicate or malformed values. Never trust other headers.
-    const raw = req.rawHeaders
-    if (!Array.isArray(raw)) return null
-    const values = []
-    for (let i = 0; i < raw.length; i += 2) {
-      if (raw[i].toLowerCase() === 'x-forwarded-for') values.push(raw[i + 1])
+    // A managed proxy proves its identity with a private header and
+    // overwrites a dedicated address header. Legacy manual setup uses XFF.
+    if(token){
+      const proof=header(req,'x-electerm-proxy-token')
+      if(typeof proof!=='string'||! /^[a-f0-9]{64}$/.test(proof)||!timingSafeEqual(Buffer.from(proof),Buffer.from(token)))return null
     }
-    if (values.length !== 1 || values[0] !== req.headers?.['x-forwarded-for']) return null
-    const ip = normalizeIp(values[0])
+    const ip=normalizeIp(header(req,token?'x-electerm-client-ip':'x-forwarded-for'))
     if (!ip || proxies.has(ip)) return null
     return ip
   }
-  return { mode, resolve }
+  const diagnose=req=>{
+    const peer=normalizeIp(req.socket?.remoteAddress)
+    return {peer,authenticatedProxy:!!token,reason:resolve(req)?'verified':mode==='disabled'?'disabled':mode==='direct'?'unexpected-forwarding':!proxies.has(peer)?'untrusted-peer':token?'proxy-proof-missing':'invalid-forwarding'}
+  }
+  return { mode, resolve, diagnose }
 }
 
 export function createIpWhitelist (env, source = createIpSource(env)) {

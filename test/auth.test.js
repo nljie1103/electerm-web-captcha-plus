@@ -265,3 +265,22 @@ test('multi-provider browser flow is cookie-bound, retries one part, and consume
   assert.equal(await f.status(login.headers.get('set-cookie').split(';')[0]), 200)
   assert.equal((await f.post('/login', body, { cookie })).status, 401)
 })
+
+test('authenticated proxy whitelist never replaces host password and leaves other IPs subject to CAPTCHA and MFA',async t=>{
+  const token='c'.repeat(64)
+  const f=await fixture(t,{captchaFactory:()=>({answer:'ABCDE',publicData:{type:'image'}})},{
+    ...totpEnv,CAPTCHA_TYPE:'image',ENABLE_IP_WHITELIST:'1',IP_WHITELIST:'203.0.113.24',
+    PLUS_LOGIN_IP_SOURCE:'trusted-proxy',PLUS_TRUSTED_PROXY_IPS:'127.0.0.1',PLUS_TRUSTED_PROXY_TOKEN:token
+  })
+  const headers={'x-electerm-client-ip':'203.0.113.24','x-electerm-proxy-token':token}
+  const allowed=await(await f.post('/login/challenge',{},headers)).json()
+  assert.equal(allowed.ipWhitelisted,true)
+  assert.equal((await f.post('/login',{password:'wrong'},headers)).status,401)
+  const logged=await f.post('/login',{password:env.SERVER_PASS},headers)
+  assert.equal(logged.status,200)
+  assert.ok(logged.headers.get('set-cookie'))
+  for(const other of [{'x-forwarded-for':'203.0.113.24'},{...headers,'x-electerm-client-ip':'198.51.100.2'},{...headers,'x-electerm-proxy-token':'d'.repeat(64)}]){
+    assert.equal((await(await f.post('/login/challenge',{},other)).json()).type,'image')
+    assert.equal((await f.post('/login',{password:env.SERVER_PASS},other)).status,401)
+  }
+})
