@@ -140,8 +140,7 @@ export default function NativeCaptcha ({ challenge, lang, mode, disabled, onProo
       }
       if (provider === 'recaptcha') {
         Object.assign(options, {
-          size: (parent?.parentElement?.clientWidth || 330) < 310 ? 'compact' : 'normal',
-          action: 'LOGIN'
+          size: (parent?.parentElement?.clientWidth || 330) < 310 ? 'compact' : 'normal'
         })
       }
       setState('ready')

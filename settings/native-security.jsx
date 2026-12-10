@@ -207,9 +207,9 @@ export default function SecuritySettings ({lang}) {
         {visible !== null && <Input readOnly value={visible} aria-label={label + t(' (revealed)', '（已显示）')} autoComplete='off' />}
         <div className='plus-security-field-meta'>
           <Tag color={edited ? 'orange' : stored ? 'green' : undefined}>{edited
-            ? (patch[key] ? t('Pending save', '待保存') : t('Pending removal', '待清除'))
+            ? (patch[key] ? t('Pending save', '待保存') : key==='RECAPTCHA_MIN_SCORE'?t('Restore default 0.5 on save','保存后恢复默认值 0.5'):t('Pending removal', '待清除'))
             : stored
-              ? (source === 'environment' ? t('From environment', '启动环境已配置') : t('Saved', '已保存'))
+              ? (source === 'default'?t('Using default (0.5)','使用默认值（0.5）'):source === 'environment' ? t('From environment', '启动环境已配置') : t('Saved', '已保存'))
               : t('Not configured', '未配置')}
           </Tag>
           {secret && stored && !edited && renderReveal(key)}

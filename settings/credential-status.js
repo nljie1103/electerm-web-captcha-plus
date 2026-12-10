@@ -15,6 +15,10 @@ export function credentialStatus (bootstrap, saved) {
   for (const key of fields) {
     const persisted = Object.hasOwn(saved, key)
     const value = persisted ? saved[key] : bootstrap?.[key]
+    if(key==='RECAPTCHA_MIN_SCORE' && (value===undefined||value===null||value==='')){
+      status[key]={configured:true,source:'default',value:'0.5'}
+      continue
+    }
     const configured = present(value)
     // The host-only Tianai service URL is not a browser setting.
     status[key] = {

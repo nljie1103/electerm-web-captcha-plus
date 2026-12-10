@@ -314,6 +314,7 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
     let diagnostic
     const passed = await verifyPart(entry, part, proof, req, widget?.cdata || id, now, code => {
       if (part.provider === 'turnstile' && ['turnstile-rejected', 'turnstile-config', 'turnstile-expired', 'turnstile-service-unavailable'].includes(code)) diagnostic = code
+      if(part.provider==='recaptcha'&&/^recaptcha-(token-invalid|hostname-mismatch|action-mismatch|risk-score-rejected|configuration|rate-limited|service-unavailable)$/.test(code))diagnostic=code
     })
     entry.verifying = false
     if (captchas.get(id) !== entry || !bound(entry, req, Date.now())) {
@@ -323,7 +324,7 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
     const finished = Date.now()
     expireParts(entry, finished)
     if (!passed || entry.failed.has(key)) {
-      const detail = part.provider === 'turnstile' ? { error: diagnostic || 'turnstile-rejected' } : {}
+      const detail = part.provider === 'turnstile' ? { error: diagnostic || 'turnstile-rejected' } : part.provider==='recaptcha' ? {error:diagnostic||'recaptcha-token-invalid'} : {}
       if (entry.independent) {
         entry.failed.add(key)
         entry.deadlines.delete(key)

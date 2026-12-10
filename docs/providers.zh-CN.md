@@ -101,7 +101,7 @@
 | 组件成功但后端失败 | Enterprise API 是否启用；API key 与网站密钥是否同项目；API 限制是否包含 Enterprise API；IP 限制是否匹配服务器；额度及评分 |
 | Google 网络加载失败 | 浏览器可访问 google.com/recaptcha；服务器可访问 recaptchaenterprise.googleapis.com；检查防火墙及地域网络 |
 
-官方显式渲染配置 action=LOGIN，评估请求使用 expectedAction=LOGIN，并严格核对返回 action。仍必须通过官方评估的 tokenProperties.valid、精确 hostname 与数值风险评分校验，不会因前端成功就放行。
+官方显式渲染的复选框不要求 action，评估请求不发送 expectedAction；没有 action 或返回空字符串不再被误判为失败。若返回非空操作名则仍拒绝非 LOGIN 的值。必须通过官方评估的 tokenProperties.valid、精确 hostname 与数值风险评分校验，不会因前端成功就放行。默认评分 0.5 在后台标记为使用默认值；清空自定义值时恢复默认。验证失败时显示凭据、域名、评分、接口配置、额度或网络等诊断类别。
 
 [创建网站密钥](https://docs.cloud.google.com/recaptcha/docs/create-key-website) · [显式渲染复选框](https://docs.cloud.google.com/recaptcha/docs/instrument-web-pages-with-checkbox) · [创建评估](https://docs.cloud.google.com/recaptcha/docs/create-assessment-website) · [API key 管理](https://docs.cloud.google.com/docs/authentication/api-keys)
 

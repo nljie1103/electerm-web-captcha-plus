@@ -200,12 +200,15 @@ class SystemdControl:
             require(self.sudo, 'sudo not found; stop manually and use --stopped.')
             # Some NOPASSWD policies authorize specific commands but reject
             # sudo -v (e.g. verifypw=all). Inspect exact command permissions.
-            self.passwordless=all(self.no_password(action) for action in ('stop','start'))
+            # Workers run the exact commands with fresh, noninteractive sudo.
+            # A human-readable listing is not an execution authorization test.
+            self.passwordless=os.environ.get('CAPTCHA_PLUS_NONINTERACTIVE')=='1' or all(self.no_password(action) for action in ('stop','start'))
             if not self.passwordless:
                 require(os.environ.get('CAPTCHA_PLUS_NONINTERACTIVE')!='1', 'Noninteractive service authorization unavailable; run the installer on the host to authorize updates.')
                 run(self.sudo,'-v')
-            for action in ('stop','start'):
-                run(self.sudo,'-n','-l','--',self.binary,action,self.unit,capture=True)
+            if os.environ.get('CAPTCHA_PLUS_NONINTERACTIVE')!='1':
+                for action in ('stop','start'):
+                    run(self.sudo,'-n','-l','--',self.binary,action,self.unit,capture=True)
 
     def no_password(self, action):
         result=subprocess.run([self.sudo,'-n','-ll','--',self.binary,action,self.unit],
@@ -227,7 +230,9 @@ class SystemdControl:
                               stderr=subprocess.DEVNULL).returncode:
                 require(os.environ.get('CAPTCHA_PLUS_NONINTERACTIVE')!='1','Service authorization expired')
                 run(self.sudo,'-v')
-            run(self.sudo,'-n','--',self.binary,action,self.unit)
+            if os.environ.get('CAPTCHA_PLUS_NONINTERACTIVE')=='1':
+                run(self.sudo,'-k','-n','--',self.binary,action,self.unit)
+            else:run(self.sudo,'-n','--',self.binary,action,self.unit)
         else:
             run(self.binary,action,self.unit)
 

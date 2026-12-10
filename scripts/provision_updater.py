@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 import install as manager
 from quick_install import unit_matches_host
@@ -70,42 +71,61 @@ def validate_service_for_grant(info):
     manager.require(not re.search(r'^\s*(OnFailure|OnSuccess|FailureAction|SuccessAction|StartLimitAction|RootDirectory|RootImage|BindPaths|BindReadOnlyPaths)\s*=\s*[^\s#]',text,re.M),'Custom service lifecycle actions require manual authorization')
 
 
+def verify_service_authorization(ctl):
+    # sudo-rs and sudo.ws both support ignoring cached authentication with
+    # -k and refusing prompts with -n. Prove only the approved operations.
+    def command(action):
+        manager.run(ctl.sudo,'-k','-n','--',ctl.binary,action,ctl.unit)
+    # Verify start while the original service is still running before stopping it.
+    command('start')
+    stopped=True
+    try:
+        command('stop')
+        command('start')
+        stopped=False
+    finally:
+        if stopped:
+            # Recover using the original interactive admin authorization.
+            manager.run(ctl.sudo,'--',ctl.binary,'start',ctl.unit)
+
+
 def authorize_service(args,info,ctl,user):
     if all(ctl.no_password(action) for action in ('stop','start')):return
     validate_service_for_grant(info)
+    name='zz-captcha-plus-'+hashlib.sha256((user+'\0'+ctl.unit).encode()).hexdigest()[:16]
+    target=Path('/etc/sudoers.d')/name
+    content=permission_rule(user,ctl.binary,ctl.unit)
+    # A previous grant is already consented; never silently replace a rule.
+    if target.exists() or target.is_symlink():
+        manager.require(not target.is_symlink() and target.stat().st_uid==0,'Existing authorization file must be reviewed manually')
+        manager.require(manager.run('sudo','cat',target,capture=True)==content,'Existing authorization file differs; preserve it')
+        verify_service_authorization(ctl)
+        print('Online update: reused and verified existing service authorization')
+        return
     if not getattr(args,'authorize_online_update',False):
         try:
             with open('/dev/tty','r',encoding='utf8') as reader, open('/dev/tty','w',encoding='utf8') as tty:
                 tty.write('在线更新需要一次性授权：仅允许 '+user+' 无密码停止/启动 '+ctl.unit+'，不授予其他命令。\n'
-                          'Authorize ONLY stop/start of this service for future web updates? (y/N) [N]: ')
+                          '授权后将实际停启服务验证权限。 / Authorize and verify ONLY stop/start of this service? (y/N) [N]: ')
                 tty.flush()
                 approved=reader.readline().strip().lower() in ('y','yes')
         except OSError:approved=False
         manager.require(approved,'Host update authorization was not granted')
     visudo=shutil.which('visudo') or '/usr/sbin/visudo'
     manager.require(Path(visudo).is_file(),'visudo is required')
-    name='zz-captcha-plus-'+hashlib.sha256((user+'\0'+ctl.unit).encode()).hexdigest()[:16]
-    target=Path('/etc/sudoers.d')/name
-    content=permission_rule(user,ctl.binary,ctl.unit)
-    # Never replace an existing policy file. Validate the exact two commands.
-    if target.exists() or target.is_symlink():
-        manager.require(not target.is_symlink() and target.stat().st_uid==0,'Existing authorization file must be reviewed manually')
-        manager.require(manager.run('sudo','cat',target,capture=True)==content,'Existing authorization file differs; preserve it')
-    else:
-        with tempfile.TemporaryDirectory(prefix='captcha-plus-auth-') as work:
-            candidate=Path(work)/name
-            candidate.write_text(content)
-            candidate.chmod(0o440)
-            manager.run('sudo',visudo,'-cf',candidate)
-            manager.run('sudo','install','-o','root','-g','root','-m','0440',candidate,target)
-        try:
-            manager.run('sudo',visudo,'-c')
-            manager.require(all(ctl.no_password(action) for action in ('stop','start')),'Specific noninteractive policy was not accepted')
-        except BaseException:
-            subprocess.run(['sudo','rm','--',str(target)],check=False)
-            raise
-    manager.require(all(ctl.no_password(action) for action in ('stop','start')),'Specific noninteractive authorization is unavailable')
-    print('Online update: authorized only stop/start of',ctl.unit)
+    with tempfile.TemporaryDirectory(prefix='captcha-plus-auth-') as work:
+        candidate=Path(work)/name
+        candidate.write_text(content)
+        candidate.chmod(0o440)
+        manager.run('sudo',visudo,'-cf',candidate)
+        manager.run('sudo','install','-o','root','-g','root','-m','0440',candidate,target)
+    try:
+        manager.run('sudo',visudo,'-c')
+        verify_service_authorization(ctl)
+    except BaseException:
+        subprocess.run(['sudo','rm','--',str(target)],check=False)
+        raise
+    print('Online update: authorized and verified only stop/start of',ctl.unit)
 
 
 def source_plan(args):
@@ -202,6 +222,7 @@ def provision(args):
                 manager.run('systemd-analyze','verify',candidate)
             manager.run('sudo','install','-o','root','-g','root','-m','0644',candidate,unit)
         created=True
+    heartbeat_after=time.time()*1000
     try:
         if created:manager.run('sudo','systemctl','daemon-reload')
         enabled=subprocess.run(['systemctl','is-enabled','--quiet',name]).returncode==0
@@ -217,7 +238,15 @@ def provision(args):
             else:
                 manager.run('sudo','systemctl','restart',name)
         manager.run('systemctl','is-active','--quiet',name)
-    except (OSError,subprocess.SubprocessError):
+        status=Path(command[command.index('--settings-dir')+1])/'online-update/status.json'
+        for _ in range(15):
+            try:
+                info=json.loads(status.read_text())
+                if info['updatedAt']>=heartbeat_after and abs(time.time()*1000-info['updatedAt'])<10000 and subprocess.run(['systemctl','is-active','--quiet',name]).returncode==0:break
+            except (OSError,ValueError,KeyError,TypeError):pass
+            time.sleep(1)
+        else:raise manager.InstallError('Updater started but did not produce a fresh heartbeat')
+    except (OSError,subprocess.SubprocessError,manager.InstallError):
         if created:
             subprocess.run(['sudo','systemctl','disable','--now',name],check=False)
             subprocess.run(['sudo','rm','--',str(unit)],check=False)

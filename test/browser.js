@@ -545,3 +545,57 @@ test('commercial test is isolated from admin form and permits saving without rel
   await page.getByText('Saved and active. The next login uses the new policy.',{exact:true}).waitFor()
   assert.equal((await(await page.request.get(base+'/captcha-settings/api')).json()).revision,1)
 })
+
+test('Google checkbox test accepts absent action and default score', {timeout:25000},async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'electerm-recaptcha-test-'))
+  t.after(()=>rm(dir,{recursive:true,force:true}))
+  for(const name of ['dist','package.json','node_modules'])await symlink(join(host,name),join(dir,name),name==='package.json'?'file':'dir')
+  await mkdir(join(dir,'home'),{mode:0o700})
+  await mkdir(join(dir,'db'),{mode:0o700})
+  await writeFile(join(dir,'config.js'), 'import {createExtension} from '+JSON.stringify(new URL('../index.js',import.meta.url).href)+'; const original=globalThis.fetch;globalThis.fetch=(url,options)=>String(url)==="https://recaptchaenterprise.googleapis.com/v1/projects/fixture-project/assessments"?Promise.resolve(new Response(JSON.stringify({tokenProperties:{valid:true,hostname:"fixture.example"},riskAnalysis:{score:0.5}}))):original(url,options);export const extensions=[createExtension()]')
+  const password='isolated-test-fixture-password'
+  const child=fork(new URL('./serve.js',import.meta.url),[],{cwd:dir,env:{
+    ...process.env,ELECTERM_WEB_DIR:host,NODE_ENV:'production',HOST:'127.0.0.1',PUBLIC_ORIGIN:'',ENABLE_AUTH:'1',SERVER_PASS:password,
+    HOME:join(dir,'home'),DB_PATH:join(dir,'db'),CAPTCHA_SETTINGS_DIR:join(dir,'private-settings'),BASE_PATH:'/terminal',
+    DISABLE_LOCAL_TERMINAL:'1',CAPTCHA_TYPE:'none',ENABLE_EMAIL_2FA:'0',ENABLE_TOTP:'0',
+    RECAPTCHA_PROJECT_ID:'fixture-project',RECAPTCHA_SITE_KEY:'fixture-public-recaptcha-key',RECAPTCHA_API_KEY:'fixture-private-api-key',RECAPTCHA_HOSTNAME:'fixture.example'
+  },stdio:['ignore','inherit','inherit','ipc']})
+  t.after(async()=>{if(child.exitCode===null&&child.signalCode===null){const exited=once(child,'exit');child.kill('SIGKILL');await exited}})
+  const [{port}]=await Promise.race([once(child,'message'),once(child,'exit').then(([code])=>{throw new Error('Host exited '+code)})])
+  const base='http://127.0.0.1:'+port+'/terminal'
+  const browser=await chromium.launch({channel:process.env.PLAYWRIGHT_CHANNEL,executablePath:process.env.CHROMIUM_PATH})
+  t.after(()=>browser.close())
+  const page=await browser.newPage({locale:'en-US'})
+  await page.route(/^https?:\/\//,route=>{
+    const url=route.request().url()
+    if(url.startsWith('https://www.google.com/recaptcha/enterprise.js')){
+      return route.fulfill({contentType:'application/javascript',body:
+        'window.grecaptcha={enterprise:{render(root,o){if(o.action!==undefined)throw Error("Unexpected action");let inaccessible=false;try{parent.document.querySelector("#global-admin-password")}catch{inaccessible=true}const b=document.createElement("button");b.textContent=inaccessible?"Isolated vendor widget":"UNSAFE";b.onclick=()=>o.callback("fixture-google-token");root.append(b);return 1},reset(){}}};window.plusNativeReady_recaptcha?.()'})
+    }
+    return new URL(url).origin===new URL(base).origin?route.continue():route.abort()
+  })
+  await page.goto(base+'/')
+  await page.getByPlaceholder('Password',{exact:true}).fill(password)
+  const authorized=page.waitForResponse(r=>r.url()===base+'/api/get-constants'&&r.status()===200)
+  await page.getByRole('button',{name:'Sign in',exact:true}).click()
+  await authorized
+  await page.goto(base+'/captcha-settings/')
+  const nav=page.getByRole('navigation',{name:'Settings navigation'})
+  await nav.getByRole('button',{name:'CAPTCHA',exact:true}).click()
+  await page.getByRole('combobox',{name:'Provider to test',exact:true}).click()
+  await page.locator('.ant-select-dropdown:visible .rc-virtual-list-holder').evaluate(el=>{el.scrollTop=el.scrollHeight})
+  await page.locator('.ant-select-dropdown:visible').getByText('Google reCAPTCHA',{exact:true}).click()
+  await page.getByRole('button',{name:'Test saved CAPTCHA',exact:true}).click()
+  const frame=page.frameLocator('iframe[title="Isolated commercial CAPTCHA test"]')
+  await frame.getByRole('button',{name:'Isolated vendor widget'}).click()
+  await frame.getByRole('button',{name:'Verify provider response',exact:true}).click()
+  await page.getByText(/Server verification passed, configuration revision /).waitFor()
+  assert.equal(await page.evaluate(()=>typeof window.grecaptcha),'undefined')
+  await page.getByRole('button',{name:'Cancel test',exact:true}).click()
+  await nav.getByRole('button',{name:'Access protection',exact:true}).click()
+  await page.getByRole('switch',{name:'IP temporary ban',exact:true}).click()
+  await page.getByLabel('Current Electerm password',{exact:true}).fill(password)
+  await page.getByRole('button',{name:'Save settings',exact:true}).click()
+  await page.getByText('Saved and active. The next login uses the new policy.',{exact:true}).waitFor()
+  assert.equal((await(await page.request.get(base+'/captcha-settings/api')).json()).revision,1)
+})

@@ -18,11 +18,12 @@ export function createRecaptcha (env, request = globalThis.fetch) {
     /[^0-9.]/.test(threshold)) throw new TypeError('Invalid reCAPTCHA configuration')
   return Object.freeze({
     publicConfig: Object.freeze({ provider: 'recaptcha', sitekey }),
-    async verify (proof, ip) {
-      if (!proof || typeof proof !== 'object' || Array.isArray(proof) ||
+    async verify (proof, ip, _challengeId, diagnose=()=>{}) {
+      const reject=reason=>{console.warn('[reCAPTCHA] assessment rejected:',reason);diagnose('recaptcha-'+reason);return false}
+    if (!proof || typeof proof !== 'object' || Array.isArray(proof) ||
         Object.keys(proof).length !== 1 || !Object.hasOwn(proof, 'token') ||
-        typeof proof.token !== 'string' || !proof.token || proof.token.length > 4096) return false
-      const event = { token: proof.token, siteKey: sitekey, expectedAction: action }
+        typeof proof.token !== 'string' || !proof.token || proof.token.length > 4096) return reject('token-invalid')
+      const event = { token: proof.token, siteKey: sitekey }
       if (isIP(ip)) event.userIpAddress = ip
       try {
         const response = await request('https://recaptchaenterprise.googleapis.com/v1/projects/' + project + '/assessments', {
@@ -34,20 +35,19 @@ export function createRecaptcha (env, request = globalThis.fetch) {
         })
         if (!response.ok) {
           console.warn('[reCAPTCHA] assessment HTTP', response.status)
-          return false
+          return reject([400,401,403,404].includes(response.status)?'configuration':response.status===429?'rate-limited':'service-unavailable')
         }
         const result = await response.json()
         const score = result?.riskAnalysis?.score
         let reason
         if (result?.tokenProperties?.valid !== true) reason = 'token-invalid'
         else if (result.tokenProperties.hostname !== hostname) reason = 'hostname-mismatch'
-        else if (result.tokenProperties.action !== action) reason = 'action-mismatch'
+        else if (result.tokenProperties.action !== undefined && result.tokenProperties.action !== '' && result.tokenProperties.action !== action) reason = 'action-mismatch'
         else if (!(typeof score === 'number' && Number.isFinite(score) && score >= Number(threshold) && score <= 1)) reason = 'risk-score-rejected'
-        if (reason) console.warn('[reCAPTCHA] assessment rejected:', reason)
-        return !reason
+        return reason ? reject(reason) : true
       } catch {
         console.warn('[reCAPTCHA] assessment network or response error')
-        return false
+        return reject('service-unavailable')
       }
     }
   })

@@ -85,3 +85,14 @@ class ProvisionTests(unittest.TestCase):
         self.assertNotIn('*',rule)
         for user,bin,unit in [('ubuntu','/usr/bin/systemctl','*.service'),('ubuntu','/usr/bin/systemctl','--bad.service'),('bad name','/usr/bin/systemctl','host.service')]:
             with self.assertRaises(m.InstallError):p.permission_rule(user,bin,unit)
+
+    def test_actual_authorization_ignores_cached_credentials_and_restores_service(self):
+        import subprocess
+        from types import SimpleNamespace
+        ctl=SimpleNamespace(sudo='/usr/bin/sudo',binary='/usr/bin/systemctl',unit='electerm-web.service')
+        with patch.object(m,'run') as run:
+            p.verify_service_authorization(ctl)
+            self.assertEqual([c.args for c in run.call_args_list],[(ctl.sudo,'-k','-n','--',ctl.binary,action,ctl.unit) for action in ('start','stop','start')])
+        with patch.object(m,'run',side_effect=[None,None,subprocess.CalledProcessError(1,'start'),None]) as run:
+            with self.assertRaises(subprocess.CalledProcessError):p.verify_service_authorization(ctl)
+            self.assertEqual(run.call_args.args,(ctl.sudo,'--',ctl.binary,'start',ctl.unit))

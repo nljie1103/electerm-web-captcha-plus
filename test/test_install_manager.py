@@ -163,6 +163,14 @@ class InstallTests(unittest.TestCase):
             self.assertEqual(m.version(self.dest),'0.6.1')
             self.assertEqual([call.args[0] for call in ctl.return_value.command.call_args_list],['stop','start','stop','start'])
 
+    def test_worker_executes_exact_fresh_sudo_without_listing(self):
+        with patch.dict(m.os.environ,{'CAPTCHA_PLUS_NONINTERACTIVE':'1'}), patch.object(m.os,'geteuid',return_value=1000), patch.object(m.shutil,'which',side_effect=lambda name:'/usr/bin/'+name), patch.object(m,'run') as run, patch.object(m.SystemdControl,'no_password') as listing:
+            ctl=m.SystemdControl('electerm-web.service')
+            ctl.command('stop')
+            ctl.command('start')
+            listing.assert_not_called()
+            self.assertEqual([c.args for c in run.call_args_list],[('/usr/bin/sudo','-k','-n','--','/usr/bin/systemctl',action,'electerm-web.service') for action in ('stop','start')])
+
 
 if __name__=='__main__':
     unittest.main()
