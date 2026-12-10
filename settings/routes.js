@@ -186,6 +186,15 @@ export function mountSettings (app, requireSession, bootstrap, runtime, options 
       return res.status(202).json(updateQueue.enqueue(release.latest.tag))
     }catch{return err(res,503,'update-unavailable-or-busy')}
   })
+  app.post(route+'/api/proxy-repair/start', ...protect, reauthorize, proofLimit, (req,res)=>{
+    if(Object.keys(req.body).sort().join(',')!=='backupConfirmed,directProxyConfirmed,password'||req.body.backupConfirmed!==true||req.body.directProxyConfirmed!==true)return err(res,400,'repair-confirmation-required')
+    const agent=updateQueue.status()
+    if(!agent.available||!agent.repairDomain)return err(res,503,'repair-not-authorized')
+    if(req.headers.origin!=='https://'+agent.repairDomain)return err(res,403,'repair-origin-mismatch')
+    if(runtime.ipStatus(req).currentIp)return err(res,409,'ip-already-verified')
+    try{return res.status(202).json(updateQueue.enqueueRepair())}
+    catch{return err(res,503,'repair-unavailable-or-busy')}
+  })
   app.get(route+'/api/audit', ...protect, (req,res) => {
     let store
     try { store=open();res.json({entries:store.listAudit(req.query.before===undefined?Number.MAX_SAFE_INTEGER:Number(req.query.before),req.query.limit===undefined?50:Number(req.query.limit))}) }

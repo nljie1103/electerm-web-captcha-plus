@@ -599,3 +599,59 @@ test('Google checkbox test accepts absent action and default score', {timeout:25
   await page.getByText('Saved and active. The next login uses the new policy.',{exact:true}).waitFor()
   assert.equal((await(await page.request.get(base+'/captcha-settings/api')).json()).revision,1)
 })
+
+test('authorized web IP repair button submits only a fixed job', {timeout:25000},async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'electerm-web-repair-'))
+  t.after(()=>rm(dir,{recursive:true,force:true}))
+  for(const name of ['dist','package.json','node_modules'])await symlink(join(host,name),join(dir,name),name==='package.json'?'file':'dir')
+  await mkdir(join(dir,'home'),{mode:0o700})
+  await mkdir(join(dir,'db'),{mode:0o700})
+  await writeFile(join(dir,'config.js'),'import {createExtension} from '+JSON.stringify(new URL('../index.js',import.meta.url).href)+'; export const extensions=[createExtension()]')
+  const password='repair-fixture-password'
+  const origin='https://fixture.example'
+  const child=fork(new URL('./serve.js',import.meta.url),[],{cwd:dir,env:{
+    ...process.env,ELECTERM_WEB_DIR:host,NODE_ENV:'production',HOST:'127.0.0.1',PUBLIC_ORIGIN:origin,ENABLE_AUTH:'1',SERVER_PASS:password,
+    HOME:join(dir,'home'),DB_PATH:join(dir,'db'),CAPTCHA_SETTINGS_DIR:join(dir,'private-settings'),BASE_PATH:'/terminal',
+    DISABLE_LOCAL_TERMINAL:'1',CAPTCHA_TYPE:'none',ENABLE_EMAIL_2FA:'0',ENABLE_TOTP:'0'
+  },stdio:['ignore','inherit','inherit','ipc']})
+  t.after(async()=>{if(child.exitCode===null&&child.signalCode===null){const exited=once(child,'exit');child.kill('SIGKILL');await exited}})
+  const [{port}]=await Promise.race([once(child,'message'),once(child,'exit').then(([code])=>{throw new Error('Host exited '+code)})])
+  const local='http://127.0.0.1:'+port
+  const login=await fetch(local+'/terminal/api/login',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({password})})
+  assert.equal(login.status,200)
+  const [name,value]=login.headers.get('set-cookie').split(';')[0].split('=')
+  const queue=join(dir,'private-settings','online-update')
+  await mkdir(queue,{mode:0o700})
+  await writeFile(join(queue,'status.json'),JSON.stringify({state:'idle',updatedAt:Date.now(),repairDomain:'fixture.example'}),{mode:0o600})
+  const browser=await chromium.launch({channel:process.env.PLAYWRIGHT_CHANNEL,executablePath:process.env.CHROMIUM_PATH})
+  t.after(()=>browser.close())
+  const page=await browser.newPage({locale:'en-US'})
+  await page.context().addCookies([{name,value,domain:'fixture.example',path:'/terminal',secure:true}])
+  await page.route(/^https?:\/\//,async route=>{
+    const url=new URL(route.request().url())
+    if(url.origin!==origin)return route.abort()
+    const response=await route.fetch({url:local+url.pathname+url.search})
+    return route.fulfill({response})
+  })
+  await page.goto(origin+'/terminal/captcha-settings/')
+  await page.getByRole('navigation',{name:'Settings navigation'}).getByRole('button',{name:'Access protection',exact:true}).click()
+  await page.getByText('Host authorized',{exact:true}).waitFor()
+  const repair=page.getByRole('button',{name:'Repair now',exact:true})
+  assert.equal(await repair.isDisabled(),true)
+  await page.getByRole('checkbox',{name:/Nginx directly receives visitors/}).check()
+  await page.getByLabel('Current Electerm password',{exact:true}).fill(password)
+  await repair.click()
+  await page.getByText('Repair queued',{exact:true}).waitFor()
+  const {readFile}=await import('node:fs/promises')
+  const job=JSON.parse(await readFile(join(queue,'request.json'),'utf8'))
+  assert.deepEqual(Object.keys(job).sort(),['action','id'])
+  assert.equal(job.action,'repair-ip')
+  assert.equal(await page.getByLabel('Current Electerm password',{exact:true}).inputValue(),'')
+  await rm(join(queue,'request.json'))
+  const refreshed=page.waitForResponse(r=>r.url()===origin+'/terminal/captcha-settings/api'&&r.status()===200)
+  await writeFile(join(queue,'status.json'),JSON.stringify({state:'succeeded',updatedAt:Date.now(),operation:'repair-ip',repairDomain:'fixture.example',phase:'health'}))
+  await page.getByText('Host repair completed; reconnect and verify your IP.',{exact:true}).waitFor()
+  await refreshed
+  await page.unrouteAll({behavior:'wait'})
+  await page.close()
+})

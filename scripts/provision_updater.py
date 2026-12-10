@@ -253,6 +253,7 @@ def provision(args):
             subprocess.run(['sudo','systemctl','daemon-reload'],check=False)
         raise
     print('Online update: service enabled / 在线更新服务已启用:',name)
+    return Path(command[command.index('--settings-dir')+1])
 
 
 def disable(args):

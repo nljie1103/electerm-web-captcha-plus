@@ -7,7 +7,7 @@
 面向自托管 Electerm Web 的部署管理员，
 在保留官方终端与登录界面的同时，按需增加验证码、二次验证和访问防护。
 
-[![Version](https://img.shields.io/badge/version-v0.6.5-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.6.5)
+[![Version](https://img.shields.io/badge/version-v0.6.6-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.6.6)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -25,7 +25,7 @@
 |:---|:---|
 | 🧩 **多种验证码** | 支持本地字符、ALTCHA、内置天爱及商业验证码，多选时全部通过 |
 | 🔐 **二次验证** | 邮箱 OTP、TOTP 身份验证器，可选择全部通过或二选一，支持一次性恢复码 |
-| 🌐 **访问防护** | 可信 IP 来源、Nginx 一键修复、白名单、单 IP 临时封禁与全局暂停登录 |
+| 🌐 **访问防护** | 可信 IP 来源、Nginx 后台一键修复、白名单、单 IP 临时封禁与全局暂停登录 |
 | ⚙️ **可视化管理** | 中英文安全控制台、统一保存、独立验证测试、隐藏字段按需查看 |
 | 💾 **持久化配置** | 加密保存密钥、安全审计、配置恢复及 TOTP 防重放 |
 | 🔄 **在线更新** | 正式版检查、独立宿主更新服务及手动安装回退 |
@@ -72,7 +72,7 @@
 确认信任本项目的 [安装脚本](bootstrap.sh) 后，在服务器终端复制以下一条命令（需要 curl）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.5/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.6/bootstrap.sh | bash
 ```
 
 自动下载固定版本、检测常见宿主路径和官方 Compose 项目；唯一匹配时直接进入操作菜单，存在歧义时才显示部署选择：
