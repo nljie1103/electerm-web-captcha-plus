@@ -11,6 +11,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import http.client
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -136,7 +138,7 @@ def stage_release(destination, ref, docker_image=None, tianai=False, previous=No
         if wanted:
             (stage/'.runtime').mkdir(exist_ok=True)
             (stage/'.runtime/tianai-enabled').touch()
-        require((stage/'form.js').is_file() and (stage/'settings/native.js').is_file(), 'Extension build missing.')
+        require(all((stage/name).is_file() for name in ('form.js','settings/native.js','settings/isolated-test.js')), 'Extension build missing.')
         (stage/MARKER).write_text('Electerm Web CAPTCHA Plus installer\n')
         return stage
     except BaseException:
@@ -200,6 +202,7 @@ class SystemdControl:
             # sudo -v (e.g. verifypw=all). Inspect exact command permissions.
             self.passwordless=all(self.no_password(action) for action in ('stop','start'))
             if not self.passwordless:
+                require(os.environ.get('CAPTCHA_PLUS_NONINTERACTIVE')!='1', 'Noninteractive service authorization unavailable; run the installer on the host to authorize updates.')
                 run(self.sudo,'-v')
             for action in ('stop','start'):
                 run(self.sudo,'-n','-l','--',self.binary,action,self.unit,capture=True)
@@ -210,22 +213,66 @@ class SystemdControl:
                               env={**os.environ,'LC_ALL':'C'})
         if result.returncode:
             return False
-        # Require every matching entry to explicitly mark !authenticate.
+        # sudoers applies the last matching command specification.
         entries=re.split(r'^Sudoers entry:',result.stdout,flags=re.M)[1:]
         return bool(entries) and all(
             any('!authenticate' in line.split(':',1)[1].replace(',',' ').split()
                 for line in entry.splitlines() if line.strip().startswith('Options:'))
-            for entry in entries)
+            for entry in entries[-1:])
 
     def command(self, action):
         if self.sudo:
             # Refresh the existing timestamp; ask again only if it expired.
             if not self.passwordless and subprocess.run([self.sudo,'-n','-v'],stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL).returncode:
+                require(os.environ.get('CAPTCHA_PLUS_NONINTERACTIVE')!='1','Service authorization expired')
                 run(self.sudo,'-v')
             run(self.sudo,'-n','--',self.binary,action,self.unit)
         else:
             run(self.binary,action,self.unit)
+
+
+def source_probe_config(host,unit):
+    # Read only public listener coordinates. Do not expose credentials or use
+    # externally supplied URLs for the local startup probe.
+    code="""const fs=require('node:fs'),u=require('node:util');const p=process.argv[1];const e=fs.existsSync(p)?u.parseEnv(fs.readFileSync(p,'utf8')):{};console.log(JSON.stringify({PORT:e.PORT,BASE_PATH:e.BASE_PATH,HOST:e.HOST}));"""
+    env=json.loads(run('node','-e',code,host/'.env',capture=True))
+    pid=run('systemctl','show',unit,'-p','MainPID','--value',capture=True).strip()
+    if pid.isdecimal() and int(pid)>0:
+        try:
+            for item in (Path('/proc')/pid/'environ').read_bytes().split(b'\0'):
+                key,sep,value=item.partition(b'=')
+                if sep and key in (b'PORT',b'BASE_PATH',b'HOST'):env[key.decode()]=value.decode()
+        except OSError:pass
+    port=int(env.get('PORT') or 5577)
+    require(1<=port<=65535,'Invalid host listener port')
+    base=(env.get('BASE_PATH') or '').strip('/')
+    require(not base or re.fullmatch(r'[A-Za-z0-9._~/-]+',base),'Unsupported BASE_PATH for local health probe')
+    address='::1' if env.get('HOST') in ('::','::1') else '127.0.0.1'
+    return address,port,'/'+base if base else ''
+
+
+def check_source_http(unit,config):
+    address,port,base=config
+    for _ in range(30):
+        conn=None
+        try:
+            conn=http.client.HTTPConnection(address,port,timeout=1.5)
+            conn.request('GET',base+'/')
+            response=conn.getresponse()
+            status=response.status
+            conn.close()
+            if status==200:
+                conn=http.client.HTTPConnection(address,port,timeout=1.5)
+                conn.request('GET',base+'/captcha-settings/')
+                if conn.getresponse().status in (401,403) and subprocess.run(['systemctl','is-active','--quiet',unit]).returncode==0:
+                    print('HTTP startup probe passed.')
+                    return
+        except (OSError,http.client.HTTPException):pass
+        finally:
+            if conn:conn.close()
+        time.sleep(1)
+    raise InstallError('Updated service did not pass the local HTTP health check')
 
 
 def source(args):
@@ -274,6 +321,7 @@ def source_locked(args,host,destination):
         require(managed(destination) and not (host/'config.js').is_symlink(), 'Existing custom config.js preserved; merge the extension manually.')
         state=run('node',destination/'scripts/manage-host.js','status',host,capture=True)
         require('registration: managed' in state,'Existing custom config.js preserved; merge the extension manually.')
+    probe=source_probe_config(host,args.systemd) if args.systemd and os.environ.get('CAPTCHA_PLUS_NONINTERACTIVE')=='1' else None
     stage=stage_release(destination,ref_for(args.version),tianai=args.tianai,previous=destination if managed(destination) else None)
     backup=None
     swapped=False
@@ -289,8 +337,14 @@ def source_locked(args,host,destination):
         register('install')
         if control:
             control.command('start')
+            if probe:check_source_http(args.systemd,probe)
     except BaseException:
         if swapped:
+            if control and stopped:
+                try:control.command('stop')
+                except subprocess.CalledProcessError:
+                    print('Rollback could not stop the candidate service; inspect host before retrying.',file=sys.stderr)
+                    raise
             if not backup:
                 try: register('uninstall')
                 except Exception: pass
@@ -491,7 +545,8 @@ def main():
     parser.add_argument('action',choices=['install','upgrade','status','uninstall'])
     parser.add_argument('--version',help='Exact release tag; default: current checkout HEAD')
     parser.add_argument('--tianai',action='store_true',help='Prepare optional Java runtime; existing private runtime is inherited')
-    parser.add_argument('--online-update',action='store_true',help='Configure optional persistent host updater when permissions allow')
+    parser.add_argument('--online-update',action='store_true',help='Configure the persistent host updater')
+    parser.add_argument('--authorize-online-update',action='store_true',help='Explicitly authorize exact target service stop/start without a password')
     parser.add_argument('--host')
     parser.add_argument('--extension-dir')
     parser.add_argument('--systemd')

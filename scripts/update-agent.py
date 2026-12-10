@@ -43,11 +43,11 @@ def read_private(path):
         return json.loads(f.read(4097))
 
 
-def write_status(queue,state,tag=None):
+def write_status(queue,state,tag=None,phase=None,error=None):
     fd,name=tempfile.mkstemp(prefix='.status-',dir=queue)
     try:
         with os.fdopen(fd,'w') as f:
-            json.dump({'state':state,'tag':tag,'updatedAt':int(time.time()*1000)},f)
+            json.dump({'state':state,'tag':tag,'updatedAt':int(time.time()*1000),'phase':phase,'error':error},f)
         os.replace(name,queue/'status.json')
     finally:
         with contextlib.suppress(FileNotFoundError): os.unlink(name)
@@ -116,18 +116,23 @@ def installed_tag(destination):
     return 'v'+json.loads((destination/'package.json').read_text())['version']
 
 
-def upgrade(tag,settings,destination,command):
+def upgrade(tag,settings,destination,command,progress=lambda phase:None):
+    progress('checking')
     if tag!=latest_stable() or version_tuple(tag)<=version_tuple(installed_tag(destination)):
         raise ValueError('Requested version is not the newest stable upgrade')
+    progress('backup')
     backup_settings(settings)
-    env={**os.environ,'GIT_TERMINAL_PROMPT':'0'}
+    progress('download')
+    env={**os.environ,'GIT_TERMINAL_PROMPT':'0','CAPTCHA_PLUS_NONINTERACTIVE':'1'}
     with tempfile.TemporaryDirectory(prefix='captcha-plus-update-') as work:
         repo=Path(work)/'repo'
         subprocess.run(['git','init','--quiet',str(repo)],check=True,env=env)
         subprocess.run(['git','-C',str(repo),'fetch','--quiet','--depth','1',REPO,'refs/tags/'+tag+':refs/tags/'+tag],check=True,env=env,stdin=subprocess.DEVNULL)
         subprocess.run(['git','-C',str(repo),'-c','advice.detachedHead=false','checkout','--quiet','--detach','refs/tags/'+tag+'^{commit}'],check=True,env=env,stdin=subprocess.DEVNULL)
         if installed_tag(repo)!=tag:raise ValueError('Release package version mismatch')
+        progress('install')
         subprocess.run(['bash',str(repo/'install.sh'),*command],check=True,env=env,stdin=subprocess.DEVNULL)
+        progress('health')
         if installed_tag(destination)!=tag:raise ValueError('Installed version mismatch')
         if command[0]=='source':
             subprocess.run(['systemctl','is-active','--quiet',command[command.index('--systemd')+1]],check=True)
@@ -146,27 +151,35 @@ def process_request(queue,settings,destination,command,perform=upgrade):
     tag=None
     stop=threading.Event()
     thread=None
+    phase='checking'
+    error=None
     try:
         job=read_private(request)
         if set(job)!= {'id','tag'} or not isinstance(job['id'],str) or not re.fullmatch(r'[a-f0-9-]{36}',job['id']):
             raise ValueError('Malformed job')
         tag=job['tag']
         version_tuple(tag)
-        write_status(queue,'running',tag)
+        def progress(next_phase):
+            nonlocal phase
+            phase=next_phase
+            write_status(queue,'running',tag,phase)
+        progress('checking')
         def heartbeat():
-            while not stop.wait(5):write_status(queue,'running',tag)
+            while not stop.wait(5):write_status(queue,'running',tag,phase)
         thread=threading.Thread(target=heartbeat,daemon=True)
         thread.start()
-        perform(tag,settings,destination,command)
+        if perform is upgrade:perform(tag,settings,destination,command,progress)
+        else:perform(tag,settings,destination,command)
         state='succeeded'
     except Exception as exc:
         print('Online update failed:',type(exc).__name__,flush=True)
         state='failed'
+        error='failed-'+phase
     finally:
         stop.set()
         if thread:thread.join()
         request.unlink(missing_ok=True)
-    write_status(queue,state,tag if isinstance(tag,str) and TAG.fullmatch(tag) else None)
+    write_status(queue,state,tag if isinstance(tag,str) and TAG.fullmatch(tag) else None,phase,error)
     active.unlink(missing_ok=True)
     return state,tag if isinstance(tag,str) and TAG.fullmatch(tag) else None
 
@@ -194,15 +207,29 @@ def main():
     with os.fdopen(fd,'w') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         state,tag='idle',None
+        phase,error=None,None
+        try:
+            last=read_private(queue/'status.json')
+            if last.get('state') in ('succeeded','failed'):
+                state,tag=last['state'],last.get('tag')
+                phase,error=last.get('phase'),last.get('error')
+        except (OSError,ValueError,TypeError):pass
         # Never replay a job interrupted by a crash.
         if (queue/'active.json').exists():
             (queue/'request.json').unlink(missing_ok=True)
             (queue/'active.json').unlink()
-            state='failed'
+            state='failed';error='interrupted'
         while True:
-            write_status(queue,state,tag)
+            write_status(queue,state,tag,phase,error)
             result=process_request(queue,settings,destination,command)
-            if result:state,tag=result
+            if result:
+                state,tag=result
+                last=read_private(queue/'status.json')
+                phase,error=last.get('phase'),last.get('error')
+                if state=='succeeded':
+                    # Load the updater shipped with the newly installed release.
+                    import sys
+                    os.execv(sys.executable,[sys.executable,str(destination/'scripts/update-agent.py'),*sys.argv[1:]])
             time.sleep(3)
 
 

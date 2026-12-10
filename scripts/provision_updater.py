@@ -1,4 +1,4 @@
-"""Register an opt-in host updater without altering sudo or Docker permissions."""
+"""Register an independent host updater with narrowly scoped, administrator-approved authorization."""
 import hashlib
 import json
 import os
@@ -28,7 +28,7 @@ def quote(value):
 
 
 def properties(unit):
-    result=manager.run('systemctl','show',unit,'-p','LoadState','-p','User','-p','WorkingDirectory','-p','ExecStart','-p','MainPID',capture=True)
+    result=manager.run('systemctl','show',unit,'-p','LoadState','-p','User','-p','WorkingDirectory','-p','ExecStart','-p','MainPID','-p','FragmentPath','-p','DropInPaths','-p','ExecStartPre','-p','ExecStartPost','-p','ExecStop','-p','ExecStopPost','-p','ExecCondition','-p','PermissionsStartOnly',capture=True)
     return dict(line.split('=',1) for line in result.splitlines() if '=' in line)
 
 
@@ -51,6 +51,63 @@ def private_settings(path):
     return path
 
 
+def permission_rule(user,binary,unit):
+    manager.require(re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]*',user) and re.fullmatch(r'[A-Za-z0-9_.@-]+\.service',unit) and not unit.startswith('-'),'Unsupported authorization target')
+    manager.require(re.fullmatch(r'/[A-Za-z0-9_/.-]+',binary),'Unsupported systemctl path')
+    return (MARK+'\n'+user+' ALL=(root) NOPASSWD: '+binary+' stop '+unit+', '+binary+' start '+unit+'\n')
+
+
+def validate_service_for_grant(info):
+    manager.require(info.get('LoadState')=='loaded' and not info.get('DropInPaths'),'Automatic authorization requires a standard systemd unit without drop-ins')
+    manager.require(not any(info.get(key) for key in ('ExecStartPre','ExecStartPost','ExecStop','ExecStopPost','ExecCondition')) and info.get('PermissionsStartOnly','no')!='yes','Custom service hooks require manual authorization')
+    fragment=Path(info.get('FragmentPath') or '/nonexistent').resolve(strict=True)
+    for path in (fragment,*fragment.parents):
+        st=path.stat()
+        manager.require(st.st_uid==0 and not st.st_mode&0o022,'Service unit and its parent directories must be root-owned and not writable by other users')
+    # Privileged systemd executable prefixes must not run as root.
+    text=fragment.read_text()
+    manager.require(not re.search(r'^\s*Exec\w+\s*=\s*[-:@|]*[+!]',text,re.M),'Privileged service directives require manual authorization')
+    manager.require(not re.search(r'^\s*(OnFailure|OnSuccess|FailureAction|SuccessAction|StartLimitAction|RootDirectory|RootImage|BindPaths|BindReadOnlyPaths)\s*=\s*[^\s#]',text,re.M),'Custom service lifecycle actions require manual authorization')
+
+
+def authorize_service(args,info,ctl,user):
+    if all(ctl.no_password(action) for action in ('stop','start')):return
+    validate_service_for_grant(info)
+    if not getattr(args,'authorize_online_update',False):
+        try:
+            with open('/dev/tty','r',encoding='utf8') as reader, open('/dev/tty','w',encoding='utf8') as tty:
+                tty.write('在线更新需要一次性授权：仅允许 '+user+' 无密码停止/启动 '+ctl.unit+'，不授予其他命令。\n'
+                          'Authorize ONLY stop/start of this service for future web updates? (y/N) [N]: ')
+                tty.flush()
+                approved=reader.readline().strip().lower() in ('y','yes')
+        except OSError:approved=False
+        manager.require(approved,'Host update authorization was not granted')
+    visudo=shutil.which('visudo') or '/usr/sbin/visudo'
+    manager.require(Path(visudo).is_file(),'visudo is required')
+    name='zz-captcha-plus-'+hashlib.sha256((user+'\0'+ctl.unit).encode()).hexdigest()[:16]
+    target=Path('/etc/sudoers.d')/name
+    content=permission_rule(user,ctl.binary,ctl.unit)
+    # Never replace an existing policy file. Validate the exact two commands.
+    if target.exists() or target.is_symlink():
+        manager.require(not target.is_symlink() and target.stat().st_uid==0,'Existing authorization file must be reviewed manually')
+        manager.require(manager.run('sudo','cat',target,capture=True)==content,'Existing authorization file differs; preserve it')
+    else:
+        with tempfile.TemporaryDirectory(prefix='captcha-plus-auth-') as work:
+            candidate=Path(work)/name
+            candidate.write_text(content)
+            candidate.chmod(0o440)
+            manager.run('sudo',visudo,'-cf',candidate)
+            manager.run('sudo','install','-o','root','-g','root','-m','0440',candidate,target)
+        try:
+            manager.run('sudo',visudo,'-c')
+            manager.require(all(ctl.no_password(action) for action in ('stop','start')),'Specific noninteractive policy was not accepted')
+        except BaseException:
+            subprocess.run(['sudo','rm','--',str(target)],check=False)
+            raise
+    manager.require(all(ctl.no_password(action) for action in ('stop','start')),'Specific noninteractive authorization is unavailable')
+    print('Online update: authorized only stop/start of',ctl.unit)
+
+
 def source_plan(args):
     manager.require(args.systemd,'Automatic updater needs a systemd-managed source host')
     host=manager.detect_host(args.host)
@@ -63,8 +120,7 @@ def source_plan(args):
     ctl.unit=args.systemd
     ctl.binary=shutil.which('systemctl')
     ctl.sudo=shutil.which('sudo')
-    manager.require(ctl.binary and ctl.sudo and all(ctl.no_password(action) for action in ('stop','start')),
-                    'Noninteractive stop/start authorization for '+args.systemd+' is required; no sudo policy was changed')
+    manager.require(ctl.binary and ctl.sudo,'systemctl and sudo are required')
     pid=info.get('MainPID','')
     manager.require(pid.isdecimal() and int(pid)>0,'Host service must be running')
     entries=Path('/proc')/pid/'environ'
@@ -78,17 +134,21 @@ def source_plan(args):
     code="""const fs=require('node:fs'),u=require('node:util');let e={};if(fs.existsSync(process.argv[1]))e=u.parseEnv(fs.readFileSync(process.argv[1],'utf8'));console.log(JSON.stringify({DB_PATH:e.DB_PATH,CAPTCHA_SETTINGS_DIR:e.CAPTCHA_SETTINGS_DIR}));"""
     dotenv=json.loads(manager.run('node','-e',code,host/'.env',capture=True))
     directory=private_settings(settings_path({**dotenv,**env},host))
+    authorize_service(args,info,ctl,user)
     command=['--settings-dir',str(directory),'--host',str(host),'--systemd',args.systemd,'--extension-dir',str(destination)]
     return unit_name('source',host,args.systemd),destination,command
 
 
 def docker_plan(args):
     path,cmd,name,service=manager.compose_base(args)
-    mounts=[v for v in service.get('volumes',[]) if isinstance(v,dict) and v.get('target')==manager.DATA and v.get('type')=='bind' and not v.get('read_only')]
-    manager.require(len(mounts)==1,'Automatic updater requires a writable host bind mount for the data directory')
-    directory=private_settings(Path(mounts[0]['source']).absolute()/'captcha-plus')
     destination=path.parent/('.captcha-plus-'+name)/'extension'
     combined=cmd+['-f',str(destination.parent/'compose.override.json')]
+    ids=manager.run(*combined,'ps','-q',name,capture=True).split()
+    manager.require(len(ids)==1,'Expected one running Compose service')
+    mounts=json.loads(manager.run('docker','inspect','--format','{{json .Mounts}}',ids[0],capture=True))
+    selected=[v for v in mounts if v.get('Destination')==manager.DATA and v.get('RW') and v.get('Type') in ('bind','volume') and v.get('Source')]
+    manager.require(len(selected)==1,'Could not identify the live persistent data mount')
+    directory=private_settings(Path(selected[0]['Source']).absolute()/'captcha-plus')
     probe="console.log(JSON.stringify({uid:process.getuid(),dir:process.env.CAPTCHA_SETTINGS_DIR||process.env.DB_PATH+'/captcha-plus'}))"
     info=json.loads(manager.run(*combined,'exec','-T',name,'node','-e',probe,capture=True))
     manager.require(info=={'uid':os.getuid(),'dir':manager.DATA+'/captcha-plus'},'Container settings directory and owner must match host deployment user')
@@ -148,7 +208,15 @@ def provision(args):
         active=subprocess.run(['systemctl','is-active','--quiet',name]).returncode==0
         if not enabled or not active:
             manager.run('sudo','systemctl','enable','--now',name)
-            manager.run('systemctl','is-active','--quiet',name)
+        elif not created:
+            # Manual terminal upgrades must load the new worker code too.
+            # Do not stop a worker that is processing an existing web job.
+            queue=Path(command[command.index('--settings-dir')+1])/'online-update'
+            if (queue/'active.json').exists() or (queue/'request.json').exists():
+                print('Online update: existing job is active; worker refresh deferred.')
+            else:
+                manager.run('sudo','systemctl','restart',name)
+        manager.run('systemctl','is-active','--quiet',name)
     except (OSError,subprocess.SubprocessError):
         if created:
             subprocess.run(['sudo','systemctl','disable','--now',name],check=False)
@@ -172,3 +240,11 @@ def disable(args):
     manager.require(not unit.is_symlink() and unit.stat().st_uid==0 and unit.read_text().startswith(MARK+'\n'),'Existing custom updater unit preserved')
     manager.run('sudo','systemctl','disable','--now',name)
     print('Online update: service disabled:',name)
+    if args.mode=='source':
+        user=pwd.getpwuid(os.getuid()).pw_name
+        binary=shutil.which('systemctl')
+        policy=Path('/etc/sudoers.d')/('zz-captcha-plus-'+hashlib.sha256((user+'\0'+args.systemd).encode()).hexdigest()[:16])
+        if binary and policy.exists() and not policy.is_symlink() and policy.stat().st_uid==0:
+            if manager.run('sudo','cat',policy,capture=True)==permission_rule(user,binary,args.systemd):
+                manager.run('sudo','rm','--',policy)
+                print('Online update: removed installer-owned stop/start authorization')

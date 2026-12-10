@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto'
 
 const states=new Set(['idle','queued','running','succeeded','failed'])
 const tagPattern=/^v(?:0|[1-9]\d{0,5})\.(?:0|[1-9]\d{0,5})\.(?:0|[1-9]\d{0,5})$/
+const phases=new Set(['checking','backup','download','install','health'])
+const errors=new Set(['failed-checking','failed-backup','failed-download','failed-install','failed-health','interrupted'])
 const unavailable={available:false,state:'unavailable'}
 function privateDirectory(path){
   const stat=lstatSync(path)
@@ -30,7 +32,7 @@ export function createUpdateQueue(settingsDir,{now=Date.now}={}){
       const fresh=now()-raw.updatedAt>=-5000&&now()-raw.updatedAt<30000
       const working=existsSync(active)||existsSync(request)
       const state=working?(existsSync(active)?'running':'queued'):raw.state
-      return {available:fresh,state,tag:tagPattern.test(raw.tag)?raw.tag:null}
+      return {available:fresh,state,tag:tagPattern.test(raw.tag)?raw.tag:null,phase:phases.has(raw.phase)?raw.phase:null,error:errors.has(raw.error)?raw.error:null}
     }catch{return unavailable}
   }
   function enqueue(tag){

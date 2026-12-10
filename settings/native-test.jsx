@@ -4,7 +4,7 @@ import CaptchaGroup from '../ui/captcha-group.jsx'
 import useCaptchaVerification from '../ui/use-captcha-verification.js'
 import {turnstileErrorText} from '../ui/turnstile-errors.js'
 
-export default function NativeTest ({challenge,lang}) {
+export default function NativeTest ({challenge,lang,transport}) {
   const [answers,setAnswers]=useState({})
   const [message,setMessage]=useState('')
   const [done,setDone]=useState(false)
@@ -15,7 +15,7 @@ export default function NativeTest ({challenge,lang}) {
   const failure=code=>setMessage(turnstileErrorText(code,lang)||(zh?'验证失败或过期，请取消后重新测试':'Verification failed or expired. Cancel and start again.'))
   const request=(_url,options)=>{
     const body=JSON.parse(options.body)
-    return fetch('api/test/action',{...options,credentials:'same-origin',body:JSON.stringify({...body,revision:challenge.revision,requestId:challenge.requestId,action:body.action||(body.retryPart!==undefined?'retry':'finish')})})
+    return (transport||fetch)('api/test/action',{...options,credentials:'same-origin',body:JSON.stringify({...body,revision:challenge.revision,requestId:challenge.requestId,action:body.action||(body.retryPart!==undefined?'retry':'finish')})})
   }
   const progress=useCaptchaVerification(challenge,answers,setAnswers,failure,failure,()=>'',request)
   async function finish(){
@@ -24,8 +24,8 @@ export default function NativeTest ({challenge,lang}) {
     try{
       const response=await request('',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'finish',captchaId:challenge.id,captchaReceipt:progress.receipt})})
       const result=await response.json()
-      const latest=await fetch('api',{credentials:'same-origin',cache:'no-store'})
-      if(!response.ok||result.verified!==true||result.revision!==challenge.revision||!latest.ok||(await latest.json()).revision!==challenge.revision)throw new Error('Test expired')
+      const latest=transport?null:await fetch('api',{credentials:'same-origin',cache:'no-store'})
+      if(!response.ok||result.verified!==true||result.revision!==challenge.revision||(!transport&&(!latest.ok||(await latest.json()).revision!==challenge.revision)))throw new Error('Test expired')
       if(alive.current){setDone(true);setMessage((zh?'服务端验证通过，配置版本 ':'Server verification passed, configuration revision ')+result.revision)}
     }catch{if(alive.current)failure()}finally{if(alive.current)setBusy(false)}
   }

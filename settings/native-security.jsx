@@ -6,6 +6,7 @@ import { Alert, Button, Checkbox, Collapse, Input, QRCode, Radio, Select, Space,
 import { Secret, TOTP } from 'otpauth'
 import { newTotpSuffix, totpEnrollment } from './totp-label.js'
 import NativeTest from './native-test.jsx'
+import IsolatedTest from './isolated-test.jsx'
 import UpdatePanel from './update-panel.jsx'
 import {Glyph, sections, Overview} from './console-ui.jsx'
 import { deploymentDescriptions } from './deployment-descriptions.js'
@@ -33,7 +34,6 @@ export default function SecuritySettings ({lang}) {
   const [captchaTest, setCaptchaTest] = useState(null)
   const [testProvider, setTestProvider] = useState('')
   const [testMessage, setTestMessage] = useState(null)
-  const [nativeSdkLoaded, setNativeSdkLoaded] = useState(false)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState(null)
   const pending = useRef(false)
@@ -99,7 +99,7 @@ export default function SecuritySettings ({lang}) {
     applySnapshot(await response.json())
   }
   const run = async fn => {
-    if (pending.current || nativeSdkLoaded) return
+    if (pending.current) return
     pending.current = true
     setBusy(true)
     hideRevealed()
@@ -161,9 +161,7 @@ export default function SecuritySettings ({lang}) {
   const emailReady = !!emailEnrollment && /^[0-9]{6}$/.test(emailProof)
   const needsTotpProof = requiresTotpConfirmation(data?.policy, patch)
   const dirty = Object.keys(patch).length > 0
-  const saveBlock = !data || !dirty ? '' : nativeSdkLoaded
-    ? t('Reload the page after commercial testing before making changes.', '商业验证码测试后请刷新页面再修改。')
-    : restoreRequirements ? t('Complete or cancel the restore first.', '请先完成或取消配置恢复。')
+  const saveBlock = !data || !dirty ? '' : restoreRequirements ? t('Complete or cancel the restore first.', '请先完成或取消配置恢复。')
     : whitelistEnabled && (!ipSourceReady || !whitelistEntries.length) ? t('Complete the IP whitelist and trusted IP source in Access protection.', '请在访问防护中完善 IP 白名单和可信 IP 来源。')
     : selectedProviders.includes('tianai') && invalidTianai ? t('Select at least one Tianai verification type.', '请至少选择一种天爱验证码。')
     : mfaEnabled && policy.ENABLE_EMAIL_2FA !== '1' && policy.ENABLE_TOTP !== '1' ? t('Select at least one second factor.', '请选择至少一种二次验证方式。')
@@ -251,10 +249,10 @@ export default function SecuritySettings ({lang}) {
     const visible = revealed?.field === key
     return <Space wrap size={4}>
       <Button size='small' type='link' aria-label={(visible?t('Hide','隐藏'):t('View','查看'))+' '+key}
-        disabled={busy || nativeSdkLoaded || dirty || !password}
+        disabled={busy || dirty || !password}
         title={t('Enter the current login password below. Hidden after 30 seconds or leaving the window.', '请在下方输入当前登录密码。30秒后或离开窗口自动隐藏。')}
         onClick={()=>visible?hideRevealed():revealField(key)}>{visible?t('Hide','隐藏'):t('View','查看')}</Button>
-      {visible && <Button size='small' type='link' aria-label={t('Copy','复制')+' '+key} disabled={busy||nativeSdkLoaded}
+      {visible && <Button size='small' type='link' aria-label={t('Copy','复制')+' '+key} disabled={busy}
         onClick={async()=>{
           try { await navigator.clipboard.writeText(revealed.value); setMessage({type:'success',text:t('Copied. Clear your clipboard when finished.','已复制，使用完毕后请清理剪贴板。')}) }
           catch { setMessage({type:'warning',text:t('Clipboard unavailable. Select the visible value to copy manually.','无法访问剪贴板，请选中显示的原值手动复制。')}) }
@@ -440,8 +438,7 @@ export default function SecuritySettings ({lang}) {
       if (!response.ok) { cancelTest(); return captchaTestFailure(response) }
       const challenge = await response.json()
       if(activeTest.current!==current)return
-      if(commercialTest)setNativeSdkLoaded(true)
-      setCaptchaTest({ ...challenge, ...current })
+      setCaptchaTest({ ...challenge, ...current, isolated:(challenge.challenges||[challenge]).some(part=>['tencent','geetest','turnstile','hcaptcha','recaptcha'].includes(part.type)) })
     } catch {
       if(activeTest.current===current){
         cancelTest()
@@ -493,14 +490,13 @@ export default function SecuritySettings ({lang}) {
             </div>
             <Space wrap>
               {data && <Tag color={data.restartRequired ? 'orange' : 'green'}>{data.restartRequired ? t('Restart required', '等待重启') : t('Settings active', '配置已生效')}</Tag>}
-              <Button icon={<Glyph name='refresh' size={16}/>} disabled={busy||nativeSdkLoaded} onClick={async () => { if(dirty&&!await confirmAction(t('Discard unsaved changes and reload?','放弃未保存的修改并刷新？'),true))return; clearDraft(); run(load) }}>{t('Reload', '刷新')}</Button>
+              <Button icon={<Glyph name='refresh' size={16}/>} disabled={busy} onClick={async () => { if(dirty&&!await confirmAction(t('Discard unsaved changes and reload?','放弃未保存的修改并刷新？'),true))return; clearDraft(); run(load) }}>{t('Reload', '刷新')}</Button>
             </Space>
           </div>
-          {nativeSdkLoaded&&<Alert type='warning' showIcon message={t('Reload this page after commercial testing','商业验证码测试后请刷新页面')} action={<Button onClick={()=>location.reload()}>{t('Reload page','刷新页面')}</Button>}/>}
           {busy && !data && <div className='console-loading' role='status'><Spin/> {t('Loading security settings…', '正在加载安全设置…')}</div>}
           {data && (
             <>
-              {activeSection==='update'&&<UpdatePanel lang={lang} disabled={busy||nativeSdkLoaded||dirty} password={password} onPasswordRequired={()=>document.getElementById('global-admin-password')?.focus()} onAccepted={()=>{setPassword('');hideRevealed()}}/>}
+              {activeSection==='update'&&<UpdatePanel lang={lang} disabled={busy||dirty} password={password} onPasswordRequired={()=>document.getElementById('global-admin-password')?.focus()} onAccepted={()=>{setPassword('');hideRevealed()}}/>}
               {activeSection==='overview'&&<><Overview data={data} t={t} navigate={navigate}/><Alert className='console-guidance' type='info' showIcon message={t('Changes apply to the next login immediately.', '保存后立即生效，下次登录采用新验证策略。')} description={t('Sensitive changes require the administrator password. New email and authenticator bindings require proof. Keep host recovery access.', '敏感操作需要当前管理员密码，新增邮箱及身份验证器绑定须验证。请保留主机恢复权限。')}/></>}
 
 
@@ -591,15 +587,15 @@ export default function SecuritySettings ({lang}) {
                 <p className='plus-security-muted'>{t('Configured means values are present, not that verification succeeded. Hidden fields can be viewed individually after password verification.', '字段齐全仅表示已填写，不代表验证成功。隐藏字段可验证密码后逐项查看。')}</p>
                 <Space wrap>
                   <Select aria-label={t('Provider to test', '测试验证码平台')} value={testProvider} disabled={busy || !!captchaTest} style={{ minWidth: 210 }} onChange={value => { setTestProvider(value); setTestMessage(null) }} options={[{ value: '', label: t('Current login combination', '当前登录组合') }, ...providers.map(([value, en, cn]) => ({ value, label: t(en, cn) }))]} />
-                  <Button disabled={busy || dirty || !!captchaTest || nativeSdkLoaded} onClick={beginCaptchaTest}>{t('Test saved CAPTCHA', '测试已保存验证码')}</Button>
+                  <Button disabled={busy || !!captchaTest} onClick={beginCaptchaTest}>{t('Test saved CAPTCHA', '测试已保存验证码')}</Button>
                 </Space>
-                {commercialTest && <Alert type='warning' showIcon message={t('Third-party SDK trust','第三方 SDK 信任风险')} description={t('The official SDK runs in this authenticated page. Only test trusted providers. Reload before entering credentials or changing settings.','官方 SDK 在当前已登录页面运行。只测试可信厂商；输入密钥或修改配置前请刷新页面。')} />}
+                {commercialTest && <Alert type='warning' showIcon message={t('Third-party SDK trust','第三方 SDK 信任风险')} description={t('The vendor SDK runs in an isolated frame, with no access to administrator fields. Only saved settings are tested.','官方 SDK 在独立隔离框架中运行，无法读取管理员输入。仅测试已保存的配置。')} />}
 
                 {testMessage && <Alert type={testMessage.type} message={testMessage.text} showIcon />}
                 {captchaTest && (
                   <div className='plus-security-subsection plus-security-captcha-test'>
                     <Alert type='info' message={t('Complete the challenge and test server verification.', '完成验证码后测试服务端验证，不改变当前登录策略。')} />
-                    <NativeTest key={captchaTest.requestId} challenge={captchaTest} lang={zh?'zh':'en'} />
+                    {captchaTest.isolated?<IsolatedTest key={captchaTest.requestId} challenge={captchaTest} lang={lang}/>:<NativeTest key={captchaTest.requestId} challenge={captchaTest} lang={lang}/>}
                     <Button disabled={busy} onClick={clearCaptchaTest}>{t('Cancel test', '取消测试')}</Button>
                   </div>
                 )}
@@ -754,7 +750,7 @@ export default function SecuritySettings ({lang}) {
           <div className='plus-security-footer'>
             {data && <div className='console-global-auth'>
               <label htmlFor='global-admin-password'><Glyph name='key' size={16}/><span>{t('Current Electerm password','当前 Electerm 登录密码')}</span></label>
-              <Input.Password id='global-admin-password' aria-label={t('Current Electerm password','当前 Electerm 登录密码')} autoComplete='current-password' value={password} onChange={e=>{hideRevealed();setPassword(e.target.value)}} disabled={busy||nativeSdkLoaded} onPressEnter={()=>{if(canSave&&password)write(false)}} placeholder={t('Enter once for all sections','输入一次，适用于所有栏目')} />
+              <Input.Password id='global-admin-password' aria-label={t('Current Electerm password','当前 Electerm 登录密码')} autoComplete='current-password' value={password} onChange={e=>{hideRevealed();setPassword(e.target.value)}} disabled={busy} onPressEnter={()=>{if(canSave&&password)write(false)}} placeholder={t('Enter once for all sections','输入一次，适用于所有栏目')} />
               <span className='plus-security-muted'>{t('Shared by all sections for saving and viewing hidden fields. After saving, enter the password again or press Save to focus this field; no page reload is required. Revealed values expire after 30 seconds.','所有栏目共用此密码，可一次保存全部草稿或查看隐藏字段；保存后清空密码；再次保存时点击保存即可定位密码框，无需刷新页面。显示值30秒后隐藏。')}</span>
             </div>}
             {saveHint && <div className='console-save-reason' role='status'>{saveHint}</div>}
