@@ -127,6 +127,7 @@ export function mountSettings (app, requireSession, bootstrap, runtime, options 
       else settings[key] = String(effective[key] ?? '')
     }
     for (const key of ['ENABLE_TOTP','ENABLE_EMAIL_2FA','ENABLE_IP_WHITELIST']) settings[key] = enabled(settings[key]) ? '1' : '0'
+    settings.RECAPTCHA_MIN_SCORE=effective.RECAPTCHA_MIN_SCORE||'0.5'
     const runningRevision = runtime.revision()
     return { deployment:deploymentFieldStatus(bootstrap), credentialStatus:credentialStatus(bootstrap,value), ipStatus:runtime.ipStatus(req), revision, runningRevision, restartRequired: revision !== runningRevision, settings, configuredSecrets, hasPrevious: store.hasPrevious(), tianaiConfigured: runtime.tianaiMode === 'managed' || !!bootstrap.TIANAI_TOKEN, tianaiMode: runtime.tianaiMode, tianaiService:runtime.tianaiStatus(), recoveryCount: store.recoveryCount(), authEnabled: true }
   }

@@ -24,7 +24,21 @@ export function turnstileSdkError (value) {
   return 'turnstile-sdk-' + code
 }
 
+const recaptchaMessages={
+  'token-invalid':['Google 验证凭据无效或已过期，请重新验证。','Google verification token is invalid or expired. Retry.'],
+  'hostname-mismatch':['Google 返回的主机名与配置不一致。','Google returned a different hostname. Check configuration.'],
+  'action-mismatch':['Google 返回了不匹配的操作名称。','Google returned an unexpected action.'],
+  'risk-score-rejected':['Google 风险评分低于阈值或未返回有效评分。','Google risk score was below the threshold or unavailable.'],
+  'configuration':['Google 评估接口拒绝请求，请检查项目 ID、API 密钥、权限及 API 启用状态。','Google rejected the assessment request. Check project ID, API key, permissions and API activation.'],
+  'rate-limited':['Google API 请求额度或频率受限。','Google API quota or rate limit reached.'],
+  'service-unavailable':['无法完成 Google 服务端评估，请检查服务器网络。','Google assessment unavailable. Check server connectivity.'],
+  'widget-error':['Google 组件加载或初始化失败，请检查网络、密钥类型及域名。','Google widget failed to load or initialize. Check network, key type and domain.']
+}
 export function turnstileErrorText (value, lang) {
+  if(typeof value==='string'&&value.startsWith('recaptcha-')){
+    const key=value.slice(10)
+    return Object.hasOwn(recaptchaMessages,key)?recaptchaMessages[key][lang==='zh'?0:1]:''
+  }
   if (typeof value !== 'string' || !value.startsWith('turnstile-')) return ''
   let key = value.slice(10)
   let suffix = ''

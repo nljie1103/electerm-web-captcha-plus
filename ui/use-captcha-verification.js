@@ -72,12 +72,12 @@ export default function useCaptchaVerification (challenge, answers, setAnswers, 
       if (instance.disposed) return
       instance.pending = null
       instance.failed = true
-      if (part.type === 'turnstile') instance.error = instance.partErrors[key] || 'turnstile-expired'
+      if (['turnstile','recaptcha'].includes(part.type)) instance.error = instance.partErrors[key] || (part.type==='recaptcha'?'recaptcha-token-invalid':'turnstile-expired')
       instance.verified = []
       clearTimeout(instance.timer)
       instance.receipt = null
       setProgress({ ...instance })
-      callbacks.current.onFailure()
+      callbacks.current.onFailure(instance.error)
     }
     async function verify () {
       try {
@@ -91,6 +91,10 @@ export default function useCaptchaVerification (challenge, answers, setAnswers, 
           fail()
           callbacks.current.onWaitingExpired?.()
           return
+        }
+        if (!response.ok && part.type==='recaptcha'){
+          const detail=await response.json().catch(()=>null)
+          instance.partErrors={...instance.partErrors,[key]:turnstileErrorText(detail?.error,'en')&&detail.error.startsWith('recaptcha-')?detail.error:'recaptcha-token-invalid'}
         }
         if (!response.ok && part.type === 'turnstile') {
           const detail = await response.json().catch(() => null)
@@ -136,6 +140,7 @@ export default function useCaptchaVerification (challenge, answers, setAnswers, 
         setProgress({ ...instance })
       } catch {
         if (instance.disposed) return
+        if (part.type==='recaptcha' && !instance.partErrors[key]) instance.partErrors={...instance.partErrors,[key]:'recaptcha-service-unavailable'}
         if (part.type === 'turnstile' && !instance.partErrors[key]) instance.partErrors = { ...instance.partErrors, [key]: 'turnstile-request-failed' }
         if (instance.independent) {
           instance.pending = null

@@ -63,7 +63,7 @@ Restrict application access to a stable server egress IP when available. HTTP re
 | Login hostname | RECAPTCHA_HOSTNAME |
 | Minimum risk score | RECAPTCHA_MIN_SCORE (default 0.5, allowed 0.1–1.0 in 0.1 increments) |
 
-Start with the default threshold. The extension explicitly renders the checkbox with action LOGIN and submits an assessment with expectedAction LOGIN. It requires a valid token, matching hostname and action, and a finite score at or above the configured threshold.
+Start with the default threshold. Explicitly rendered checkbox widgets do not require an action. Assessments omit expectedAction and accept a missing or empty action; a nonempty action other than LOGIN remains rejected. A valid token, exact hostname and finite score at or above the threshold remain required. The console labels the effective default score of 0.5 and distinguishes verification failures by category.
 
 | Symptom | Check |
 | --- | --- |

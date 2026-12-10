@@ -21,7 +21,7 @@ test('reCAPTCHA uses official assessments with private header and expected site/
     assert.equal(options.headers['x-goog-api-key'], config.RECAPTCHA_API_KEY)
     assert.equal(options.method, 'POST')
     assert.equal(options.redirect, 'error')
-    assert.deepEqual(JSON.parse(options.body), { event: { token: 'fixture', siteKey: config.RECAPTCHA_SITE_KEY, expectedAction: 'LOGIN', userIpAddress: '192.0.2.1' } })
+    assert.deepEqual(JSON.parse(options.body), { event: { token: 'fixture', siteKey: config.RECAPTCHA_SITE_KEY, userIpAddress: '192.0.2.1' } })
     return response(valid)
   })
   assert.deepEqual(provider.publicConfig, { provider: 'recaptcha', sitekey: config.RECAPTCHA_SITE_KEY })
@@ -29,7 +29,7 @@ test('reCAPTCHA uses official assessments with private header and expected site/
   assert.equal(await provider.verify({ token: 'fixture' }, '192.0.2.1'), true)
   assert.equal(called, 1)
   const checkbox = createRecaptcha(config, async () => response({ ...valid, tokenProperties: { valid: true, hostname: config.RECAPTCHA_HOSTNAME } }))
-  assert.equal(await checkbox.verify({ token: 'fixture' }), false)
+  assert.equal(await checkbox.verify({ token: 'fixture' }), true)
 })
 
 test('reCAPTCHA rejects invalid token, hostname, action, low/missing score, quota and network errors', async () => {
@@ -75,4 +75,21 @@ test('reCAPTCHA challenge is bound to login and consumed once', async () => {
   assert.equal(await mfa.verifyCaptcha(req(body), Date.now()), false)
   const second = await generate()
   assert.equal(await mfa.verifyCaptcha(req({ ...body, captchaId: second.id }), Date.now()), false)
+})
+
+test('explicit checkbox supports absent action and default threshold but rejects invalid scoring',async()=>{
+  for(const patch of [{},{RECAPTCHA_MIN_SCORE:''},{RECAPTCHA_MIN_SCORE:'0.5'}]){
+    for(const score of [0.49,0.5,0.51]){
+      const reasons=[]
+      const provider=createRecaptcha({...config,...patch},async()=>response({tokenProperties:{valid:true,hostname:config.RECAPTCHA_HOSTNAME},riskAnalysis:{score}}))
+      assert.equal(await provider.verify({token:'fixture'},undefined,undefined,code=>reasons.push(code)),score>=0.5)
+      assert.deepEqual(reasons,score>=0.5?[]:['recaptcha-risk-score-rejected'])
+    }
+  }
+  for(const status of [403,429,503]){
+    const reasons=[]
+    const provider=createRecaptcha(config,async()=>({ok:false,status}))
+    assert.equal(await provider.verify({token:'fixture'},undefined,undefined,code=>reasons.push(code)),false)
+    assert.equal(reasons[0],status===403?'recaptcha-configuration':status===429?'recaptcha-rate-limited':'recaptcha-service-unavailable')
+  }
 })
