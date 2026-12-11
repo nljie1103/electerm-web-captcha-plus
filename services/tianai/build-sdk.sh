@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-logo="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/branding/logo.png"
+logo="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/branding/logo.png"
 dest=${1:?请指定空的 SDK 输出目录}
 case "$dest" in /*) ;; *) echo '需要绝对路径' >&2; exit 1;; esac
 mkdir -p "$dest"

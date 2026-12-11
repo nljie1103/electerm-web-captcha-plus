@@ -1,0 +1,24 @@
+# GitHub Actions checks required on main and before every stable release.
+# Names match the job names in .github/workflows/ci.yml and codeql.yml.
+# Keep this list and the repository ruleset in sync.
+Static checks and release consistency
+Unit tests (host 0ea3040, amd64)
+Unit tests (host 0ea3040, arm64)
+Unit tests (host f9bca38, amd64)
+Unit tests (host f9bca38, arm64)
+Installer tests (amd64)
+Installer tests (arm64)
+Browser tests (amd64)
+Browser tests (arm64)
+Java runtime (amd64)
+Java runtime (arm64)
+Integration source-lifecycle (amd64)
+Integration source-lifecycle (arm64)
+Integration nginx-repair (amd64)
+Integration nginx-repair (arm64)
+Integration helper-upgrade (amd64)
+Integration helper-upgrade (arm64)
+Integration docker-compose (amd64)
+Integration docker-compose (arm64)
+CodeQL (javascript-typescript)
+CodeQL (python)

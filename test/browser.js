@@ -609,7 +609,7 @@ test('Google checkbox test accepts absent action and default score', {timeout:25
   assert.equal((await(await page.request.get(base+'/captcha-settings/api')).json()).revision,1)
 })
 
-test('authorized web IP repair button submits only a fixed job', {timeout:25000},async t=>{
+test('authorized web IP repair button submits only a fixed job', {timeout:45000},async t=>{
   const dir=await mkdtemp(join(tmpdir(),'electerm-web-repair-'))
   t.after(()=>rm(dir,{recursive:true,force:true}))
   for(const name of ['dist','package.json','node_modules'])await symlink(join(host,name),join(dir,name),name==='package.json'?'file':'dir')
@@ -661,6 +661,13 @@ test('authorized web IP repair button submits only a fixed job', {timeout:25000}
   await writeFile(join(queue,'status.json'),JSON.stringify({state:'succeeded',updatedAt:Date.now(),operation:'repair-ip',repairDomain:'fixture.example',phase:'health'}))
   await page.getByText('Host repair completed; reconnect and verify your IP.',{exact:true}).waitFor()
   await refreshed
+  // A worker restarted mid-repair reports the automatic rollback.
+  await writeFile(join(queue,'status.json'),JSON.stringify({state:'failed',updatedAt:Date.now(),operation:'repair-ip',repairDomain:'fixture.example',errorCode:'interrupted',error:'interrupted',notice:'repair-recovered'}))
+  await page.getByText(/Recovered: the Nginx site and \.env were restored automatically/).waitFor()
+  // A helper from an earlier release: repair unavailable until re-authorized.
+  await writeFile(join(queue,'status.json'),JSON.stringify({state:'idle',updatedAt:Date.now(),notice:'helper-upgrade-required'}))
+  await page.getByText('Host re-authorization required',{exact:true}).waitFor()
+  await page.getByText('Host authorization required',{exact:true}).waitFor()
   await page.unrouteAll({behavior:'wait'})
   await page.close()
 })

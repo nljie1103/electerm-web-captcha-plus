@@ -1,0 +1,118 @@
+{
+  "name": "main release gate",
+  "target": "branch",
+  "enforcement": "active",
+  "bypass_actors": [],
+  "conditions": {
+    "ref_name": {
+      "include": [
+        "refs/heads/main"
+      ],
+      "exclude": []
+    }
+  },
+  "rules": [
+    {
+      "type": "deletion"
+    },
+    {
+      "type": "non_fast_forward"
+    },
+    {
+      "type": "required_linear_history"
+    },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": false,
+        "do_not_enforce_on_create": false,
+        "required_status_checks": [
+          {
+            "context": "Static checks and release consistency",
+            "integration_id": 15368
+          },
+          {
+            "context": "Unit tests (host 0ea3040, amd64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Unit tests (host 0ea3040, arm64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Unit tests (host f9bca38, amd64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Unit tests (host f9bca38, arm64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Installer tests (amd64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Installer tests (arm64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Browser tests (amd64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Browser tests (arm64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Java runtime (amd64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Java runtime (arm64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration source-lifecycle (amd64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration source-lifecycle (arm64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration nginx-repair (amd64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration nginx-repair (arm64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration helper-upgrade (amd64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration helper-upgrade (arm64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration docker-compose (amd64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration docker-compose (arm64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "CodeQL (javascript-typescript)",
+            "integration_id": 15368
+          },
+          {
+            "context": "CodeQL (python)",
+            "integration_id": 15368
+          }
+        ]
+      }
+    }
+  ]
+}

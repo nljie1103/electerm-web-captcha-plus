@@ -14,14 +14,66 @@ import tempfile
 from urllib.parse import urlsplit
 
 import install as manager
-from job_errors import JobError, failing_as
-from repair_proxy import parse_env,edit_env,atomic_env
-from proxy_config import DOMAIN_RE,KEYS,TOKEN_RE,root_owned,split_dump,locate_route,config_layout,tree,walk,directives
-from provision_updater import properties,unit_matches_host
+from job_errors import CODES, JobError, failing_as
+from repair_proxy import parse_env,edit_env,remove_env,atomic_env
+from proxy_config import DOMAIN_RE,KEYS,TOKEN_RE,PROTOCOL,root_owned,split_dump,locate_route,config_layout,tree,walk,directives
+from provision_updater import properties,unit_matches_host,settings_path
 
 ROOT=Path('/usr/local/lib/captcha-plus-proxy')
-ACTIONS=('check','apply','rollback','commit')
+# Passwordless operations of the deployment user. revoke is deliberately
+# absent: only the administrator's own sudo can remove the repair.
+ACTIONS=('check','status','apply','rollback','commit')
+V1_ACTIONS=('check','apply','rollback','commit')
 MARK='# Managed by Electerm Web CAPTCHA Plus fixed proxy repair'
+# Installed in this order, so a partial upgrade never pairs a protocol 2
+# helper with a protocol 1 module (the helper refuses that combination).
+HELPER_FILES=(('proxy_config.py','scripts/proxy_config.py','0644'),('helper','scripts/proxy-root.py','0755'))
+# SHA-256 -> protocol of every helper file a release installed. Files of the
+# current PROTOCOL keep working; older ones are replaced only with the
+# administrator's consent in the terminal; anything unlisted needs a person.
+# tools/check-release.py requires every released file to be listed here.
+RELEASED_HELPERS={
+    'helper':{
+        'a501961b9a4494b34c2ade13766aa623c5a554028716c8cac76c0d1247119950':1,  # v0.6.6, v0.6.7
+    },
+    'proxy_config.py':{
+        'bf7a1eb30bc8fa40b1332ed9c1864538a2da66c50601c5ac32c4e68c90cc594e':1,  # v0.6.6, v0.6.7
+    },
+}
+USABLE=('current','compatible')
+JOURNAL='proxy-repair-journal.json'
+HELPER_CODE=re.compile(r'Proxy helper failed: ([a-z-]+)\s*\Z')
+
+
+class HelperFailed(manager.InstallError):
+    """The root helper refused or failed, with its fixed code."""
+
+
+def sha256(data):
+    return hashlib.sha256(data if isinstance(data,bytes) else data.encode()).hexdigest()
+
+
+def policy_for(helper):
+    return Path('/etc/sudoers.d')/('zz-captcha-plus-proxy-'+helper.parent.name)
+
+
+def helper_state(helper):
+    """State of the installed helper files.
+
+    'current': this release's files. 'compatible': released files of the
+    same protocol, usable as they are. 'upgradable': released files of an
+    older protocol (needs one terminal re-authorization). 'unknown': files
+    no release installed, or missing (needs a person).
+    """
+    protocols=[]
+    for name,src,_ in HELPER_FILES:
+        try:installed,bundled=sha256((helper.parent/name).read_bytes()),sha256((manager.ROOT/src).read_bytes())
+        except OSError:return 'unknown'
+        protocols.append('bundled' if installed==bundled else RELEASED_HELPERS[name].get(installed))
+    if all(v=='bundled' for v in protocols):return 'current'
+    if None in protocols:return 'unknown'
+    if all(v in ('bundled',PROTOCOL) for v in protocols):return 'compatible'
+    return 'upgradable'
 
 def identity(host,unit):
     return hashlib.sha256((str(host)+'\0'+unit).encode()).hexdigest()[:16]
@@ -29,9 +81,9 @@ def identity(host,unit):
 def helper_for(host,unit):
     return ROOT/identity(host,unit)/'helper'
 
-def rule(user,helper):
+def rule(user,helper,actions=ACTIONS):
     manager.require(re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]*',user) and re.fullmatch(r'/usr/local/lib/captcha-plus-proxy/[a-f0-9]{16}/helper',str(helper)),'Invalid repair authorization')
-    return MARK+'\n'+user+' ALL=(root) NOPASSWD: '+', '.join(str(helper)+' '+a for a in ACTIONS)+'\n'
+    return MARK+'\n'+user+' ALL=(root) NOPASSWD: '+', '.join(str(helper)+' '+a for a in actions)+'\n'
 
 def live_env(host,unit):
     info=properties(unit)
@@ -57,12 +109,32 @@ def verify_domain(domain,env):
     manager.require(isinstance(domain,str) and DOMAIN_RE.fullmatch(domain),'Specify the public HTTPS hostname')
     manager.require(env.get('PUBLIC_ORIGIN','') in ('','https://'+domain),'Hostname differs from PUBLIC_ORIGIN')
 
-def fixed_sudo(helper,action):
-    manager.require(action in ACTIONS,'Invalid repair action')
+def helper_call(helper,action,admin=False):
+    """Run one fixed helper operation; return its output or raise HelperFailed(code).
+
+    The deployment user's calls use a fresh, noninteractive sudo (no cached
+    password, no tty, no environment or arbitrary arguments). admin=True is
+    the administrator's own sudo, used only for revoke.
+    """
+    manager.require(action in (ACTIONS+('revoke',) if admin else ACTIONS),'Invalid repair action')
     root_owned(helper)
     manager.require(helper.resolve()==helper,'Invalid helper path')
-    # No cached passwords, no tty, no environment or arbitrary arguments.
-    manager.run('/usr/bin/sudo','-k','-n','--',helper,action)
+    command=['/usr/bin/sudo','--',str(helper),action] if admin else ['/usr/bin/sudo','-k','-n','--',str(helper),action]
+    result=subprocess.run(command,stdin=None if admin else subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=300)
+    if result.returncode:
+        match=HELPER_CODE.search(result.stderr)
+        # No helper message means sudo itself refused: the grant is missing.
+        code=(match.group(1) if match.group(1) in CODES else 'helper-failed') if match else 'repair-not-authorized'
+        raise HelperFailed('Web repair helper: '+code,code)
+    return result.stdout
+
+def fixed_sudo(helper,action):
+    return helper_call(helper,action)
+
+def helper_status(helper):
+    status=json.loads(helper_call(helper,'status'))
+    manager.require(set(status)=={'protocol','pending'} and status['protocol']==2 and isinstance(status['pending'],bool),'Unexpected helper status')
+    return status
 
 def read_plan(settings):
     path=settings/'proxy-repair.json'
@@ -163,12 +235,26 @@ def configure(args,settings,domain=None):
     unit=args.systemd
     helper=helper_for(host,unit)
     path,original,env,port=live_env(host,unit)
-    if (settings/'proxy-repair.json').exists() or (settings/'proxy-repair.json').is_symlink():
+    planfile=settings/'proxy-repair.json'
+    if (planfile.exists() or planfile.is_symlink()) and not (helper.parent.exists() or helper.parent.is_symlink()):
+        # The helper was removed by hand: the private plan alone grants nothing.
+        manager.require(not policy_for(helper).exists() and not policy_for(helper).is_symlink(),'Repair sudo rule without its helper requires administrator review')
+        planfile.unlink()
+    if planfile.exists() or planfile.is_symlink():
         plan=read_plan(settings)
         verify_domain(plan['domain'],env)
         manager.require(port==plan['port'] and (not domain or domain==plan['domain']),'Existing authorization is bound to another route')
-        fixed_sudo(helper,'check')
-        print('Web proxy repair: existing fixed authorization reused')
+        state=helper_state(helper)
+        manager.require(state!='unknown','Installed repair helper matches no release; administrator review required')
+        if state in USABLE:
+            try:
+                helper_status(helper);fixed_sudo(helper,'check')
+                print('Web proxy repair: existing fixed authorization reused and verified')
+                return
+            except HelperFailed as exc:
+                # A missing or protocol 1 sudo rule is re-granted below.
+                if exc.code!='repair-not-authorized':raise
+        reauthorize(helper,plan,explicit=bool(domain))
         return
     if not domain and (env.get(KEYS[0],'disabled') not in ('','disabled') or env.get(KEYS[2])):
         print('Web proxy repair: this host already has a terminal-configured IP source; it is kept unchanged.')
@@ -207,7 +293,7 @@ def configure(args,settings,domain=None):
             if explicit:raise manager.InstallError('Web repair authorization declined')
             print('Web proxy repair: not authorized; authorize later with the authorize-repair command.')
             return
-    manager.require(not helper.parent.exists() and not helper.parent.is_symlink(),'Existing privileged helper requires host administrator review')
+    manager.require(not helper.parent.exists() and not helper.parent.is_symlink(),'An earlier web repair helper exists without its plan; remove it with "install.sh source revoke-repair" first')
     root_owned(ROOT.parent)
     if ROOT.exists() or ROOT.is_symlink():
         manager.require(not ROOT.is_symlink(),'Invalid helper directory');root_owned(ROOT)
@@ -245,6 +331,68 @@ def configure(args,settings,domain=None):
         raise
     print('Web proxy repair: authorized / 后台一键 IP 修复已授权')
 
+def install_helper_files(helper):
+    """Replace the helper code atomically, file by file; plan and backups are kept."""
+    for name,src,mode in HELPER_FILES:
+        staged=helper.parent/('.'+name+'.new')
+        manager.run('sudo','install','-o','root','-g','root','-m',mode,manager.ROOT/src,staged)
+        manager.run('sudo','mv','-f','-T','--',staged,helper.parent/name)
+    manager.require(helper_state(helper)=='current','Helper upgrade did not complete')
+
+
+def existing_rule(helper,user):
+    """True if an installer-written rule (either protocol) exists; refuse anything else."""
+    policy=policy_for(helper)
+    if not policy.exists() and not policy.is_symlink():return False
+    manager.require(not policy.is_symlink(),'Existing custom repair policy preserved')
+    root_owned(policy)
+    manager.require(manager.run('sudo','cat',policy,capture=True) in (rule(user,helper),rule(user,helper,V1_ACTIONS)),'Existing custom repair policy preserved')
+    return True
+
+
+def install_rule(helper,user):
+    policy=policy_for(helper)
+    existing_rule(helper,user)
+    visudo=shutil.which('visudo') or '/usr/sbin/visudo'
+    with tempfile.TemporaryDirectory(prefix='captcha-plus-proxy-auth-') as work:
+        candidate=Path(work)/policy.name;candidate.write_text(rule(user,helper));candidate.chmod(0o440)
+        manager.run('sudo',visudo,'-cf',candidate)
+        # sudo ignores sudoers.d names containing '.', so the staged copy is inert.
+        staged=policy.parent/('.'+policy.name+'.new')
+        manager.run('sudo','install','-o','root','-g','root','-m','0440',candidate,staged)
+        manager.run('sudo','mv','-f','-T','--',staged,policy)
+    manager.run('sudo',visudo,'-c')
+
+
+def reauthorize(helper,plan,explicit):
+    """Terminal-only, consented upgrade of a v0.6.6/v0.6.7 helper or a removed rule."""
+    try:
+        reader=open('/dev/tty','r',encoding='utf8')
+        writer=open('/dev/tty','w',encoding='utf8')
+    except OSError:
+        print('Web proxy repair: re-authorization required; run "install.sh source authorize-repair --domain '+plan['domain']+'" in the host terminal once.')
+        if explicit:raise manager.InstallError('Host terminal required for repair re-authorization')
+        return
+    with reader,writer:
+        writer.write('\n后台一键 IP 修复：特权修复器升级 / Web IP repair: privileged helper upgrade\n'
+                     f'  域名 / Domain:   {plan["domain"]}\n'
+                     '  新版在 Nginx 解析前校验每个配置文件及其目录归 root 所有，并增加只读状态查询与中断恢复。\n'
+                     '  The new helper checks that every Nginx file and directory is root-owned before Nginx parses it,\n'
+                     '  and adds a read-only status operation used to recover interrupted repairs.\n'
+                     '  授权 / Grants:   root 修复器仅可执行 check/status/apply/rollback/commit 固定操作\n'
+                     '                   a root-owned helper limited to check/status/apply/rollback/commit\n'
+                     '升级并重新授权？ / Upgrade and re-authorize? (y/N) [N]: ');writer.flush()
+        answer=reader.readline().strip().lower()
+    if answer not in ('y','yes'):
+        if explicit:raise manager.InstallError('Web repair re-authorization declined')
+        print('Web proxy repair: not re-authorized; web repair stays unavailable until authorize-repair is run.')
+        return
+    if helper_state(helper) not in USABLE:install_helper_files(helper)
+    install_rule(helper,pwd.getpwuid(os.getuid()).pw_name)
+    helper_status(helper);fixed_sudo(helper,'check')
+    print('Web proxy repair: helper upgraded and re-authorized / 网页修复器已升级并重新授权')
+
+
 ENV_BACKUP_PREFIX='.captcha-plus-proxy-backup-'
 
 
@@ -263,6 +411,7 @@ def repair_job(settings,destination,command,progress):
     host=Path(command[command.index('--host')+1]).resolve()
     unit=command[command.index('--systemd')+1]
     helper=helper_for(host,unit)
+    if helper_state(helper) not in USABLE:raise JobError('helper-upgrade-required')
     with failing_as('repair-plan-invalid'):
         plan=read_plan(settings)
     domain=plan['domain']
@@ -281,6 +430,8 @@ def repair_job(settings,destination,command,progress):
         with failing_as('env-update-failed'):
             backup=Path(tempfile.mkdtemp(prefix=ENV_BACKUP_PREFIX,dir=host))
             atomic_env(backup/'env',original)
+            # Lets a restarted worker undo exactly this job (recover_repair).
+            atomic_env(settings/JOURNAL,json.dumps({'backup':backup.name,'original':sha256(original),'updated':sha256(new)}))
         control=manager.SystemdControl(unit)
         changed=False;attempted=False;applied=False
         try:
@@ -317,20 +468,104 @@ def repair_job(settings,destination,command,progress):
             if failures:
                 print('Proxy repair rollback incomplete; inspect host logs and backups',flush=True)
                 if isinstance(exc,Exception):raise JobError('rollback-incomplete') from exc
+            else:(settings/JOURNAL).unlink(missing_ok=True)
             raise
+        (settings/JOURNAL).unlink(missing_ok=True)
         prune_env_backups(host,manager.keep_backups())
 
+
+def read_journal(settings):
+    path=settings/JOURNAL
+    try:fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    except FileNotFoundError:return None
+    with os.fdopen(fd,'rb') as f:
+        s=os.fstat(f.fileno())
+        manager.require(stat.S_ISREG(s.st_mode) and s.st_uid==os.getuid() and not s.st_mode&0o077 and s.st_size<=4096,'Invalid repair journal')
+        record=json.loads(f.read(4097))
+    manager.require(set(record)=={'backup','original','updated'} and re.fullmatch(re.escape(ENV_BACKUP_PREFIX)+r'[A-Za-z0-9_]+',record['backup'])
+                    and all(re.fullmatch(r'[a-f0-9]{64}',record[k]) for k in ('original','updated')),'Invalid repair journal')
+    return record
+
+
+def recover_repair(settings,command):
+    """Undo a repair-ip job the worker was running when it died.
+
+    Called by a restarted worker before it accepts new jobs. Returns
+    'completed' when the job had already committed, otherwise 'recovered'.
+    The helper restores the site only while its own journal is pending, and
+    only if the site still matches the digests it recorded; .env is restored
+    only if it still holds exactly what this job wrote.
+    """
+    if command[:2]!=['source','upgrade']:raise JobError('repair-not-authorized')
+    host=Path(command[command.index('--host')+1]).resolve()
+    unit=command[command.index('--systemd')+1]
+    helper=helper_for(host,unit)
+    with failing_as('repair-plan-invalid'):
+        record=read_journal(settings)
+    if helper_state(helper) not in USABLE:raise JobError('helper-upgrade-required')
+    with failing_as('helper-check-failed'):
+        pending=helper_status(helper)['pending']
+    if pending:
+        with failing_as('rollback-incomplete'):
+            fixed_sudo(helper,'rollback')
+    outcome='recovered'
+    control=manager.SystemdControl(unit)
+    if record:
+        path=host/'.env'
+        with failing_as('rollback-incomplete'):
+            current=sha256(path.read_text())
+            if current==record['updated'] and not pending:
+                outcome='completed'
+            elif current==record['updated']:
+                saved=(host/record['backup']/'env').read_text()
+                manager.require(sha256(saved)==record['original'],'Repair backup changed')
+                atomic_env(path,saved)
+                control.command('stop')
+            else:
+                manager.require(current==record['original'],'.env changed outside the repair')
+        (settings/JOURNAL).unlink()
+    with failing_as('service-restart-failed'):
+        control.command('start')
+    return outcome
+
 def revoke(args):
-    if not args.systemd:return
+    """Remove the web repair completely: sudo rule, helper, site change and plan.
+
+    Used by uninstall and by `source revoke-repair`. The sudo rule goes
+    first, so nothing new can start; the helper then undoes the Nginx change
+    with the administrator's own sudo (refusing a site edited since the
+    repair) and deletes itself. .env loses the proxy keys only if they still
+    hold the authorized values. Returns True if .env changed.
+    """
+    if not args.systemd:return False
     host=manager.detect_host(args.host)
-    helper=helper_for(host,args.systemd)
-    policy=Path('/etc/sudoers.d')/('zz-captcha-plus-proxy-'+helper.parent.name)
-    if not policy.exists() and not policy.is_symlink():return
-    root_owned(policy)
-    manager.require(not policy.is_symlink(),'Existing custom repair policy preserved')
+    unit=args.systemd
+    helper=helper_for(host,unit)
     user=pwd.getpwuid(os.getuid()).pw_name
-    manager.require(manager.run('sudo','cat',policy,capture=True)==rule(user,helper),'Existing custom repair policy preserved')
-    manager.run('sudo','rm','--',policy)
-    # Preserve the root-owned helper, site configuration and recovery backups.
-    # No remaining helper sudo rule means no new web repair authorization.
-    print('Web proxy repair: fixed authorization revoked; host proxy configuration and backups retained.')
+    if existing_rule(helper,user):
+        manager.run('sudo','rm','--',policy_for(helper))
+        print('Web proxy repair: passwordless helper rule removed')
+    if helper.parent.exists() or helper.parent.is_symlink():
+        manager.require(not helper.parent.is_symlink(),'Invalid helper directory')
+        root_owned(helper.parent)
+        state=helper_state(helper)
+        manager.require(state!='unknown','Installed repair helper matches no release; it was left for administrator review')
+        # Protocol 1 helpers cannot revoke; the known files are replaced first.
+        if state=='upgradable':install_helper_files(helper)
+        helper_call(helper,'revoke',admin=True)
+        print('Web proxy repair: Nginx site restored; helper, plan and backups removed')
+    envfile=host/'.env'
+    settings=settings_path(parse_env(envfile.read_text()),host)
+    planfile=settings/'proxy-repair.json'
+    changed=False
+    if planfile.exists() or planfile.is_symlink():
+        plan=read_plan(settings)
+        text=envfile.read_text()
+        env=parse_env(text)
+        if all(env.get(k)==v for k,v in zip(KEYS,('trusted-proxy','127.0.0.1',plan['token']))):
+            atomic_env(envfile,remove_env(text,KEYS,parse_env))
+            changed=True
+            print('Web proxy repair: proxy trust removed from .env')
+        planfile.unlink()
+        (settings/JOURNAL).unlink(missing_ok=True)
+    return changed

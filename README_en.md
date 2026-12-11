@@ -7,7 +7,7 @@
 Add CAPTCHA, multi-factor authentication and access controls
 to a self-hosted Electerm Web without replacing its terminal or patching its authentication source.
 
-[![Version](https://img.shields.io/badge/version-v0.6.7-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.6.7)
+[![Version](https://img.shields.io/badge/version-v0.7.0-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.7.0)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -69,7 +69,7 @@ Stable versions are published through GitHub Releases. Real official Docker 6.3.
 After reviewing and trusting the [bootstrap script](bootstrap.sh), paste this single command in your server terminal (curl required):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.7/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.0/bootstrap.sh | bash
 ```
 
 The script fetches a pinned version, discovers compatible source hosts and official Compose projects, and opens the action menu directly when there is a unique match.
@@ -104,7 +104,7 @@ The installer preserves custom config.js. Register the actual extension entry in
 
 Sign in to the official host and choose **Settings → Login Security**. The independent console opens in a new tab using the existing host session, without a second account. Older hosts use `/captcha-settings/` directly, prefixed by BASE_PATH when set.
 
-The **Online update** section checks stable releases. The installer configures an independent host updater, requesting explicit one-time authorization for source service stop/start when needed; compatible data access is required for direct upgrades; see the [installation guide](docs/install.md#online-updates). On local Nginx source hosts the installer also infers the HTTPS hostname and site, so one confirmation authorizes web-based reverse-proxy IP repair.
+The **Online update** section checks stable releases. The installer configures an independent host updater, requesting explicit one-time authorization for source service stop/start when needed; compatible data access is required for direct upgrades; see the [installation guide](docs/install.md#online-updates). On local Nginx source hosts the installer also infers the HTTPS hostname and site, so one confirmation authorizes web-based reverse-proxy IP repair. Hosts authorized by v0.6.6 or v0.6.7 confirm once more in the terminal to upgrade the privileged helper; `source revoke-repair` removes it completely.
 
 The console is available even before CAPTCHA is enabled. Saved policy changes apply to new logins immediately without restarting; existing sessions remain valid, while old challenges, receipts and pending MFA are invalidated.
 
@@ -174,7 +174,7 @@ npm run test:browser
 npm run test:installer
 ```
 
-Browser tests require Chromium and OpenSSL. Commercial APIs use synthetic responses. Installer regression tests mock Docker subprocesses; real-image acceptance scope is documented in [Releases](https://github.com/nljie1103/electerm-web-captcha-plus/releases).
+Browser tests require Chromium and OpenSSL; commercial APIs use synthetic responses. `npm run test:runtime` starts the real Java Tianai service. Installer unit tests mock system calls; `tools/ci/integration/run.sh` runs the real installer, sudo, systemd, Nginx and Docker in disposable containers. GitHub Actions runs all of these on AMD64 and ARM64 for every push, and a release is published only from a commit that passed them; see [AGENTS.md](AGENTS.md).
 
 ---
 

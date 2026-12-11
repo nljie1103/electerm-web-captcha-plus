@@ -31,7 +31,7 @@ class WebRepairTests(unittest.TestCase):
                 (settings/'proxy-repair.json').write_text(json.dumps(plan));(settings/'proxy-repair.json').chmod(0o600)
                 command=['source','upgrade','--host',str(host),'--systemd','fixture.service']
                 parse=lambda text:dict(line.split('=',1) for line in text.splitlines() if '=' in line and not line.startswith('#'))
-                with patch.object(p,'live_env',return_value=(path,original,parse(original),5577)),patch.object(p,'parse_env',side_effect=parse),patch.object(p,'fixed_sudo') as sudo,patch.object(m,'SystemdControl') as control,patch.object(m,'check_source_http'),patch.object(m,'run',return_value='404' if fail else '204'):
+                with patch.object(p,'helper_state',return_value='current'),patch.object(p,'live_env',return_value=(path,original,parse(original),5577)),patch.object(p,'parse_env',side_effect=parse),patch.object(p,'fixed_sudo') as sudo,patch.object(m,'SystemdControl') as control,patch.object(m,'check_source_http'),patch.object(m,'run',return_value='404' if fail else '204'):
                     progress=Mock()
                     if fail:
                         with self.assertRaises(p.JobError) as failure:p.repair_job(settings,host,command,progress)
@@ -44,6 +44,7 @@ class WebRepairTests(unittest.TestCase):
                         self.assertEqual(parse(path.read_text())['PLUS_TRUSTED_PROXY_TOKEN'],token)
                         self.assertEqual([c.args[1] for c in sudo.call_args_list],['check','apply','commit'])
                     self.assertEqual(path.stat().st_mode&0o777,0o600)
+                    self.assertFalse((settings/p.JOURNAL).exists())
                     backups=list(host.glob('.captcha-plus-proxy-backup-*/env'))
                     self.assertEqual(len(backups),1)
                     self.assertEqual(backups[0].read_text(),original)

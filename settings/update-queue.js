@@ -25,6 +25,8 @@ export function createUpdateQueue(settingsDir,{now=Date.now}={}){
   const dir=join(settingsDir,'online-update')
   const request=join(dir,'request.json')
   const active=join(dir,'active.json')
+  // Worker notices: an interrupted repair was undone, or the helper predates protocol 2.
+  const notices=new Set(['repair-recovered','helper-upgrade-required'])
   function status(){
     try{
       privateDirectory(settingsDir)
@@ -38,7 +40,7 @@ export function createUpdateQueue(settingsDir,{now=Date.now}={}){
       if(working){
         try{const job=readPrivate(request);operation=job.action==='repair-ip'?'repair-ip':tagPattern.test(job.tag)?'update':operation}catch{}
       }
-      return {available:fresh,state,tag:tagPattern.test(raw.tag)?raw.tag:null,phase:phases.has(raw.phase)?raw.phase:null,error:errors.has(raw.error)?raw.error:null,errorCode:jobErrorCodes.includes(raw.errorCode)?raw.errorCode:null,operation,repairDomain:typeof raw.repairDomain==='string'&&domainPattern.test(raw.repairDomain)?raw.repairDomain:null}
+      return {available:fresh,state,tag:tagPattern.test(raw.tag)?raw.tag:null,phase:phases.has(raw.phase)?raw.phase:null,error:errors.has(raw.error)?raw.error:null,errorCode:jobErrorCodes.includes(raw.errorCode)?raw.errorCode:null,operation,repairDomain:typeof raw.repairDomain==='string'&&domainPattern.test(raw.repairDomain)?raw.repairDomain:null,notice:notices.has(raw.notice)?raw.notice:null}
     }catch{return unavailable}
   }
   function publish(payload,repair=false){

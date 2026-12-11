@@ -56,11 +56,11 @@ def read_private(path):
         return json.loads(f.read(4097))
 
 
-def write_status(queue,state,tag=None,phase=None,error=None,operation=None,repair_domain=None,error_code=None):
+def write_status(queue,state,tag=None,phase=None,error=None,operation=None,repair_domain=None,error_code=None,notice=None):
     fd,name=tempfile.mkstemp(prefix='.status-',dir=queue)
     try:
         with os.fdopen(fd,'w') as f:
-            json.dump({'state':state,'tag':tag,'updatedAt':int(time.time()*1000),'phase':phase,'error':error,'errorCode':error_code,'operation':operation,'repairDomain':repair_domain},f)
+            json.dump({'state':state,'tag':tag,'updatedAt':int(time.time()*1000),'phase':phase,'error':error,'errorCode':error_code,'operation':operation,'repairDomain':repair_domain,'notice':notice},f)
         os.replace(name,queue/'status.json')
     finally:
         with contextlib.suppress(FileNotFoundError): os.unlink(name)
@@ -190,11 +190,11 @@ _repair_probe_cache={}
 def repair_capability(settings,command):
     if command[:2]!=['source','upgrade']:return None
     try:
-        from proxy_web import read_plan,helper_for,root_owned
+        from proxy_web import read_plan,helper_for,helper_state,root_owned
         plan=read_plan(settings)
         helper=helper_for(Path(command[command.index('--host')+1]).resolve(),command[command.index('--systemd')+1])
         root_owned(helper)
-        if helper.resolve()!=helper:return None
+        if helper.resolve()!=helper or helper_state(helper) not in ('current','compatible'):return None
         key=(str(helper),plan['domain'],(settings/'proxy-repair.json').stat().st_mtime_ns)
         previous=_repair_probe_cache.get(key)
         now=time.monotonic()
@@ -208,6 +208,29 @@ def repair_capability(settings,command):
     except Exception:
         # No privileged helper or invalid private plan means no web repair.
         return None
+
+
+def repair_notice(settings,command):
+    """'helper-upgrade-required' while an earlier release's helper is installed."""
+    if command[:2]!=['source','upgrade'] or not (settings/'proxy-repair.json').is_file():return None
+    try:
+        from proxy_web import helper_for,helper_state
+        helper=helper_for(Path(command[command.index('--host')+1]).resolve(),command[command.index('--systemd')+1])
+        return 'helper-upgrade-required' if helper.parent.is_dir() and helper_state(helper) not in ('current','compatible') else None
+    except Exception:
+        return None
+
+
+def recover_interrupted_repair(settings,command):
+    """(state, error code) after undoing a repair the previous worker left running."""
+    try:
+        from proxy_web import recover_repair
+        outcome=recover_repair(settings,command)
+    except JobError as exc:
+        return 'failed',exc.code
+    except Exception:
+        return 'failed','rollback-incomplete'
+    return ('succeeded',None) if outcome=='completed' else ('failed','interrupted')
 
 
 def discard_stale_request(queue):
@@ -318,23 +341,35 @@ def main():
                 state,tag=last['state'],last.get('tag')
                 phase,error,operation,code=last.get('phase'),last.get('error'),last.get('operation'),last.get('errorCode')
         except (OSError,ValueError,TypeError):pass
-        # Never replay a job interrupted by a crash.
-        if (queue/'active.json').exists():
+        notice=None
+        # Never replay a job interrupted by a crash; undo an interrupted repair
+        # before accepting new jobs. A repair journal without active.json is a
+        # crash between the two, handled the same way.
+        if (queue/'active.json').exists() or (settings/'proxy-repair-journal.json').exists():
+            interrupted='update'
             try:
                 job=read_private(queue/'request.json')
-                operation='repair-ip' if job.get('action')=='repair-ip' else 'update'
+                if job.get('action')=='repair-ip':interrupted='repair-ip'
             except (OSError,ValueError,TypeError):pass
+            if not (queue/'active.json').exists():interrupted='repair-ip'
+            if interrupted=='repair-ip':
+                state,code=recover_interrupted_repair(settings,command)
+                error=None if state=='succeeded' else 'interrupted'
+                notice='repair-recovered' if code=='interrupted' else None
+            else:
+                state,error,code='failed','interrupted','interrupted'
+            operation=interrupted;tag=None;phase=None
             (queue/'request.json').unlink(missing_ok=True)
-            (queue/'active.json').unlink()
-            state='failed';error='interrupted';code='interrupted'
+            (queue/'active.json').unlink(missing_ok=True)
         while True:
             domain=repair_capability(settings,command)
-            write_status(queue,state,tag,phase,error,operation,domain,code)
+            write_status(queue,state,tag,phase,error,operation,domain,code,notice or repair_notice(settings,command))
             result=process_request(queue,settings,destination,command,repair_domain=domain)
             if result:
                 state,tag=result
                 last=read_private(queue/'status.json')
                 phase,error,operation,code=last.get('phase'),last.get('error'),last.get('operation'),last.get('errorCode')
+                notice=None
                 _repair_probe_cache.clear()
                 if state=='succeeded' and operation=='update':
                     # Load the updater shipped with the newly installed release.

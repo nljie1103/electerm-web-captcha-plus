@@ -1,7 +1,170 @@
-# Repository development and release policy
+# Engineering and release standards
 
-- Complete changes and regression tests locally before publishing. Keep each version in one Chinese commit, using the existing format: vX.Y.Z 中文变更摘要.
-- Publish one version tag and one GitHub Release for each completed version. All newly published releases must be normal stable releases: neither Draft nor Pre-release. Do not publish an unverified build as a substitute for testing.
-- Keep version numbers, lockfile, pinned bootstrap command and bilingual README/install guides synchronized. Do not move previously published tags without explicit owner approval.
-- Keep README concise; place version-specific change notes in Releases.
-- For web updates, keep installer/host privileges outside the web process, validate stable tags and retain backup/recovery controls.
+These rules are permanent for this repository. Every development session,
+human or automated, follows them. `CLAUDE.md` points here; keep this file the
+single source.
+
+## Project boundaries
+
+- Electerm Web CAPTCHA Plus is an independently maintained login security
+  extension for the official Electerm Web host. Its current runtime source is
+  authoritative. Never overwrite it from older Electerm Web Plus code or rerun
+  historical generators that write into the tree.
+- Preserve the official extension contracts (`login`, `settings`, `appExtend`
+  with `requireSession`). Do not modify host authentication internals; propose
+  missing host capabilities upstream instead.
+- Preserve the fork relationship with `electerm/electerm-web-login-mfa`, the
+  MIT license and all upstream attribution.
+
+## Environment and identity
+
+- Development environment: the owner's Instabox machine, workspace
+  `/data/home/captcha-plus-dev` (`repo/`, `hosts/`, `tools/`). Run
+  `. /data/home/captcha-plus-dev/env.sh` for Node 24 and the host paths.
+- GitHub operations use the authenticated GitHub CLI as `nljie1103`. Before
+  pushing, verify `gh auth status` and `gh api user --jq .login`. Never switch
+  accounts, replace the authentication, or use a weaker connector for work
+  the CLI can do.
+- Git identity, set in this repository's config only:
+  `Jiu Liu <59471244+nljie1103@users.noreply.github.com>`.
+- Do not touch unrelated projects, services or files on the machine.
+- System-level and destructive tests (systemd units, sudoers, Nginx, Docker
+  deployments) run only in disposable environments: the integration
+  container (`tools/ci/integration/run.sh`) or GitHub-hosted runners. Never
+  run them directly on the development machine, and never modify a production
+  host (such as sing-arm) without the owner's explicit approval.
+
+## Commits, versions and releases
+
+- Semantic versioning. One completed version is one commit on `main`, titled
+  `vX.Y.Z 中文变更摘要`. Work happens on `dev/*` branches and is squashed;
+  temporary, experimental and corrective commits never reach `main`.
+- Annotated tag `vX.Y.Z`, message `Electerm Web CAPTCHA Plus vX.Y.Z`, tagger
+  as above, pointing at the exact commit that passed every required check.
+- GitHub Release: title `vX.Y.Z · 中文摘要`; Chinese body with
+  `## 新增与修复` and `## 验收与限制`, plus `## 安全` and `## 迁移` when the
+  release changes security boundaries or needs operator action. Source file:
+  `.github/releases/vX.Y.Z.md` (first line `# <title>`). Stable releases only:
+  never draft or prerelease unless the owner asks.
+- Never rewrite published history, move a published tag or edit an earlier
+  release without the owner's explicit approval.
+- Keep the version identical in `package.json`, `package-lock.json`,
+  `bootstrap.sh`, `README.md`, `README_en.md` and `docs/install*.md`.
+  `python3 tools/check-release.py` enforces this.
+- Documentation: `README.md` is Simplified Chinese and follows
+  <https://github.com/nljie1103/jiuliu-readme-style>; `README_en.md` is a
+  complete English equivalent; `README_cn.md` keeps old links working. Keep
+  the README concise; version history belongs in GitHub Releases.
+- Never commit `node_modules`, `.env`, keys, databases, backups or build
+  outputs.
+
+## Testing: two mandatory stages
+
+Every release passes both stages. Stage A never substitutes for Stage B.
+
+### Stage A: local, on Instabox
+
+```bash
+. /data/home/captcha-plus-dev/env.sh && cd /data/home/captcha-plus-dev/repo
+docker run --rm -v "$PWD:/mnt:ro" -w /mnt koalaman/shellcheck:v0.12.0 --severity=warning $(git ls-files '*.sh')
+npm ci --include=dev && npm run build        # frontend build verification
+python3 tools/check-release.py               # version consistency
+npm test                                     # unit and regression (host f9bca38)
+ELECTERM_WEB_DIR=../hosts/0ea3040 npm test   # oldest supported host
+npm run test:installer                       # installer, mocked system calls
+npm run test:browser                         # real Chromium, stubbed vendor SDKs
+npm run test:runtime                         # real Java Tianai service
+tools/ci/integration/run.sh all              # real systemd/sudo/Nginx/Docker, disposable
+```
+
+Run these one at a time. The browser and integration suites compete for the
+machine's CPU and disk; running them together has produced a timeout that
+does not reproduce alone. Before starting a run, confirm no earlier one is
+still going (`pgrep -af 'integration/run.sh'`): two runs share log files and
+produce garbage. A failure seen under contention is still rerun alone and
+explained, never ignored. Keep `/data` below 90 % full.
+
+### Stage B: GitHub Actions
+
+`.github/workflows/ci.yml` and `codeql.yml` run on every push. The required
+checks are listed in `tools/ci/required-checks.txt` and enforced on `main` by
+the repository ruleset. A job that only creates YAML or skips its work does
+not count; failures are fixed at the cause, never by weakening assertions.
+
+### Rulesets
+
+`.github/rulesets/main.json` and `tags.json` record the active rulesets:
+
+- `main`: no deletion, no force push, linear history, and every check in
+  `tools/ci/required-checks.txt` must have passed (GitHub Actions only).
+- `refs/tags/v*`: published tags cannot be moved or deleted.
+
+Neither has bypass actors, including the owner. Change the files, the
+required-checks list and the live ruleset together (`gh api -X PUT
+repos/nljie1103/electerm-web-captcha-plus/rulesets/<id> --input <file>`);
+`tools/check-release.py` fails when the files and the list differ, and the
+release workflow fails when the live `main` ruleset no longer requires every
+check.
+
+### Naming test evidence
+
+Always say which kind of evidence a result is: mocked unit test, real browser
+with stubbed vendor SDK, real Java runtime, real integration in a disposable
+container or runner (systemd, sudo, Nginx, Docker), static analysis, or not
+tested. Never report an environment as tested when it was only simulated.
+Real commercial CAPTCHA accounts and production hosts are tested only by the
+owner.
+
+## Release gate
+
+1. Start from the latest `main`.
+2. Implement the change with regression tests, written before the fix where
+   practical.
+3. Pass Stage A on Instabox.
+4. Squash into the release commit on `release/vX.Y.Z` and push it.
+5. Pass every required check in GitHub Actions on that exact commit.
+6. Fast-forward `main` to that commit (the ruleset rejects commits without
+   passing checks).
+7. Verify `main` equals the tested commit.
+8. Create and push the annotated tag.
+9. The release workflow verifies the tag, version consistency, release notes
+   and required checks on the tagged commit, and fails closed.
+10. It publishes the stable GitHub Release.
+11. Verify the published release, tag, commit, installer URL and versions.
+
+Never bypass a failed or missing check to publish.
+
+## Privileged code
+
+- The web process never gains general sudo. Host jobs perform fixed
+  operations; the root helper accepts only fixed operations and fixed,
+  root-owned plans.
+- Treat sudoers rules, systemd units, the root helper, Nginx inspection and
+  `.env` edits as security boundaries: validate ownership of every file and
+  parent directory, refuse symlinks, guard against TOCTOU, and keep
+  transaction journals, backups and rollback.
+- Grants require explicit administrator consent in a terminal; ordinary
+  upgrades never add privileges silently. Uninstall removes what install
+  granted.
+- Every privileged change gets real integration coverage in the disposable
+  container, including refusal paths.
+- The root helper is `scripts/proxy-root.py` plus `scripts/proxy_config.py`,
+  copied to hosts once with consent and never replaced by web updates.
+  Changing either file changes what hosts run:
+  - Record the digests of every released helper file in `RELEASED_HELPERS`
+    (`scripts/proxy_web.py`); `tools/check-release.py` fails otherwise.
+  - A compatible change keeps `PROTOCOL`; hosts keep using their installed
+    files until an administrator upgrades in the terminal.
+  - A security fix or an interface change increments `PROTOCOL` in both
+    files; every host then needs one terminal re-authorization, and the
+    release notes say so under `## 迁移`.
+- Before Nginx parses anything as root, the helper verifies the whole
+  include tree; never add an operation that runs `nginx -t`, `nginx -T` or a
+  reload without that preflight.
+
+## Delivery report
+
+For every release report: local test results and counts, GitHub Actions run
+links and results, which results are real and which simulated, security
+findings and open limitations, the final commit SHA, the tag, the release URL,
+and confirmation that the published installer references the new version.
