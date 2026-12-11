@@ -1,0 +1,24 @@
+# Disposable Ubuntu 26.04 host for real integration tests: sudo-rs is the
+# system sudo (as on a stock install: sudo-rs selected over sudo.ws) and Nginx
+# is 1.28. Never a deployment image. Built and run
+# only by run.sh. Node.js 24 comes from the official image's build.
+FROM node:24-bookworm@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624 AS node
+
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      systemd systemd-sysv dbus sudo sudo-rs nginx openssl ca-certificates curl git python3 \
+ && rm -rf /var/lib/apt/lists/* \
+ && rm -f /etc/nginx/sites-enabled/default \
+ && systemctl mask getty.target console-getty.service systemd-firstboot.service \
+ && useradd --create-home --shell /bin/bash deployer \
+ && sudo --version | grep -q '^sudo-rs '
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+ && node --version && npm --version
+
+ENV container=docker
+STOPSIGNAL SIGRTMIN+3
+CMD ["/lib/systemd/systemd"]

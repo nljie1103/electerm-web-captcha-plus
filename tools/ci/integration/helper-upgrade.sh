@@ -17,7 +17,6 @@ v1_config=bf7a1eb30bc8fa40b1332ed9c1864538a2da66c50601c5ac32c4e68c90cc594e
 digest() { sha256sum "$1" | cut -c1-64; }
 
 step 'Host behind a local Nginx TLS site'
-admin_sudo
 setup_host "https://$domain"
 setup_tls_site "$domain"
 
@@ -31,16 +30,15 @@ helper=$(echo /usr/local/lib/captcha-plus-proxy/*/helper)
 dir=$(dirname "$helper")
 [ "$(digest "$helper")" = $v1_helper ] && [ "$(digest "$dir/proxy_config.py")" = $v1_config ] || fail 'not the released protocol 1 helper'
 policy=/etc/sudoers.d/zz-captcha-plus-proxy-$(basename "$dir")
-v1_rule=$(sudo cat "$policy")
+v1_rule=$(admin cat "$policy")
 pass 'protocol 1 helper and rule installed'
 
 step 'Unattended upgrade leaves the root helper alone; console told to re-authorize'
 CAPTCHA_PLUS_NONINTERACTIVE=1 bash "$EXT_SRC/install.sh" source upgrade --host "$HOST_DIR" --systemd electerm-web.service >/tmp/unattended.log 2>&1 || { cat /tmp/unattended.log; fail 'unattended upgrade failed'; }
-admin_sudo
 # Load the worker shipped with the new release, as its own update job would.
-sudo systemctl restart "$(systemctl list-units --all --plain --no-legend 'captcha-plus-update-*' | awk '{print $1}' | head -1)"
+admin systemctl restart "$(systemctl list-units --all --plain --no-legend 'captcha-plus-update-*' | awk '{print $1}' | head -1)"
 [ "$(digest "$helper")" = $v1_helper ] && [ "$(digest "$dir/proxy_config.py")" = $v1_config ] || fail 'unattended upgrade changed the root helper'
-[ "$(sudo cat "$policy")" = "$v1_rule" ] || fail 'unattended upgrade changed the sudo rule'
+[ "$(admin cat "$policy")" = "$v1_rule" ] || fail 'unattended upgrade changed the sudo rule'
 notice=
 for _ in $(seq 30); do
   notice=$(status_field notice)
@@ -70,8 +68,7 @@ expect_status 204 "https://$domain/captcha-settings/proxy-check" "${probe[@]}" -
 pass 'repair succeeded through the upgraded helper'
 
 step 'A helper matching no release is never replaced'
-admin_sudo
-printf '\n# local change\n' | sudo tee -a "$helper" >/dev/null
+printf '\n# local change\n' | admin tee -a "$helper" >/dev/null
 edited=$(digest "$helper")
 log=$(with_tty y bash "$EXT_SRC/install.sh" source authorize-repair --host "$HOST_DIR" --systemd electerm-web.service --domain "$domain" 2>&1) && { echo "$log"; fail 'edited helper accepted'; }
 grep -q 'matches no release' <<<"$log" || { echo "$log"; fail 'expected administrator review message'; }

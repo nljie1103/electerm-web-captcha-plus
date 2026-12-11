@@ -239,6 +239,29 @@ def version(path):
     return json.loads((path/'package.json').read_text())['version']
 
 
+def sudo_listing_allows(listing, command):
+    """Whether a `sudo -ll` listing lets `command` run as root without a password."""
+    decision=False
+    for entry in re.split(r'^Sudoers entry:',listing,flags=re.M)[1:]:
+        fields={};commands=[];in_commands=False
+        for line in entry.splitlines():
+            if in_commands and line.startswith(('\t','        ')) and line.strip():
+                commands.append(line.strip());continue
+            in_commands=False
+            key,sep,value=line.strip().partition(':')
+            if not sep:continue
+            if key=='Commands':in_commands=True
+            else:fields[key]=value.strip()
+        runas=[v.strip() for v in fields.get('RunAsUsers','root').split(',')]
+        if not ({'root','ALL'}&set(runas)):continue
+        for item in commands:
+            negated=item.startswith('!')
+            if item.lstrip('!') in ('ALL',command):
+                options=fields.get('Options','').replace(',',' ').split()
+                decision=not negated and '!authenticate' in options
+    return decision
+
+
 class SystemdControl:
     """Authorize only service management, not npm or the installer itself."""
     def __init__(self, unit):
@@ -265,17 +288,18 @@ class SystemdControl:
                     run(self.sudo,'-n','-l','--',self.binary,action,self.unit,capture=True)
 
     def no_password(self, action):
-        result=subprocess.run([self.sudo,'-n','-ll','--',self.binary,action,self.unit],
-                              stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,
-                              env={**os.environ,'LC_ALL':'C'})
-        if result.returncode:
-            return False
-        # sudoers applies the last matching command specification.
-        entries=re.split(r'^Sudoers entry:',result.stdout,flags=re.M)[1:]
-        return bool(entries) and all(
-            any('!authenticate' in line.split(':',1)[1].replace(',',' ').split()
-                for line in entry.splitlines() if line.strip().startswith('Options:'))
-            for entry in entries[-1:])
+        """True if sudoers lets this user run exactly `systemctl <action> <unit>` without a password.
+
+        Reads the full `sudo -n -ll` listing, which sudo.ws and sudo-rs both
+        print in the same entry format, without a password whenever any entry
+        is NOPASSWD (sudo-rs prints no entries for a listing of one command).
+        As in sudoers, the last entry matching the command decides. Only
+        exact commands and ALL match; anything else counts as not granted,
+        so the installer asks rather than guesses.
+        """
+        result=subprocess.run([self.sudo,'-n','-ll'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                              text=True,env={**os.environ,'LC_ALL':'C'})
+        return result.returncode==0 and sudo_listing_allows(result.stdout,f'{self.binary} {action} {self.unit}')
 
     def command(self, action):
         if self.sudo:
@@ -659,7 +683,7 @@ def main():
             print('Web proxy repair: revoked / 网页修复授权已撤销')
             return 0
         if args.action=='authorize-repair':
-            require(args.mode=='source' and args.domain,'Specify source authorize-repair --domain your.public.domain')
+            require(args.mode=='source','Web repair exists only for source deployments')
             from quick_install import systemd_candidates
             from provision_updater import provision
             from proxy_web import configure
@@ -671,12 +695,18 @@ def main():
             destination=Path(args.extension_dir).expanduser().absolute() if args.extension_dir else Path(args.host).parent/'electerm-web-captcha-plus-installed'
             require(managed(destination) and tuple(map(int,version(destination).split('.')))>=(0,6,6),'Upgrade the installed extension to v0.6.6 or later first')
             settings=provision(args)
-            configure(args,settings,args.domain)
+            require(configure(args,settings,args.domain),'Web repair not authorized')
             return 0
         if args.action=='repair-ip':
             require(args.mode=='source','Automatic proxy repair currently supports source deployment only')
-            from repair_proxy import repair
-            repair(args)
+            from quick_install import systemd_candidates
+            from proxy_web import terminal_repair
+            args.host=str(detect_host(args.host))
+            if not args.systemd:
+                units=systemd_candidates(Path(args.host))
+                require(len(units)==1,'Specify --systemd for the exact source service')
+                args.systemd=units[0]
+            terminal_repair(args)
             return 0
         (source if args.mode=='source' else docker)(args)
         if args.action=='uninstall':

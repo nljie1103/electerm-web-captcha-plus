@@ -40,9 +40,11 @@ installed_version() {
   node -p "require('$1/package.json').version"
 }
 
-# Cache the administrator's sudo credential (shared across terminals).
-admin_sudo() {
-  printf '%s\n' "$CI_ADMIN_PASSWORD" | sudo -S -p '' -v
+# admin <command...>: run one command as root with the administrator's own
+# password, typed on standard input and never cached (-k), on sudo.ws and
+# sudo-rs alike. Further standard input reaches the command.
+admin() {
+  { printf '%s\n' "$CI_ADMIN_PASSWORD"; cat; } | sudo -k -S -p '' -- "$@"
 }
 
 # Run the official host from ~/electerm-web as a systemd service of deployer.
@@ -62,7 +64,7 @@ DISABLE_LOCAL_TERMINAL=1
 PUBLIC_ORIGIN=${1:-}
 ENV
   umask 022
-  sudo tee /etc/systemd/system/electerm-web.service >/dev/null <<UNIT
+  admin tee /etc/systemd/system/electerm-web.service >/dev/null <<UNIT
 [Unit]
 Description=Electerm Web (integration test)
 After=network.target
@@ -81,36 +83,51 @@ TimeoutStopSec=10
 [Install]
 WantedBy=multi-user.target
 UNIT
-  sudo systemctl daemon-reload
-  sudo systemctl enable --now electerm-web.service >/dev/null 2>&1
+  admin systemctl daemon-reload
+  admin systemctl enable --now electerm-web.service >/dev/null 2>&1
   wait_status 200 http://127.0.0.1:5577/
+}
+
+# site_path <domain>: the Nginx site file for this LAYOUT (system: Debian's
+# sites-available; panel: a BT/aaPanel vhost file).
+site_path() {
+  if [ "${LAYOUT:-system}" = panel ]; then echo "/www/server/panel/vhost/nginx/$1.conf"
+  else echo /etc/nginx/sites-available/electerm; fi
+}
+
+# untrusted_include_path: a file the live configuration includes by wildcard.
+untrusted_include_path() {
+  if [ "${LAYOUT:-system}" = panel ]; then echo /www/server/panel/vhost/nginx/zz-untrusted.conf
+  else echo /etc/nginx/conf.d/zz-untrusted.conf; fi
 }
 
 # setup_tls_site <domain>: an Nginx TLS site proxying / to the host on 5577,
 # with a certificate from a throwaway CA this container trusts, so HTTPS
 # proof checks verify certificates exactly as in production.
 setup_tls_site() {
-  local domain=$1 work
+  local domain=$1 work site certs=/etc/nginx/ssl
+  site=$(site_path "$domain")
+  [ "${LAYOUT:-system}" = panel ] && certs=/www/server/panel/vhost/cert/$domain
   work=$(mktemp -d)
-  sudo mkdir -p /etc/nginx/ssl
+  admin mkdir -p "$certs"
   (
     cd "$work" || exit 1
     openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=Integration Test CA' -keyout ca.key -out ca.crt 2>/dev/null
     openssl req -newkey rsa:2048 -nodes -subj "/CN=$domain" -keyout site.key -out site.csr 2>/dev/null
     printf 'subjectAltName=DNS:%s\n' "$domain" > san.ext
     openssl x509 -req -in site.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 -extfile san.ext -out site.crt 2>/dev/null
-    sudo install -m 0644 ca.crt /usr/local/share/ca-certificates/integration-test-ca.crt
-    sudo update-ca-certificates >/dev/null 2>&1
-    sudo install -m 0644 site.crt /etc/nginx/ssl/ci.crt
-    sudo install -m 0600 site.key /etc/nginx/ssl/ci.key
+    admin install -m 0644 ca.crt /usr/local/share/ca-certificates/integration-test-ca.crt
+    admin update-ca-certificates >/dev/null 2>&1
+    admin install -m 0644 site.crt "$certs/ci.crt"
+    admin install -m 0600 site.key "$certs/ci.key"
   )
   rm -rf "$work"
-  sudo tee /etc/nginx/sites-available/electerm >/dev/null <<NGINX
+  admin tee "$site" >/dev/null <<NGINX
 server {
     listen 443 ssl;
     server_name $domain;
-    ssl_certificate /etc/nginx/ssl/ci.crt;
-    ssl_certificate_key /etc/nginx/ssl/ci.key;
+    ssl_certificate $certs/ci.crt;
+    ssl_certificate_key $certs/ci.key;
     location / {
         proxy_pass http://127.0.0.1:5577;
         proxy_set_header Host \$host;
@@ -119,9 +136,9 @@ server {
     }
 }
 NGINX
-  sudo ln -sf /etc/nginx/sites-available/electerm /etc/nginx/sites-enabled/electerm
-  sudo nginx -t -q
-  sudo systemctl restart nginx.service
+  [ "${LAYOUT:-system}" = panel ] || admin ln -sf "$site" /etc/nginx/sites-enabled/electerm
+  admin nginx -t -q
+  admin systemctl restart nginx.service
   expect_status 200 "https://$domain/" --resolve "$domain:443:127.0.0.1"
 }
 
@@ -158,7 +175,7 @@ wait_repair() {
 }
 
 worker_journal() {
-  admin_sudo && sudo journalctl -u 'captcha-plus-update-*' --no-pager | tail -40 || true
+  admin journalctl -u 'captcha-plus-update-*' --no-pager | tail -40 || true
 }
 
 # Paths used by the scenario scripts.

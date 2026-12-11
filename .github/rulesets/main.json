@@ -96,6 +96,46 @@
             "integration_id": 15368
           },
           {
+            "context": "Integration terminal-migration (amd64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration terminal-migration (arm64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration authorization-reuse (amd64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration authorization-reuse (arm64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration nginx-repair-sudo-rs (amd64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration nginx-repair-sudo-rs (arm64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration authorization-reuse-sudo-rs (amd64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration authorization-reuse-sudo-rs (arm64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration nginx-repair-panel (amd64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration nginx-repair-panel (arm64)",
+            "integration_id": 15368
+          },
+          {
             "context": "Integration docker-compose (amd64)",
             "integration_id": 15368
           },
