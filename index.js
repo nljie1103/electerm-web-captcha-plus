@@ -29,6 +29,9 @@ export function createExtension (env = process.env, options) {
   const managed = readManagedSettings(bootstrap, options)
   const securityState = options?.securityState || {}
   const ipSource = createIpSource(bootstrap)
+  // Verified visitor address for per-client limits; behind an unrepaired
+  // reverse proxy every visitor shares the proxy's peer address.
+  const clientKey = req => ipSource.resolve(req) || req.socket?.remoteAddress
   const audit = event => {
     if (managed.revision === null) return
     const store = openSecurityStore(bootstrap.CAPTCHA_SETTINGS_DIR)
@@ -51,7 +54,7 @@ export function createExtension (env = process.env, options) {
         return store.consumeTotpStep(secret, step)
       } finally { store.close() }
     }
-    const mfa = createLoginMfa(effective, { ...options, securityState, consumeRecoveryCode, consumeTotpStep })
+    const mfa = createLoginMfa(effective, { ...options, securityState, consumeRecoveryCode, consumeTotpStep, clientKey })
     if (mfa.totp && revision === null) throw new Error('TOTP requires persistent CAPTCHA_SETTINGS_DIR')
     return { env: effective, revision, whitelist: createIpWhitelist(effective, ipSource), mfa }
   }

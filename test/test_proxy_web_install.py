@@ -34,7 +34,8 @@ class WebRepairTests(unittest.TestCase):
                 with patch.object(p,'live_env',return_value=(path,original,parse(original),5577)),patch.object(p,'parse_env',side_effect=parse),patch.object(p,'fixed_sudo') as sudo,patch.object(m,'SystemdControl') as control,patch.object(m,'check_source_http'),patch.object(m,'run',return_value='404' if fail else '204'):
                     progress=Mock()
                     if fail:
-                        with self.assertRaises(m.InstallError):p.repair_job(settings,host,command,progress)
+                        with self.assertRaises(p.JobError) as failure:p.repair_job(settings,host,command,progress)
+                        self.assertEqual(failure.exception.code,'proxy-proof-failed')
                         self.assertEqual(path.read_text(),original)
                         self.assertEqual([c.args[1] for c in sudo.call_args_list],['check','apply','rollback'])
                         self.assertEqual([c.args[0] for c in control.return_value.command.call_args_list],['stop','start','stop','start'])

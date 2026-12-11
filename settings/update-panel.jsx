@@ -1,4 +1,5 @@
 import React,{useEffect,useState} from 'react'
+import {jobErrorText} from './job-errors.js'
 import {Alert,Button,Checkbox,Input,Space,Tag} from 'antd'
 
 export default function UpdatePanel({lang,disabled,password,onPasswordRequired,onAccepted}){
@@ -62,7 +63,7 @@ export default function UpdatePanel({lang,disabled,password,onPasswordRequired,o
     {active&&repair&&<Alert type='info' showIcon message={t('Host proxy repair in progress','宿主正在修复反向代理 IP')}/>}
     {active&&!repair&&<Alert type='info' showIcon message={phaseText[agent?.phase]||t('Update queued or running','更新已提交，等待执行')} description={t('The service may restart briefly.','服务可能短暂重启。')}/>}
     {agent?.state==='succeeded'&&!repair&&<Alert type='success' showIcon message={t('Host update completed. Reload the page to load the new version.','宿主更新完成，请刷新页面加载新版。')} action={<Button onClick={()=>location.reload()}>{t('Reload page','刷新页面')}</Button>}/>}
-    {agent?.state==='failed'&&!repair&&<Alert type='error' showIcon message={t('Host update failed','宿主更新失败')} description={(phaseText[agent?.phase]||'')+' · '+t('Check host updater logs and recovery status before retrying.','请查看宿主更新日志及回滚状态后重试。')}/>}
+    {agent?.state==='failed'&&!repair&&<Alert type='error' showIcon message={t('Host update failed','宿主更新失败')} description={[phaseText[agent?.phase],jobErrorText(agent?.errorCode,lang)||t('Check host updater logs and recovery status before retrying.','请查看宿主更新日志及回滚状态后重试。')].filter(Boolean).join(' · ')}/>}
     {startError&&<Alert type='error' showIcon message={startError==='password'?t('Incorrect administrator password. Please try again.','管理员密码不正确，请重新输入。'):t('Update unavailable, busy or release changed. Check again.','更新不可用、正在执行或版本已变化，请重新检查。')}/>}
     {result?.updateAvailable&&agent?.available&&!active&&<>
       <Checkbox checked={confirmed} disabled={disabled||submitting} onChange={e=>setConfirmed(e.target.checked)}>{t('I have backed up the host data and allow a restart.','我已备份宿主数据，允许重启服务。')}</Checkbox>

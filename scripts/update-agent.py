@@ -12,13 +12,26 @@ import sqlite3
 import stat
 import subprocess
 import tempfile
+import sys
 import threading
 import time
 import urllib.request
 
+# Sibling modules resolve the same way when run as a script or loaded by path.
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from job_errors import EXIT_HEALTH_CHECK, EXIT_INSTALLER_BUSY, JobError, failing_as
+
 REPO='https://github.com/nljie1103/electerm-web-captcha-plus.git'
 RELEASE='https://api.github.com/repos/nljie1103/electerm-web-captcha-plus/releases/latest'
 TAG=re.compile(r'v(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\Z')
+# A published request has exactly one link; a second link older than this
+# means the publisher stopped between link and unlink (never processed).
+STALE_REQUEST_SECONDS=30
+# Successful helper probes are cached longer than failed ones; a changed plan
+# file always triggers a fresh probe.
+PROBE_TTL_OK=600
+PROBE_TTL_FAILED=120
 
 
 def version_tuple(tag):
@@ -43,11 +56,11 @@ def read_private(path):
         return json.loads(f.read(4097))
 
 
-def write_status(queue,state,tag=None,phase=None,error=None,operation=None,repair_domain=None):
+def write_status(queue,state,tag=None,phase=None,error=None,operation=None,repair_domain=None,error_code=None):
     fd,name=tempfile.mkstemp(prefix='.status-',dir=queue)
     try:
         with os.fdopen(fd,'w') as f:
-            json.dump({'state':state,'tag':tag,'updatedAt':int(time.time()*1000),'phase':phase,'error':error,'operation':operation,'repairDomain':repair_domain},f)
+            json.dump({'state':state,'tag':tag,'updatedAt':int(time.time()*1000),'phase':phase,'error':error,'errorCode':error_code,'operation':operation,'repairDomain':repair_domain},f)
         os.replace(name,queue/'status.json')
     finally:
         with contextlib.suppress(FileNotFoundError): os.unlink(name)
@@ -116,26 +129,59 @@ def installed_tag(destination):
     return 'v'+json.loads((destination/'package.json').read_text())['version']
 
 
-def upgrade(tag,settings,destination,command,progress=lambda phase:None):
+def run_installer(repo,command,env):
+    result=subprocess.run(['bash',str(repo/'install.sh'),*command],env=env,stdin=subprocess.DEVNULL)
+    if result.returncode==EXIT_INSTALLER_BUSY:raise JobError('installer-busy')
+    if result.returncode==EXIT_HEALTH_CHECK:raise JobError('health-check-failed')
+    if result.returncode:raise JobError('install-failed')
+
+
+def upgrade(tag,settings,destination,command,progress=lambda phase:None,keep=None):
     progress('checking')
-    if tag!=latest_stable() or version_tuple(tag)<=version_tuple(installed_tag(destination)):
-        raise ValueError('Requested version is not the newest stable upgrade')
+    with failing_as('release-unavailable'):
+        latest=latest_stable()
+    if tag!=latest or version_tuple(tag)<=version_tuple(installed_tag(destination)):
+        raise JobError('not-newest-stable')
     progress('backup')
-    backup_settings(settings)
+    with failing_as('backup-failed'):
+        backup_settings(settings)
     progress('download')
     env={**os.environ,'GIT_TERMINAL_PROMPT':'0','CAPTCHA_PLUS_NONINTERACTIVE':'1'}
     with tempfile.TemporaryDirectory(prefix='captcha-plus-update-') as work:
         repo=Path(work)/'repo'
-        subprocess.run(['git','init','--quiet',str(repo)],check=True,env=env)
-        subprocess.run(['git','-C',str(repo),'fetch','--quiet','--depth','1',REPO,'refs/tags/'+tag+':refs/tags/'+tag],check=True,env=env,stdin=subprocess.DEVNULL)
-        subprocess.run(['git','-C',str(repo),'-c','advice.detachedHead=false','checkout','--quiet','--detach','refs/tags/'+tag+'^{commit}'],check=True,env=env,stdin=subprocess.DEVNULL)
-        if installed_tag(repo)!=tag:raise ValueError('Release package version mismatch')
+        with failing_as('download-failed'):
+            subprocess.run(['git','init','--quiet',str(repo)],check=True,env=env)
+            subprocess.run(['git','-C',str(repo),'fetch','--quiet','--depth','1',REPO,'refs/tags/'+tag+':refs/tags/'+tag],check=True,env=env,stdin=subprocess.DEVNULL)
+            subprocess.run(['git','-C',str(repo),'-c','advice.detachedHead=false','checkout','--quiet','--detach','refs/tags/'+tag+'^{commit}'],check=True,env=env,stdin=subprocess.DEVNULL)
+        if installed_tag(repo)!=tag:raise JobError('version-mismatch')
         progress('install')
-        subprocess.run(['bash',str(repo/'install.sh'),*command],check=True,env=env,stdin=subprocess.DEVNULL)
+        run_installer(repo,command,env)
         progress('health')
-        if installed_tag(destination)!=tag:raise ValueError('Installed version mismatch')
+        if installed_tag(destination)!=tag:raise JobError('version-mismatch')
         if command[0]=='source':
-            subprocess.run(['systemctl','is-active','--quiet',command[command.index('--systemd')+1]],check=True)
+            with failing_as('service-inactive'):
+                subprocess.run(['systemctl','is-active','--quiet',command[command.index('--systemd')+1]],check=True)
+    # Only a verified upgrade may retire older settings backups.
+    prune_settings_backups(settings,keep_count() if keep is None else keep)
+
+
+def keep_count():
+    raw=os.environ.get('CAPTCHA_PLUS_KEEP_BACKUPS','2')
+    return int(raw) if raw.isdecimal() and 1<=int(raw)<=20 else 2
+
+
+def prune_settings_backups(settings,keep):
+    """Keep the newest `keep` settings backups; never touch anything else."""
+    root=settings/'update-backups'
+    try:private_dir(root)
+    except (OSError,ValueError):return
+    backups=[]
+    for entry in root.iterdir():
+        s=entry.lstat()
+        if entry.name.startswith('before-') and stat.S_ISDIR(s.st_mode) and s.st_uid==os.getuid():
+            backups.append((s.st_mtime_ns,entry))
+    for _,entry in sorted(backups,reverse=True)[max(1,keep):]:
+        shutil.rmtree(entry)
 
 
 _repair_probe_cache={}
@@ -152,7 +198,7 @@ def repair_capability(settings,command):
         key=(str(helper),plan['domain'],(settings/'proxy-repair.json').stat().st_mtime_ns)
         previous=_repair_probe_cache.get(key)
         now=time.monotonic()
-        if previous and now-previous[0]<30:return previous[1]
+        if previous and now-previous[0]<(PROBE_TTL_OK if previous[1] else PROBE_TTL_FAILED):return previous[1]
         result=subprocess.run(['/usr/bin/sudo','-k','-n','--',str(helper),'check'],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10)
         domain=plan['domain'] if result.returncode==0 else None
         _repair_probe_cache.clear()
@@ -164,12 +210,25 @@ def repair_capability(settings,command):
         return None
 
 
+def discard_stale_request(queue):
+    # Remove the request and any temporary publication names it was linked
+    # from. Only this queue's own private regular files are touched.
+    for entry in queue.iterdir():
+        if entry.name=='request.json' or entry.name.startswith('.request-'):
+            s=entry.lstat()
+            if stat.S_ISREG(s.st_mode) and s.st_uid==os.getuid():entry.unlink(missing_ok=True)
+
+
 def process_request(queue,settings,destination,command,perform=upgrade,repair=None,repair_domain=None):
     request=queue/'request.json'
     active=queue/'active.json'
     if not request.exists():return None
     # The publisher atomically links its private file, then removes the temporary name.
-    if request.lstat().st_nlink!=1:return None
+    if request.lstat().st_nlink!=1:
+        if time.time()-request.lstat().st_mtime<STALE_REQUEST_SECONDS:return None
+        discard_stale_request(queue)
+        write_status(queue,'failed',None,'checking','failed-checking',None,repair_domain,'invalid-request')
+        return 'failed',None
     # Retain the request until completion so its exclusive publication name
     # also prevents another submission while the worker is running.
     with os.fdopen(os.open(active,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600),'w') as marker:
@@ -180,18 +239,21 @@ def process_request(queue,settings,destination,command,perform=upgrade,repair=No
     thread=None
     phase='checking'
     error=None
+    code=None
     try:
-        job=read_private(request)
+        with failing_as('invalid-request'):
+            job=read_private(request)
         if not isinstance(job,dict) or not isinstance(job.get('id'),str) or not re.fullmatch(r'[a-f0-9-]{36}',job['id']):
-            raise ValueError('Malformed job')
+            raise JobError('invalid-request')
         if set(job)=={'id','tag'}:
             tag=job['tag']
-            version_tuple(tag)
+            with failing_as('invalid-request'):
+                version_tuple(tag)
             operation='update'
         elif set(job)=={'id','action'} and job['action']=='repair-ip':
             operation='repair-ip'
-            if not repair_domain or command[:2]!=['source','upgrade']:raise ValueError('Repair not authorized')
-        else:raise ValueError('Malformed job')
+            if not repair_domain or command[:2]!=['source','upgrade']:raise JobError('repair-not-authorized')
+        else:raise JobError('invalid-request')
         def progress(next_phase):
             nonlocal phase
             phase=next_phase
@@ -210,14 +272,17 @@ def process_request(queue,settings,destination,command,perform=upgrade,repair=No
         else:perform(tag,settings,destination,command)
         state='succeeded'
     except Exception as exc:
-        print('Online update failed:',type(exc).__name__,flush=True)
+        code=exc.code if isinstance(exc,JobError) else 'unexpected'
+        cause=exc.__cause__ or exc
+        # Journal gets the code and exception class only; no paths or values.
+        print('Online update failed:',code,type(cause).__name__,flush=True)
         state='failed'
         error='failed-'+phase
     finally:
         stop.set()
         if thread:thread.join()
         request.unlink(missing_ok=True)
-    write_status(queue,state,tag if isinstance(tag,str) and TAG.fullmatch(tag) else None,phase,error,operation,repair_domain)
+    write_status(queue,state,tag if isinstance(tag,str) and TAG.fullmatch(tag) else None,phase,error,operation,repair_domain,code)
     active.unlink(missing_ok=True)
     return state,tag if isinstance(tag,str) and TAG.fullmatch(tag) else None
 
@@ -246,12 +311,12 @@ def main():
     with os.fdopen(fd,'w') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         state,tag='idle',None
-        phase,error,operation=None,None,None
+        phase,error,operation,code=None,None,None,None
         try:
             last=read_private(queue/'status.json')
             if last.get('state') in ('succeeded','failed'):
                 state,tag=last['state'],last.get('tag')
-                phase,error,operation=last.get('phase'),last.get('error'),last.get('operation')
+                phase,error,operation,code=last.get('phase'),last.get('error'),last.get('operation'),last.get('errorCode')
         except (OSError,ValueError,TypeError):pass
         # Never replay a job interrupted by a crash.
         if (queue/'active.json').exists():
@@ -261,18 +326,18 @@ def main():
             except (OSError,ValueError,TypeError):pass
             (queue/'request.json').unlink(missing_ok=True)
             (queue/'active.json').unlink()
-            state='failed';error='interrupted'
+            state='failed';error='interrupted';code='interrupted'
         while True:
             domain=repair_capability(settings,command)
-            write_status(queue,state,tag,phase,error,operation,domain)
+            write_status(queue,state,tag,phase,error,operation,domain,code)
             result=process_request(queue,settings,destination,command,repair_domain=domain)
             if result:
                 state,tag=result
                 last=read_private(queue/'status.json')
-                phase,error,operation=last.get('phase'),last.get('error'),last.get('operation')
+                phase,error,operation,code=last.get('phase'),last.get('error'),last.get('operation'),last.get('errorCode')
+                _repair_probe_cache.clear()
                 if state=='succeeded' and operation=='update':
                     # Load the updater shipped with the newly installed release.
-                    import sys
                     os.execv(sys.executable,[sys.executable,str(destination/'scripts/update-agent.py'),*sys.argv[1:]])
             time.sleep(3)
 

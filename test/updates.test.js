@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { jobErrorCodes, jobErrorText } from '../settings/job-errors.js'
 import assert from 'node:assert/strict'
 import { mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -70,4 +71,22 @@ test('repair queue shares exclusive update slot and accepts no arbitrary payload
   assert.equal(q.status().state,'queued')
   assert.throws(()=>q.enqueue('v1.0.0'))
   assert.throws(()=>q.enqueueRepair())
+})
+
+test('job error codes pass through only when known and are translated',t=>{
+  const settings=mkdtempSync(join(tmpdir(),'captcha-job-errors-'))
+  t.after(()=>rmSync(settings,{recursive:true,force:true}))
+  const dir=join(settings,'online-update')
+  mkdirSync(dir,{mode:0o700})
+  const status=join(dir,'status.json')
+  const q=createUpdateQueue(settings,{now:()=>10000})
+  writeFileSync(status,JSON.stringify({state:'failed',updatedAt:10000,error:'failed-install',errorCode:'health-check-failed'}),{mode:0o600})
+  assert.equal(q.status().errorCode,'health-check-failed')
+  writeFileSync(status,JSON.stringify({state:'failed',updatedAt:10000,errorCode:'/etc/shadow'}))
+  assert.equal(q.status().errorCode,null)
+  for(const code of jobErrorCodes){
+    assert.ok(jobErrorText(code,'en'),code)
+    assert.ok(jobErrorText(code,'zh'),code)
+  }
+  assert.equal(jobErrorText('toString','en'),'')
 })

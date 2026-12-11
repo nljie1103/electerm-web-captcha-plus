@@ -15,16 +15,30 @@ import time
 import http.client
 from urllib.parse import urlsplit
 
+# Sibling modules resolve the same way when run as a script or loaded by path.
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from job_errors import EXIT_HEALTH_CHECK, EXIT_INSTALLER_BUSY
+
 ROOT = Path(__file__).resolve().parent.parent
 REPO = 'https://github.com/nljie1103/electerm-web-captcha-plus.git'
 MARKER = '.captcha-plus-managed'
+# Written into an installation after it passed the HTTP health check; a
+# retired copy that carries it is a known-good backup.
+HEALTHY = '.captcha-plus-healthy'
+# Written into a candidate that failed and was moved aside; never pruned.
+FAILED = '.captcha-plus-failed-candidate'
+DEFAULT_KEEP_BACKUPS = 2
 MOUNT = '/opt/electerm-captcha-plus'
 DOCKER_HOST = '/app/electerm-web'
 DATA = '/home/electerm/data'
 
 
 class InstallError(Exception):
-    pass
+    """Installer failure with an optional fixed code (see job_errors.py)."""
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
 
 
 def require(condition, message):
@@ -40,7 +54,7 @@ def operation_lock(path):
         try:
             fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:
-            raise InstallError('Another installer operation is active.')
+            raise InstallError('Another installer operation is active.', 'installer-busy')
         yield
     finally:
         os.close(fd)
@@ -109,6 +123,7 @@ def stage_release(destination, ref, docker_image=None, tianai=False, previous=No
             archive.seek(0)
             subprocess.run(['tar', '-xf', '-', '-C', str(stage)], stdin=archive, check=True)
         stage.chmod(0o755)
+        for marker in (HEALTHY, FAILED):(stage/marker).unlink(missing_ok=True)
         old_runtime=previous/'.runtime' if previous else None
         if old_runtime and old_runtime.is_dir():
             shutil.copytree(old_runtime,stage/'.runtime',symlinks=True)
@@ -121,7 +136,7 @@ def stage_release(destination, ref, docker_image=None, tianai=False, previous=No
             args = ['docker','run','--rm','--user',f'{os.getuid()}:{os.getgid()}',
                     '--mount',f'type=bind,src={stage},dst=/work','-w','/work',
                     '-e','HOME=/tmp','-e','npm_config_cache=/tmp/npm-cache','--entrypoint','sh',docker_image,
-                    '-c','npm ci --include=dev' + (' && ('+setup+')' if wanted else '')]
+                    '-c','npm ci --include=dev' + (' && ('+setup+')' if wanted else '') + ' && npm prune --omit=dev']
             run(*args)
             runtime=stage/'.runtime'
             if runtime.is_dir():
@@ -135,6 +150,8 @@ def stage_release(destination, ref, docker_image=None, tianai=False, previous=No
                     print('Tianai: existing Java ready; skip setup')
                 else:
                     run('npm','run','setup',cwd=stage)
+            # Build tools and test frameworks are not needed at runtime.
+            run('npm','prune','--omit=dev',cwd=stage)
         if wanted:
             (stage/'.runtime').mkdir(exist_ok=True)
             (stage/'.runtime/tianai-enabled').touch()
@@ -176,9 +193,46 @@ def restore(destination, backup):
     if destination.exists():
         failed = reserve_backup(destination)
         destination.rename(failed)
+        (failed/HEALTHY).unlink(missing_ok=True)
+        (failed/FAILED).write_text('Failed installation candidate; kept for diagnosis.\n')
         print('Failed candidate retained at:', failed)
     if backup:
         backup.rename(destination)
+
+
+def keep_backups(value=None):
+    raw = str(value if value is not None else os.environ.get('CAPTCHA_PLUS_KEEP_BACKUPS', DEFAULT_KEEP_BACKUPS))
+    require(raw.isdecimal() and 1 <= int(raw) <= 20, 'Backup retention must be between 1 and 20.')
+    return int(raw)
+
+
+def mark_healthy(destination):
+    (destination/HEALTHY).write_text('Passed the HTTP health check after installation.\n')
+
+
+def prune_extension_backups(destination, keep):
+    """After a verified installation, keep the newest `keep` retired copies.
+
+    Only installer-managed siblings named <destination>-backup-* are
+    considered. Failed candidates are never removed. The newest copy is
+    always kept, so at least one recoverable backup remains.
+    """
+    keep = max(1, keep)
+    candidates = []
+    for entry in destination.parent.iterdir():
+        if not entry.name.startswith(destination.name + '-backup-') or entry.is_symlink() or not entry.is_dir():
+            continue
+        if not managed(entry) or (entry/FAILED).exists():
+            continue
+        # rename() updates ctime, so it orders copies by retirement time.
+        candidates.append((entry.lstat().st_ctime_ns, entry))
+    removed = []
+    for _, entry in sorted(candidates, reverse=True)[keep:]:
+        shutil.rmtree(entry)
+        removed.append(entry.name)
+    if removed:
+        print('Removed', len(removed), 'older extension backup(s); kept the newest', keep)
+    return removed
 
 
 def version(path):
@@ -277,7 +331,7 @@ def check_source_http(unit,config):
         finally:
             if conn:conn.close()
         time.sleep(1)
-    raise InstallError('Updated service did not pass the local HTTP health check')
+    raise InstallError('Updated service did not pass the local HTTP health check', 'health-check-failed')
 
 
 def source(args):
@@ -326,7 +380,15 @@ def source_locked(args,host,destination):
         require(managed(destination) and not (host/'config.js').is_symlink(), 'Existing custom config.js preserved; merge the extension manually.')
         state=run('node',destination/'scripts/manage-host.js','status',host,capture=True)
         require('registration: managed' in state,'Existing custom config.js preserved; merge the extension manually.')
-    probe=source_probe_config(host,args.systemd) if args.systemd and os.environ.get('CAPTCHA_PLUS_NONINTERACTIVE')=='1' else None
+    keep=keep_backups(getattr(args,'keep_backups',None))
+    noninteractive=os.environ.get('CAPTCHA_PLUS_NONINTERACTIVE')=='1'
+    probe=None
+    if args.systemd:
+        try:probe=source_probe_config(host,args.systemd)
+        except InstallError:
+            # Unattended upgrades need the probe; interactive installs proceed
+            # without one and simply keep every backup.
+            if noninteractive:raise
     stage=stage_release(destination,ref_for(args.version),tianai=args.tianai,previous=destination if managed(destination) else None)
     backup=None
     swapped=False
@@ -340,9 +402,12 @@ def source_locked(args,host,destination):
         backup=activate(stage,destination)
         swapped=True
         register('install')
+        healthy=False
         if control:
             control.command('start')
-            if probe:check_source_http(args.systemd,probe)
+            if noninteractive:
+                check_source_http(args.systemd,probe)
+                healthy=True
     except BaseException:
         if swapped:
             if control and stopped:
@@ -359,8 +424,19 @@ def source_locked(args,host,destination):
         raise
     finally:
         if stage.exists(): shutil.rmtree(stage)
+    if control and probe and not healthy:
+        # Interactive installs keep their previous behaviour on a failed probe
+        # (no automatic rollback) but never prune backups without one.
+        try:
+            check_source_http(args.systemd,probe)
+            healthy=True
+        except InstallError:
+            print('Warning: the service did not pass the HTTP health check; all backups are kept.',file=sys.stderr)
     print('Installed:',version(destination),'at',destination)
     if backup: print('Previous extension retained at:',backup)
+    if healthy:
+        mark_healthy(destination)
+        prune_extension_backups(destination,keep)
     if not args.systemd: print('Restart the existing Electerm Web service to activate the extension.')
 
 
@@ -506,6 +582,7 @@ def docker_locked(args,path,cmd,name,service,home):
     require(not destination.exists() or managed(destination),'Unmanaged extension directory exists.')
     require(not override.exists() or (managed(destination) and json.loads(override.read_text())==compose_override(destination,name)),
             'Unmanaged or modified Compose override exists; preserve it for manual integration.')
+    keep=keep_backups(getattr(args,'keep_backups',None))
     image,prior_mode=docker_preflight(cmd,name,service,path,override)
     require(not override.with_suffix('.tmp').exists(),'Stale override temporary file; inspect it before retrying.')
     stage=stage_release(destination,ref_for(args.version),docker_image=image,tianai=args.tianai,previous=destination if managed(destination) else None)
@@ -526,6 +603,7 @@ def docker_locked(args,path,cmd,name,service,home):
         check_http(combined,name,True)
         run(*combined,'exec','-T',name,'node','-e',
             "const p=require('/opt/electerm-captcha-plus/package.json'); console.log('Extension version:',p.version)")
+        mark_healthy(destination)
     except BaseException:
         if swapped:
             restore(destination,backup)
@@ -541,6 +619,7 @@ def docker_locked(args,path,cmd,name,service,home):
     finally:
         if stage.exists(): shutil.rmtree(stage)
     if backup: print('Previous extension retained at:',backup)
+    prune_extension_backups(destination,keep)
     print('Keep the generated Compose override for future docker compose commands:',override)
 
 
@@ -557,6 +636,7 @@ def main():
     parser.add_argument('--extension-dir')
     parser.add_argument('--systemd')
     parser.add_argument('--stopped',action='store_true')
+    parser.add_argument('--keep-backups',help='Known-good extension backups kept after a verified install (1-20, default 2)')
     parser.add_argument('--auth-configured',action='store_true',help='Acknowledge host auth configured outside .env')
     parser.add_argument('--compose-file')
     parser.add_argument('--service')
@@ -609,7 +689,8 @@ def main():
                         print('Web proxy repair: not authorized; '+str(exc),file=sys.stderr)
     except (InstallError,OSError,subprocess.CalledProcessError,ValueError) as exc:
         print('Installation manager:',str(exc),file=sys.stderr)
-        return 1
+        code=getattr(exc,'code',None)
+        return EXIT_INSTALLER_BUSY if code=='installer-busy' else EXIT_HEALTH_CHECK if code=='health-check-failed' else 1
     return 0
 
 

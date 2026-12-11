@@ -1,4 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react'
+import {jobErrorText} from './job-errors.js'
 import {Alert,Button,Checkbox,Input,Space,Tag} from 'antd'
 
 export default function ProxyRepairPanel({lang,disabled,password,ip,peer,command,onPasswordRequired,onAccepted,onRefresh}){
@@ -57,7 +58,7 @@ export default function ProxyRepairPanel({lang,disabled,password,ip,peer,command
     {repair&&active&&<Alert type='info' showIcon message={phase||t('Repair queued','修复任务已提交')} description={t('Electerm may briefly disconnect. Do not submit another repair.','Electerm 可能短暂断开，请勿重复提交。')}/>}
     {active&&!repair&&<Alert type='info' showIcon message={t('Another host operation is running.','其他宿主任务正在执行。')}/>}
     {repair&&agent?.state==='succeeded'&&<Alert type={ip?'success':'warning'} showIcon message={ip?t('Repair completed. Verified IP: ','修复完成，当前可信 IP：')+ip:t('Host repair completed; reconnect and verify your IP.','宿主修复完成，请重新连接并确认当前可信 IP。')} action={<Button size='small' onClick={()=>location.reload()}>{t('Refresh','刷新')}</Button>}/>}
-    {repair&&agent?.state==='failed'&&<Alert type='error' showIcon message={t('Proxy repair failed','代理修复失败')} description={(phase||'')+' · '+t('Check host logs and rollback status before retrying.','请检查宿主日志和回滚状态后再试。')}/>}
+    {repair&&agent?.state==='failed'&&<Alert type='error' showIcon message={t('Proxy repair failed','代理修复失败')} description={[phase,jobErrorText(agent?.errorCode,lang)||t('Check host logs and rollback status before retrying.','请检查宿主日志和回滚状态后再试。')].filter(Boolean).join(' · ')}/>}
     {connection&&<Alert type='warning' showIcon message={connection==='session'?t('Sign in again after the restart to see the final result.','服务重启后请重新登录查看最终结果。'):t('Host connection interrupted. The task may still be running.','宿主连接暂时中断，任务可能仍在执行。')} action={<Button size='small' onClick={()=>location.reload()}>{t('Reconnect','重新连接')}</Button>}/>}
     {error&&<Alert type='error' showIcon message={error==='password'?t('Incorrect administrator password.','管理员密码不正确。'):t('Repair is unavailable or another task is running.','修复暂不可用或存在其他任务。')}/>}
     {authorized&&!active&&!ip&&<>

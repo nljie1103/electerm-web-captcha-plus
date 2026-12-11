@@ -7,7 +7,7 @@
 Add CAPTCHA, multi-factor authentication and access controls
 to a self-hosted Electerm Web without replacing its terminal or patching its authentication source.
 
-[![Version](https://img.shields.io/badge/version-v0.6.6-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.6.6)
+[![Version](https://img.shields.io/badge/version-v0.6.7-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.6.7)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -69,7 +69,7 @@ Stable versions are published through GitHub Releases. Real official Docker 6.3.
 After reviewing and trusting the [bootstrap script](bootstrap.sh), paste this single command in your server terminal (curl required):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.6/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.7/bootstrap.sh | bash
 ```
 
 The script fetches a pinned version, discovers compatible source hosts and official Compose projects, and opens the action menu directly when there is a unique match.
@@ -104,7 +104,7 @@ The installer preserves custom config.js. Register the actual extension entry in
 
 Sign in to the official host and choose **Settings → Login Security**. The independent console opens in a new tab using the existing host session, without a second account. Older hosts use `/captcha-settings/` directly, prefixed by BASE_PATH when set.
 
-The **Online update** section checks stable releases. The installer configures an independent host updater, requesting explicit one-time authorization for source service stop/start when needed; compatible data access is required for direct upgrades; see the [installation guide](docs/install.md#online-updates).
+The **Online update** section checks stable releases. The installer configures an independent host updater, requesting explicit one-time authorization for source service stop/start when needed; compatible data access is required for direct upgrades; see the [installation guide](docs/install.md#online-updates). On local Nginx source hosts the installer also infers the HTTPS hostname and site, so one confirmation authorizes web-based reverse-proxy IP repair.
 
 The console is available even before CAPTCHA is enabled. Saved policy changes apply to new logins immediately without restarting; existing sessions remain valid, while old challenges, receipts and pending MFA are invalidated.
 
@@ -129,11 +129,13 @@ See [.env.example](.env.example). Saved settings take precedence over environmen
 | Encryption key | `settings.key` |
 | CAPTCHA challenges, receipts and rate limits | Process-local memory |
 | SSH bookmarks and terminal data | Original host data directory |
+| Previous extension versions and pre-update backups | Sibling `*-backup-*` and `update-backups`; newest 2 kept after a passing health check |
 
 The default settings directory is `DB_PATH/captcha-plus`. A custom `CAPTCHA_SETTINGS_DIR` must be absolute, private, writable by the host (mode 0700) and outside web-served static directories. Back up the complete directory while stopped before upgrading. Uninstall retains data but removes additional login protection. The store is independent of Plus and is not automatically migrated.
 
 - Ordinary configuration responses omit secret values. Reauthenticated individual viewing is audited without values; display expires after 30 seconds, section changes or window blur. The clipboard is not automatically cleared.
-- Commercial SDKs require vendor trust. Reload the console after vendor SDK tests before sensitive operations. Verification is server-side; never use test keys for production protection.
+- Commercial CAPTCHA tests load vendor SDKs in an isolated sandbox without same-origin access; editing and saving continue without a reload. Verification is server-side; never use test keys for production protection.
+- Behind a reverse proxy without a trusted IP source, all visitors share the proxy address's CAPTCHA issuance allowance (8 a minute); after IP repair each real visitor address is counted separately.
 - Multi-instance deployment is not certified. Session revocation, continuous whitelist session IP validation and host backoff coordination require upstream support; see the [interface proposal](docs/host-extension-api.md).
 - In a lockout, restrict external access and restore a known-good complete backup rather than deleting the key or database.
 
