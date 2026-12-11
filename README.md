@@ -7,7 +7,7 @@
 面向自托管 Electerm Web 的部署管理员，
 在保留官方终端与登录界面的同时，按需增加验证码、二次验证和访问防护。
 
-[![Version](https://img.shields.io/badge/version-v0.6.7-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.6.7)
+[![Version](https://img.shields.io/badge/version-v0.7.0-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.7.0)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -72,7 +72,7 @@
 确认信任本项目的 [安装脚本](bootstrap.sh) 后，在服务器终端复制以下一条命令（需要 curl）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.7/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.0/bootstrap.sh | bash
 ```
 
 自动下载固定版本、检测常见宿主路径和官方 Compose 项目；唯一匹配时直接进入操作菜单，存在歧义时才显示部署选择：
@@ -107,7 +107,7 @@ node scripts/manage-host.js install /opt/electerm-web
 
 登录官方 Electerm Web，打开 **设置 → 登录安全**。独立控制台在新标签页中打开，沿用原宿主会话，不需要第二套账号。旧宿主可直接访问 `/captcha-settings/`；如设定了 `BASE_PATH=/terminal`，访问 `/terminal/captcha-settings/`。
 
-在 **在线更新** 栏目可检查正式发布版本；安装器自动配置独立宿主更新服务；首次缺少停启权限时单独申请授权，之后可直接网页升级，详见 [安装指南](docs/install.zh-CN.md#在线更新)。本机 Nginx 源码部署时，安装器同时推断 HTTPS 域名与站点，确认一次即可授权网页端反向代理 IP 修复。
+在 **在线更新** 栏目可检查正式发布版本；安装器自动配置独立宿主更新服务；首次缺少停启权限时单独申请授权，之后可直接网页升级，详见 [安装指南](docs/install.zh-CN.md#在线更新)。本机 Nginx 源码部署时，安装器同时推断 HTTPS 域名与站点，确认一次即可授权网页端反向代理 IP 修复。v0.6.6 或 v0.6.7 授权过的主机需在终端再确认一次以升级特权修复器；`source revoke-repair` 可完整撤销。
 
 默认无需先启用验证码即可进入后台。保存配置后立即应用到新登录流程，不必重启宿主；已登录会话保持有效，旧挑战、回执及未完成的二次验证失效。
 
@@ -177,7 +177,7 @@ npm run test:browser
 npm run test:installer
 ```
 
-浏览器测试需要 Chromium 与 OpenSSL，商业接口使用模拟应答而非真实账户。安装器专项测试中的 Docker 子进程采用模拟；真实镜像验收范围见各版本 [Release](https://github.com/nljie1103/electerm-web-captcha-plus/releases)。
+浏览器测试需要 Chromium 与 OpenSSL，商业接口使用模拟应答而非真实账户。`npm run test:runtime` 启动真实的天爱 Java 服务。安装器单元测试模拟系统调用；`tools/ci/integration/run.sh` 在一次性容器中运行真实的安装器、sudo、systemd、Nginx 与 Docker。GitHub Actions 对每次推送在 AMD64 与 ARM64 上运行上述全部测试，只有全部通过的提交才会发布，详见 [AGENTS.md](AGENTS.md)。
 
 ---
 

@@ -7,7 +7,7 @@
 先备份现有宿主数据与密钥，确认信任 [bootstrap.sh](../bootstrap.sh)。在有交互终端且已安装 curl、Git、Python 3、Bash、tar 的服务器上执行：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.7/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.0/bootstrap.sh | bash
 ```
 
 唯一识别到官方 Compose 或源码宿主时直接进入操作菜单，已注册的扩展默认升级；确认备份及允许停启的默认值为 Y（仍须实际备份），输入 n 或关闭输入即取消；全新安装天爱默认 Y，升级自动继承旧运行时、验证可用性，必要时修复，不再重复询问；路径不唯一或检测失败时才选择或输入。选择 other 可返回部署方式菜单。全新部署默认只监听本机，随机管理员密码保存在权限 0600 的 .env 文件中；需要远程访问时配置 HTTPS 反向代理。没有合适的自动检测结果时输入实际路径。脚本不会安装系统依赖，也不会以 root 运行构建。
@@ -15,13 +15,13 @@ curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus
 无交互终端可向 bootstrap 传入参数，例如已备份的标准 Compose 安装：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.7/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.0/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml
 ```
 
 ## 下载安装管理器
 
 ```bash
-git clone --branch v0.6.7 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
+git clone --branch v0.7.0 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
 cd electerm-web-captcha-plus
 ```
 
@@ -47,7 +47,7 @@ cd electerm-web-captcha-plus
 
 ```bash
 ./install.sh source status --host /opt/electerm-web
-./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.6.7
+./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.7.0
 ./install.sh source uninstall --host /opt/electerm-web --stopped
 ```
 
@@ -75,7 +75,7 @@ docker compose -f docker-compose.yml -f .captcha-plus-electerm-web/compose.overr
 
 ```bash
 ./install.sh docker status --compose-file /opt/electerm/docker-compose.yml
-./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.6.7
+./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.7.0
 ./install.sh docker uninstall --compose-file /opt/electerm/docker-compose.yml
 ```
 
@@ -128,14 +128,22 @@ chmod 600 /opt/electerm/.env
 
 如果通过网页升级，或者之前跳过了授权，在宿主补做一次授权（替换为实际域名）：
 
-    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.7/bootstrap.sh | bash -s -- source authorize-repair --domain login.example.com
+    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.0/bootstrap.sh | bash -s -- source authorize-repair --domain login.example.com
 
-独立宿主任务进程与在线更新共享独占任务队列。网页只能请求固定修复动作，不传入域名、命令或文件路径；已授权站点及 Nginx 路由固定在 root 所有的专用程序和计划文件中。仅允许该程序的 check/apply/rollback/commit 四种固定操作，不授予通用 sudo 权限。修复期间网页可能暂时断开，若会话失效需重新登录。异常中断不会自动重放；请检查宿主日志和 root 所有的备份。系统级修复器由宿主管理员授权安装，不随网页在线升级替换。按指定 systemd 服务卸载时撤销安装器所创建的专用 sudoers 规则，保留已经生效的代理配置及备份。
+独立宿主任务进程与在线更新共享独占任务队列。网页只能请求固定修复动作，不传入域名、命令或文件路径；已授权站点及 Nginx 路由固定在 root 所有的专用程序和计划文件中。仅允许该程序的 check/status/apply/rollback/commit 五种固定操作，不授予通用 sudo 权限。专用程序在 Nginx 以 root 解析任何配置之前，先确认运行中配置加载的每个文件和目录（include、模块与 Lua 代码）都归 root 所有且组和其他用户不可写，事后再确认 `nginx -T` 加载的正是这些文件；否则不做任何修改，并在控制台显示原因。内联 Lua 块、嵌入式 Perl 和通配目录的 include 无法这样校验，需手动修复。修复期间网页可能暂时断开，若会话失效需重新登录。宿主任务进程若在修复中途停止（崩溃、重启或断电），再次启动时会撤销该次修复：仅当站点与 .env 仍是本次修复写入的内容时才恢复，并在控制台提示已恢复。系统级修复器不随网页在线升级替换。
+
+**从 v0.6.6 或 v0.6.7 升级。** v0.7.0 更换了修复器。重新授权之前，控制台显示“需要在宿主重新授权”，网页修复不可用；已完成的修复照常生效。在宿主终端运行一次上面的 authorize-repair 命令（或常规一键升级命令）并确认一次即可。仅当已安装文件与某个正式版本完全一致时，安装器才替换修复器及其 sudo 规则；被改动过的修复器保持原样，交由管理员检查。
+
+**撤销网页修复。** 按指定 systemd 服务卸载，或运行
+
+    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.0/bootstrap.sh | bash -s -- source revoke-repair
+
+会先删除免密规则，再使用你自己的 sudo 恢复 Nginx 站点，删除私有 include、修复器、计划文件和备份；若 .env 中的代理配置仍是授权时的值，一并删除。修复后被修改过的站点保持原样，以便手动恢复。之后重新安装时会再次请求授权。
 
 若不希望启用后台修复授权，仍可使用原终端方式：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.7/bootstrap.sh | bash -s -- source repair-ip --domain login.example.com
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.0/bootstrap.sh | bash -s -- source repair-ip --domain login.example.com
 ```
 
 自动修复要求：Nginx 直接接收访客连接、标准 nginx.service，支持 /etc/nginx 或宝塔/aaPanel 的 /www/server/nginx/conf 与 /www/server/panel/vhost/nginx 配置、TLS 443 的唯一站点、明确的 location / 和 loopback proxy_pass、宿主 HOST=127.0.0.1、无 BASE_PATH、用户持有宿主管理权限。命令先识别路由并明确确认，再备份 .env 与 Nginx 配置，配置专用 IP 头和随机私有代理校验值，验证 Nginx 语法、重载 Nginx、重启指定 Electerm 服务，并从独立 loopback 地址实际通过 HTTPS 验证伪造头被覆盖。失败时尝试恢复配置。不会自动打开白名单或添加任何 IP，也不向网页进程授予系统权限。

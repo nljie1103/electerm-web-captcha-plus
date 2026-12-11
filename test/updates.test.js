@@ -65,6 +65,11 @@ test('repair queue shares exclusive update slot and accepts no arbitrary payload
   assert.throws(()=>q.enqueueRepair())
   writeFileSync(status,JSON.stringify({state:'idle',updatedAt:10000,repairDomain:'fixture.example'}))
   assert.equal(q.status().repairDomain,'fixture.example')
+  assert.equal(q.status().notice,null)
+  for(const [notice,expected] of [['repair-recovered','repair-recovered'],['helper-upgrade-required','helper-upgrade-required'],['<script>',null],[42,null]]){
+    writeFileSync(status,JSON.stringify({state:'idle',updatedAt:10000,repairDomain:'fixture.example',notice}))
+    assert.equal(q.status().notice,expected)
+  }
   const job=q.enqueueRepair()
   assert.deepEqual(JSON.parse(readFileSync(join(dir,'request.json'),'utf8')),{id:job.id,action:'repair-ip'})
   assert.equal(q.status().operation,'repair-ip')

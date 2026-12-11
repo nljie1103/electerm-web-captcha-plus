@@ -1,0 +1,167 @@
+# Shared helpers for integration scenarios. Sourced, not executed.
+# shellcheck shell=bash disable=SC2034,SC2154
+# (SC2034: this file defines paths for the scenario scripts that source it;
+#  SC2154: the queue helpers use $settings and $domain set by those scripts.)
+
+step() { printf '\n== %s\n' "$*"; }
+fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+pass() { printf 'ok   %s\n' "$*"; }
+
+# expect_status <code> <url> [curl args...]
+expect_status() {
+  local want=$1 url=$2 got
+  shift 2
+  got=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --noproxy '*' "$@" "$url" || true)
+  [ "$got" = "$want" ] || fail "$url returned $got, expected $want"
+  pass "$url -> $want"
+}
+
+# wait_status <code> <url> [seconds]
+wait_status() {
+  local want=$1 url=$2 limit=${3:-90} got=
+  for _ in $(seq "$limit"); do
+    got=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 --noproxy '*' "$url" || true)
+    [ "$got" = "$want" ] && { pass "$url -> $want"; return 0; }
+    sleep 1
+  done
+  fail "$url returned $got, expected $want within ${limit}s"
+}
+
+# with_tty <answers> <command...>: run on a pseudo-terminal and answer each
+# (y/N) prompt in order, e.g. with_tty y,y bash install.sh ...
+# Grants are interactive by design; answer.py supplies the terminal.
+with_tty() {
+  local answers=$1
+  shift
+  python3 /it/answer.py "$answers" -- "$@"
+}
+
+installed_version() {
+  node -p "require('$1/package.json').version"
+}
+
+# Cache the administrator's sudo credential (shared across terminals).
+admin_sudo() {
+  printf '%s\n' "$CI_ADMIN_PASSWORD" | sudo -S -p '' -v
+}
+
+# Run the official host from ~/electerm-web as a systemd service of deployer.
+# setup_host [public-origin]
+setup_host() {
+  local secret
+  secret=$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')
+  mkdir -p "$HOME/electerm-data" && chmod 700 "$HOME/electerm-data"
+  umask 077
+  cat > "$HOME/electerm-web/.env" <<ENV
+ENABLE_AUTH=1
+SERVER_PASS=$secret
+HOST=127.0.0.1
+PORT=5577
+DB_PATH=$HOME/electerm-data
+DISABLE_LOCAL_TERMINAL=1
+PUBLIC_ORIGIN=${1:-}
+ENV
+  umask 022
+  sudo tee /etc/systemd/system/electerm-web.service >/dev/null <<UNIT
+[Unit]
+Description=Electerm Web (integration test)
+After=network.target
+
+[Service]
+User=deployer
+WorkingDirectory=$HOME/electerm-web
+Environment=NODE_ENV=production
+ExecStart=$(command -v node) $HOME/electerm-web/src/app/app.js
+Restart=on-failure
+# Upstream Electerm Web handles SIGTERM without exiting
+# (src/app/widgets/load-widget.js), so a stop otherwise waits the default
+# 90 s before SIGKILL. The shorter timeout keeps the scenarios fast.
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  sudo systemctl daemon-reload
+  sudo systemctl enable --now electerm-web.service >/dev/null 2>&1
+  wait_status 200 http://127.0.0.1:5577/
+}
+
+# setup_tls_site <domain>: an Nginx TLS site proxying / to the host on 5577,
+# with a certificate from a throwaway CA this container trusts, so HTTPS
+# proof checks verify certificates exactly as in production.
+setup_tls_site() {
+  local domain=$1 work
+  work=$(mktemp -d)
+  sudo mkdir -p /etc/nginx/ssl
+  (
+    cd "$work" || exit 1
+    openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=Integration Test CA' -keyout ca.key -out ca.crt 2>/dev/null
+    openssl req -newkey rsa:2048 -nodes -subj "/CN=$domain" -keyout site.key -out site.csr 2>/dev/null
+    printf 'subjectAltName=DNS:%s\n' "$domain" > san.ext
+    openssl x509 -req -in site.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 -extfile san.ext -out site.crt 2>/dev/null
+    sudo install -m 0644 ca.crt /usr/local/share/ca-certificates/integration-test-ca.crt
+    sudo update-ca-certificates >/dev/null 2>&1
+    sudo install -m 0644 site.crt /etc/nginx/ssl/ci.crt
+    sudo install -m 0600 site.key /etc/nginx/ssl/ci.key
+  )
+  rm -rf "$work"
+  sudo tee /etc/nginx/sites-available/electerm >/dev/null <<NGINX
+server {
+    listen 443 ssl;
+    server_name $domain;
+    ssl_certificate /etc/nginx/ssl/ci.crt;
+    ssl_certificate_key /etc/nginx/ssl/ci.key;
+    location / {
+        proxy_pass http://127.0.0.1:5577;
+        proxy_set_header Host \$host;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+    }
+}
+NGINX
+  sudo ln -sf /etc/nginx/sites-available/electerm /etc/nginx/sites-enabled/electerm
+  sudo nginx -t -q
+  sudo systemctl restart nginx.service
+  expect_status 200 "https://$domain/" --resolve "$domain:443:127.0.0.1"
+}
+
+# Repair-queue helpers shared by the Nginx scenarios (need $settings, $domain).
+status_field() {
+  node -e "try{const s=require('$settings/online-update/status.json');console.log(String(s[process.argv[1]]??''))}catch{console.log('')}" "$1"
+}
+
+wait_capability() {
+  local seen=
+  for _ in $(seq 60); do
+    seen=$(status_field repairDomain)
+    [ "$seen" = "$domain" ] && return 0
+    sleep 2
+  done
+  fail 'worker never reported repair capability'
+}
+
+enqueue_repair() {
+  node --input-type=module -e "const {createUpdateQueue}=await import('$EXT_DIR/settings/update-queue.js');createUpdateQueue('$settings').enqueueRepair()"
+}
+
+# wait_repair: prints "<state> <errorCode>" of the finished repair job, read
+# through the console's own queue view, so a submitted job counts as queued
+# or running until the worker has finished it.
+wait_repair() {
+  local state=
+  for _ in $(seq 120); do
+    state=$(node --input-type=module -e "const {createUpdateQueue}=await import('$EXT_DIR/settings/update-queue.js');const s=createUpdateQueue('$settings').status();console.log(s.operation==='repair-ip'&&['succeeded','failed'].includes(s.state)?s.state+' '+(s.errorCode||''):'pending')" 2>/dev/null || echo pending)
+    case $state in succeeded*|failed*) echo "$state"; return 0;; esac
+    sleep 2
+  done
+  echo timeout
+}
+
+worker_journal() {
+  admin_sudo && sudo journalctl -u 'captcha-plus-update-*' --no-pager | tail -40 || true
+}
+
+# Paths used by the scenario scripts.
+EXT_SRC=$HOME/captcha-plus-src
+EXT_DIR=$HOME/electerm-web-captcha-plus-installed
+HOST_DIR=$HOME/electerm-web

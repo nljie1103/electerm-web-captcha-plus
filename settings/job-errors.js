@@ -21,7 +21,18 @@ const text = {
   'env-update-failed': ['Could not update the host .env file.', '无法更新宿主 .env 文件。'],
   'service-restart-failed': ['The Electerm service did not restart.', 'Electerm 服务未能重启。'],
   'proxy-proof-failed': ['The HTTPS proxy proof check failed; changes were rolled back.', 'HTTPS 代理凭证检查失败，已回滚修改。'],
-  'rollback-incomplete': ['Rollback was incomplete; inspect the host before retrying.', '回滚未完全完成，请先检查主机再重试。']
+  'rollback-incomplete': ['Rollback was incomplete; inspect the host before retrying.', '回滚未完全完成，请先检查主机再重试。'],
+  'helper-upgrade-required': ['The web repair helper is from an earlier release. Run authorize-repair in the host terminal once to upgrade it.', '网页修复器来自旧版本。请在主机终端运行一次 authorize-repair 完成升级。'],
+  'helper-busy': ['The privileged helper was busy with another operation; try again.', '特权修复器正在执行其他操作，请稍后重试。'],
+  'helper-plan-invalid': ['The privileged helper plan is missing or invalid; re-authorize in the host terminal.', '特权修复器的计划缺失或无效，请在主机终端重新授权。'],
+  'helper-failed': ['The privileged helper failed unexpectedly; check the updater service log.', '特权修复器意外失败，请查看更新服务日志。'],
+  'nginx-unavailable': ['nginx.service is not running as authorized (stopped, custom -c/-p, or binary replaced).', 'nginx.service 未按授权时的方式运行（已停止、使用自定义 -c/-p 或程序已替换）。'],
+  'nginx-tree-untrusted': ['A loaded Nginx file or directory is writable by a non-root user; nothing was parsed. Fix its ownership first.', '某个已加载的 Nginx 文件或目录可被非 root 用户写入，未进行解析。请先修正其所有权。'],
+  'nginx-tree-unsupported': ['The Nginx configuration uses syntax the helper does not verify (inline Lua, embedded Perl or wildcard directories); repair manually.', 'Nginx 配置使用了修复器无法校验的语法（内联 Lua、嵌入式 Perl 或通配目录），请手动修复。'],
+  'nginx-site-changed': ['The authorized Nginx site changed or no longer matches one direct HTTPS route.', '授权的 Nginx 站点已变化，或不再唯一匹配直接的 HTTPS 路由。'],
+  'nginx-test-failed': ['nginx -t rejected the configuration; nothing was reloaded.', 'nginx -t 未通过，未重新加载。'],
+  'repair-pending': ['An earlier repair was interrupted and is awaiting rollback; restart the updater service.', '之前的修复被中断，正在等待回滚；请重启更新服务。'],
+  'site-edited': ['The Nginx site was edited after the repair; it was left unchanged for manual recovery.', '修复后 Nginx 站点被修改过，已保持原样以便手动恢复。']
 }
 
 export const jobErrorCodes = Object.freeze(Object.keys(text))

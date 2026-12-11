@@ -16,6 +16,10 @@ CODES = frozenset({
     'repair-not-authorized', 'repair-plan-invalid', 'host-config-changed',
     'helper-check-failed', 'helper-apply-failed', 'env-update-failed',
     'service-restart-failed', 'proxy-proof-failed', 'rollback-incomplete',
+    # Root helper (protocol 2); printed by proxy-root.py
+    'helper-upgrade-required', 'helper-busy', 'helper-plan-invalid', 'helper-failed',
+    'nginx-unavailable', 'nginx-tree-untrusted', 'nginx-tree-unsupported',
+    'nginx-site-changed', 'nginx-test-failed', 'repair-pending', 'site-edited',
 })
 
 # Exit statuses install.py uses so the worker can tell these apart.
@@ -33,10 +37,15 @@ class JobError(Exception):
 
 @contextmanager
 def failing_as(code):
-    """Report any failure inside the block as `code`, keeping a JobError's own."""
+    """Report any failure inside the block as `code`.
+
+    A JobError keeps its own code, and so does any exception that already
+    carries a known fixed code (for example a root helper refusal).
+    """
     try:
         yield
     except JobError:
         raise
     except Exception as exc:
-        raise JobError(code) from exc
+        own = getattr(exc, 'code', None)
+        raise JobError(own if own in CODES else code) from exc

@@ -1,0 +1,175 @@
+# Stage B of the release gate (see AGENTS.md). Job names are the required
+# checks listed in tools/ci/required-checks.txt; keep them in sync.
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  HOST_0EA3040: 0ea304076f4d9228c811270e847ecbe2bfce2f01
+  HOST_F9BCA38: f9bca38f75d49b89f19ce52097ae7c16f1db7a71
+
+jobs:
+  static:
+    name: Static checks and release consistency
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Shell scripts
+        run: |
+          scripts=$(git ls-files '*.sh')
+          for file in $scripts; do bash -n "$file"; done
+          # Pinned ShellCheck, the same version Stage A uses.
+          docker run --rm -v "$PWD:/mnt:ro" -w /mnt "$SHELLCHECK_IMAGE" --severity=warning $scripts
+        env:
+          SHELLCHECK_IMAGE: koalaman/shellcheck:v0.12.0@sha256:58f379f5dc85dd049c9795f66706745f7cf9c8638f5149f4a5b87c0d42de4149
+      - name: Python syntax
+        run: python3 -m py_compile scripts/*.py tools/*.py
+      - name: Version consistency
+        run: python3 tools/check-release.py
+      - name: Whitespace
+        if: github.event_name == 'push'
+        run: git diff --check HEAD~1 HEAD 2>/dev/null || git diff --check "$(git hash-object -t tree /dev/null)" HEAD
+      - name: Install and build
+        run: npm ci --include=dev
+      - name: Production dependency audit
+        run: npm audit --omit=dev --audit-level=high
+
+  unit:
+    name: Unit tests (host ${{ matrix.host }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+        host: ['0ea3040', 'f9bca38']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - run: npm ci --include=dev
+      - name: Prepare official host
+        run: tools/ci/prepare-host.sh "$HOST_SHA" "$RUNNER_TEMP/host"
+        env:
+          HOST_SHA: ${{ matrix.host == '0ea3040' && env.HOST_0EA3040 || env.HOST_F9BCA38 }}
+      - run: npm test
+        env:
+          ELECTERM_WEB_DIR: ${{ runner.temp }}/host
+
+  installer:
+    name: Installer tests (${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - run: npm run test:installer
+
+  browser:
+    name: Browser tests (${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      # Saving a Tianai policy starts the managed Tianai service (Java 21+).
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm ci --include=dev
+      - run: npx playwright install --with-deps chromium
+      - name: Prepare and build official host
+        run: tools/ci/prepare-host.sh "$HOST_F9BCA38" "$RUNNER_TEMP/host" --build
+      - run: npm run test:browser
+        env:
+          ELECTERM_WEB_DIR: ${{ runner.temp }}/host
+
+  runtime:
+    name: Java runtime (${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm ci --include=dev
+      - name: Verify bundled Tianai service checksum
+        run: cd runtime && sha256sum -c SHA256SUMS
+      - run: npm run test:runtime
+
+  integration:
+    name: Integration ${{ matrix.scenario }} (${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+        scenario: [source-lifecycle, nginx-repair, helper-upgrade, docker-compose]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # helper-upgrade installs the previous release from its tag first.
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Prepare and build official host
+        if: matrix.scenario != 'docker-compose'
+        run: tools/ci/prepare-host.sh "$HOST_F9BCA38" "$RUNNER_TEMP/host" --build
+      - name: Run scenario in a disposable environment
+        run: tools/ci/integration/run.sh "$SCENARIO"
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+          HOST_DIR: ${{ runner.temp }}/host

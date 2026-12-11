@@ -1,0 +1,58 @@
+# Publishes a stable GitHub Release for an annotated vX.Y.Z tag, and only if
+# the tagged commit is on main and passed every required check. Fails closed.
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Verify and publish stable release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      checks: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Tagged commit is on main
+        run: |
+          git fetch --no-tags origin +refs/tags/"$TAG":refs/tags/"$TAG" main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+        env:
+          TAG: ${{ github.ref_name }}
+      - name: Tag, versions, release notes and required checks
+        run: python3 tools/check-release.py --tag "$TAG" --require-checks
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+      - name: Publish stable release
+        run: |
+          notes=".github/releases/$TAG.md"
+          title=$(head -n 1 "$notes" | sed 's/^# //')
+          tail -n +2 "$notes" | sed '/./,$!d' > "$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" --verify-tag --latest --title "$title" --notes-file "$RUNNER_TEMP/notes.md"
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+      - name: Verify published release and installer
+        run: |
+          # Here-strings, not pipes: grep -q exiting early must not fail the step.
+          published=$(gh release view "$TAG" --json isDraft,isPrerelease,tagName \
+            --jq 'select(.isDraft == false and .isPrerelease == false and .tagName == env.TAG) | .tagName')
+          grep -qx "$TAG" <<<"$published"
+          installer=$(curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$TAG/bootstrap.sh")
+          grep -qx "  local version=$TAG" <<<"$installer"
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
