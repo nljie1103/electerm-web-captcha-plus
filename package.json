@@ -1,6 +1,6 @@
 {
   "name": "electerm-web-captcha-plus",
-  "version": "0.6.6",
+  "version": "0.6.7",
   "private": true,
   "type": "module",
   "description": "Multi-provider CAPTCHA, email OTP and TOTP login extension for Electerm Web",
@@ -15,7 +15,7 @@
     "test:browser": "node --test test/browser.js test/browser-commercial.js",
     "setup": "node scripts/install-runtime.js",
     "test:runtime": "node test/runtime-lifecycle.js",
-    "test:installer": "python3 -m unittest discover -s test -p 'test_*install*.py'"
+    "test:installer": "python3 -m unittest discover -s test -p 'test_*.py'"
   },
   "dependencies": {
     "altcha": "3.8.0",

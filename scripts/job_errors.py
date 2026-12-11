@@ -1,0 +1,42 @@
+"""Fixed failure codes for host jobs (online update and proxy repair).
+
+A code names what failed, never where or with which values: no paths,
+hostnames, command output or secrets. The console translates each code;
+settings/job-errors.js must list exactly the same codes (checked by tests).
+"""
+from contextlib import contextmanager
+
+CODES = frozenset({
+    # Shared
+    'invalid-request', 'interrupted', 'installer-busy', 'unexpected',
+    # Online update
+    'release-unavailable', 'not-newest-stable', 'backup-failed', 'download-failed',
+    'version-mismatch', 'install-failed', 'health-check-failed', 'service-inactive',
+    # Proxy repair
+    'repair-not-authorized', 'repair-plan-invalid', 'host-config-changed',
+    'helper-check-failed', 'helper-apply-failed', 'env-update-failed',
+    'service-restart-failed', 'proxy-proof-failed', 'rollback-incomplete',
+})
+
+# Exit statuses install.py uses so the worker can tell these apart.
+EXIT_INSTALLER_BUSY = 3
+EXIT_HEALTH_CHECK = 4
+
+
+class JobError(Exception):
+    def __init__(self, code):
+        if code not in CODES:
+            raise ValueError('Unknown job error code')
+        super().__init__(code)
+        self.code = code
+
+
+@contextmanager
+def failing_as(code):
+    """Report any failure inside the block as `code`, keeping a JobError's own."""
+    try:
+        yield
+    except JobError:
+        raise
+    except Exception as exc:
+        raise JobError(code) from exc

@@ -1,6 +1,7 @@
 import { constants, lstatSync, openSync, closeSync, fstatSync, readFileSync, writeFileSync, linkSync, unlinkSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { jobErrorCodes } from './job-errors.js'
 
 const states=new Set(['idle','queued','running','succeeded','failed'])
 const tagPattern=/^v(?:0|[1-9]\d{0,5})\.(?:0|[1-9]\d{0,5})\.(?:0|[1-9]\d{0,5})$/
@@ -37,7 +38,7 @@ export function createUpdateQueue(settingsDir,{now=Date.now}={}){
       if(working){
         try{const job=readPrivate(request);operation=job.action==='repair-ip'?'repair-ip':tagPattern.test(job.tag)?'update':operation}catch{}
       }
-      return {available:fresh,state,tag:tagPattern.test(raw.tag)?raw.tag:null,phase:phases.has(raw.phase)?raw.phase:null,error:errors.has(raw.error)?raw.error:null,operation,repairDomain:typeof raw.repairDomain==='string'&&domainPattern.test(raw.repairDomain)?raw.repairDomain:null}
+      return {available:fresh,state,tag:tagPattern.test(raw.tag)?raw.tag:null,phase:phases.has(raw.phase)?raw.phase:null,error:errors.has(raw.error)?raw.error:null,errorCode:jobErrorCodes.includes(raw.errorCode)?raw.errorCode:null,operation,repairDomain:typeof raw.repairDomain==='string'&&domainPattern.test(raw.repairDomain)?raw.repairDomain:null}
     }catch{return unavailable}
   }
   function publish(payload,repair=false){

@@ -55,8 +55,9 @@ class UpdateAgentTests(unittest.TestCase):
     def test_refuses_non_latest_and_downgrade_before_backup(self):
         with patch.object(a,'latest_stable',return_value='v0.5.8'), patch.object(a,'backup_settings') as backup:
             for tag in ('v0.5.7','v0.5.8','v0.5.9'):
-                with self.assertRaises(ValueError):
+                with self.assertRaises(a.JobError) as refused:
                     a.upgrade(tag,self.root,self.dest,[])
+                self.assertEqual(refused.exception.code,'not-newest-stable')
             backup.assert_not_called()
 
     def test_backup_copies_sqlite_and_original_key_privately(self):

@@ -39,7 +39,13 @@ function clean (map, now) {
 function bound (entry, req, now) {
   return entry && entry.expires > now && entry.ip === req.socket.remoteAddress && entry.origin === req.headers.origin
 }
-export function createLoginMfa (env, { captchaFactory, characterFactory = captchaFactory ? () => captchaFactory('image') : generateCharacterCaptcha, altchaProvider, sendEmail, cloudProvider, cloudProviders = {}, tianaiProvider, consumeRecoveryCode, consumeTotpStep, securityState = {} } = {}) {
+// Rate limits use the verified visitor address when the host supplies one.
+// Challenge binding (bound above) deliberately stays on the TCP peer.
+const peerKey = req => req.socket.remoteAddress
+const deferredInBrowser = new Set(['tianai', 'slider'])
+const issuanceLimit = Object.freeze({ perClient: 8, renderedPerMinute: 60, concurrent: 4 })
+
+export function createLoginMfa (env, { captchaFactory, characterFactory = captchaFactory ? () => captchaFactory('image') : generateCharacterCaptcha, altchaProvider, sendEmail, cloudProvider, cloudProviders = {}, tianaiProvider, consumeRecoveryCode, consumeTotpStep, securityState = {}, clientKey = peerKey } = {}) {
   const types = parseCaptchaTypes(env.CAPTCHA_TYPE)
   const tianaiTypes = parseTianaiTypes(env.TIANAI_TYPE || 'SLIDER')
   const tianaiMode = parseTianaiMode(env.TIANAI_MODE)
@@ -130,6 +136,24 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
     }
   }
 
+  // Issuance admission. Each client may start a bounded number of challenges
+  // a minute; a global budget protects local rendering (image, ALTCHA,
+  // Tianai, slider). Commercial widgets only return public configuration.
+  function issuanceAllowed (client, rendered, now) {
+    clean(requests, now)
+    while (generationBudget.length && generationBudget[0] <= now - minute) generationBudget.shift()
+    const recent = requests.get(client)
+    return !(rendered && generationBudget.length >= issuanceLimit.renderedPerMinute) &&
+      (recent?.count || 0) < issuanceLimit.perClient &&
+      (recent || requests.size < maxEntries) &&
+      rendering < issuanceLimit.concurrent
+  }
+  function recordIssuance (client, rendered, now) {
+    const recent = requests.get(client)
+    requests.set(client, { count: (recent?.count || 0) + 1, expires: recent?.expires || now + minute })
+    if (rendered) generationBudget.push(now)
+  }
+
   async function retryPart (req, res, browserKey, now) {
     const { captchaId, retryPart: key } = req.body
     const entry = captchas.get(captchaId)
@@ -139,14 +163,11 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
     const requirement = entry.requirements.find(p => p.key === key)
     if (!requirement || entry.verifying || entry.retrying) return res.sendStatus(409)
     // A widget can fail before delivering a proof. Only unverified parts may
-    // be replaced, and every replacement consumes the existing generation budget.
-    const ip = req.socket.remoteAddress
-    clean(requests, now)
-    while (generationBudget.length && generationBudget[0] <= now - minute) generationBudget.shift()
-    const recent = requests.get(ip)
-    if (generationBudget.length >= 60 || recent?.count >= 8 || (!recent && requests.size >= maxEntries) || rendering >= 4) return res.set('Retry-After', '60').sendStatus(429)
-    requests.set(ip, { count: (recent?.count || 0) + 1, expires: recent?.expires || now + minute })
-    generationBudget.push(now)
+    // be replaced, and every replacement is admitted like a new challenge.
+    const client = clientKey(req)
+    const rendered = !cloudTypes.has(requirement.provider)
+    if (!issuanceAllowed(client, rendered, now)) return res.set('Retry-After', '60').sendStatus(429)
+    recordIssuance(client, rendered, now)
     entry.retrying = true
     rendering++
     try {
@@ -175,8 +196,6 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
       return retryPart(req, res, browserKey, now)
     }
     clean(captchas, now)
-    clean(requests, now)
-    const ip = req.socket.remoteAddress
     // A new page may reuse an unverified challenge to avoid generation
     // abuse, but must never restore completed proofs or a login receipt.
     // Per-part retries take the separate branch above.
@@ -199,9 +218,17 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
       }
       if (issuing.has(browserKey)) return res.set('Retry-After', '1').sendStatus(429)
     }
-    while (generationBudget.length && generationBudget[0] <= now - minute) generationBudget.shift()
-    const recent = requests.get(ip)
-    if (captchas.size + rendering >= maxEntries && generationBudget.length < 60 && (recent?.count || 0) < 8) {
+    const requirements = types.flatMap(provider => provider !== 'tianai'
+      ? [{ provider, key: provider }]
+      : tianaiAll
+        ? tianaiTypes.map(subtype => ({ provider, key: 'tianai:' + subtype, subtype }))
+        : [{ provider, key: provider, subtype: tianaiTypes[randomInt(tianaiTypes.length)] }])
+    // Browsers receive deferred Tianai/slider descriptors and render them on
+    // demand through retryPart; only eager local parts count as rendering.
+    const rendered = requirements.some(({ provider }) => !cloudTypes.has(provider) && !(browserKey && deferredInBrowser.has(provider)))
+    const client = clientKey(req)
+    const allowed = issuanceAllowed(client, rendered, now)
+    if (allowed && captchas.size + rendering >= maxEntries) {
       for (const [oldId, entry] of captchas) {
         if ((entry.idle || (entry.independent && !entry.verified?.size && !entry.receipt)) && !entry.verifying && !entry.retrying) {
           captchas.delete(oldId)
@@ -209,28 +236,21 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
         }
       }
     }
-    if (generationBudget.length >= 60 || recent?.count >= 8 || (!recent && requests.size >= maxEntries) || captchas.size + rendering >= maxEntries || rendering >= 4) {
-      return res.set('Retry-After', '60').sendStatus(429)
-    }
-    requests.set(ip, { count: (recent?.count || 0) + 1, expires: recent?.expires || now + minute })
-    generationBudget.push(now)
+    if (!allowed || captchas.size + rendering >= maxEntries) return res.set('Retry-After', '60').sendStatus(429)
+    recordIssuance(client, rendered, now)
     if (browserKey) issuing.add(browserKey)
     const id = token()
+    const ip = req.socket.remoteAddress
     rendering++
     try {
       const parts = []
       const generatedAt = new Map()
       const answers = Object.create(null)
-      const requirements = types.flatMap(provider => provider !== 'tianai'
-        ? [{ provider, key: provider }]
-        : tianaiAll
-          ? tianaiTypes.map(subtype => ({ provider, key: 'tianai:' + subtype, subtype }))
-          : [{ provider, key: provider, subtype: tianaiTypes[randomInt(tianaiTypes.length)] }])
       // The browser gets a lightweight Tianai waiting descriptor. The
       // authenticated settings test and legacy API keep eager generation.
       const independent = !!browserKey && (requirements.length > 1 || (types.includes('tianai') || types.includes('slider')))
       for (const requirement of requirements) {
-        if (browserKey && ['tianai','slider'].includes(requirement.provider)) {
+        if (browserKey && deferredInBrowser.has(requirement.provider)) {
           parts.push({ type: requirement.provider, id: token(), deferred: true, ...(requirement.key !== 'tianai' ? { answerKey: requirement.key, subtype: requirement.subtype } : {}) })
           continue
         }

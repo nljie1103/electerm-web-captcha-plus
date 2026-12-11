@@ -7,7 +7,7 @@
 面向自托管 Electerm Web 的部署管理员，
 在保留官方终端与登录界面的同时，按需增加验证码、二次验证和访问防护。
 
-[![Version](https://img.shields.io/badge/version-v0.6.6-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.6.6)
+[![Version](https://img.shields.io/badge/version-v0.6.7-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.6.7)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -72,7 +72,7 @@
 确认信任本项目的 [安装脚本](bootstrap.sh) 后，在服务器终端复制以下一条命令（需要 curl）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.6/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.6.7/bootstrap.sh | bash
 ```
 
 自动下载固定版本、检测常见宿主路径和官方 Compose 项目；唯一匹配时直接进入操作菜单，存在歧义时才显示部署选择：
@@ -107,7 +107,7 @@ node scripts/manage-host.js install /opt/electerm-web
 
 登录官方 Electerm Web，打开 **设置 → 登录安全**。独立控制台在新标签页中打开，沿用原宿主会话，不需要第二套账号。旧宿主可直接访问 `/captcha-settings/`；如设定了 `BASE_PATH=/terminal`，访问 `/terminal/captcha-settings/`。
 
-在 **在线更新** 栏目可检查正式发布版本；安装器自动配置独立宿主更新服务；首次缺少停启权限时单独申请授权，之后可直接网页升级，详见 [安装指南](docs/install.zh-CN.md#在线更新)。
+在 **在线更新** 栏目可检查正式发布版本；安装器自动配置独立宿主更新服务；首次缺少停启权限时单独申请授权，之后可直接网页升级，详见 [安装指南](docs/install.zh-CN.md#在线更新)。本机 Nginx 源码部署时，安装器同时推断 HTTPS 域名与站点，确认一次即可授权网页端反向代理 IP 修复。
 
 默认无需先启用验证码即可进入后台。保存配置后立即应用到新登录流程，不必重启宿主；已登录会话保持有效，旧挑战、回执及未完成的二次验证失效。
 
@@ -132,11 +132,13 @@ node scripts/manage-host.js install /opt/electerm-web
 | 配置加密密钥 | `settings.key` |
 | 验证码挑战、回执及限流状态 | 单进程内存 |
 | SSH 书签与终端数据 | 原宿主数据目录，由官方管理 |
+| 旧扩展版本及更新前备份 | 安装目录同级 `*-backup-*` 与 `update-backups`；健康检查通过后默认保留最近 2 个 |
 
 扩展配置目录默认是 `DB_PATH/captcha-plus`，可通过 `CAPTCHA_SETTINGS_DIR` 指定其他绝对私有路径（宿主进程可写、权限 0700，不得位于静态资源目录）。升级前停机备份整个目录；卸载保留原宿主及扩展数据，但不再提供额外登录保护。配置库与 Plus 独立，不自动迁移。
 
 - 常规配置接口不返回密钥原值；查看单个隐藏字段必须重新验证管理员密码，并记录不含原值的审计。30 秒、切换栏目或窗口失焦时自动隐藏，剪贴板不会自动清空。
 - 商业验证码测试在无同源权限的独立沙箱中加载供应商 SDK，后台编辑及保存无需刷新。验证码由服务端核验，不能用测试密钥保护生产服务。
+- 反向代理部署未配置可信 IP 来源时，所有访客共用代理地址的验证码签发额度（每分钟 8 次）；完成 IP 修复后按真实访客地址分别计算。
 - 当前不保证多实例部署；会话撤销、白名单会话持续 IP 校验及宿主退避协调仍需官方接口支持，详见 [上游接口提案](docs/host-extension-api.md)。
 - 不要删除密钥或数据库来恢复登录；应先限制外部访问，从已知良好的完整备份恢复。
 

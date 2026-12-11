@@ -10,6 +10,15 @@ import { Secret, TOTP } from 'otpauth'
 import { openMailbox } from './mailbox.js'
 import { host } from './host.js'
 
+// The sandboxed test frame runs out of process. A click dispatched in the same
+// frame as Playwright's automatic scroll can reach Chromium before the frame's
+// hit-test region moves, and is then lost. Scroll and let layout settle first.
+async function clickInFrame (page, locator) {
+  await locator.scrollIntoViewIfNeeded()
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  await locator.click()
+}
+
 for (const type of ['image', 'slider', 'image,altcha']) {
   test(type + ' CAPTCHA, email and TOTP in the production login page', { timeout: 60000 }, async t => {
     const dir = await mkdtemp(join(tmpdir(), 'electerm-login-'))
@@ -533,8 +542,8 @@ test('commercial test is isolated from admin form and permits saving without rel
   await page.locator('.ant-select-dropdown:visible').getByText('Cloudflare Turnstile',{exact:true}).click()
   await page.getByRole('button',{name:'Test saved CAPTCHA',exact:true}).click()
   const frame=page.frameLocator('iframe[title="Isolated commercial CAPTCHA test"]')
-  await frame.getByRole('button',{name:'Isolated vendor widget'}).click()
-  await frame.getByRole('button',{name:'Verify provider response',exact:true}).click()
+  await clickInFrame(page,frame.getByRole('button',{name:'Isolated vendor widget'}))
+  await clickInFrame(page,frame.getByRole('button',{name:'Verify provider response',exact:true}))
   await page.getByText(/Server verification passed, configuration revision /).waitFor()
   assert.equal(await page.evaluate(()=>typeof window.turnstile),'undefined')
   await page.getByRole('button',{name:'Cancel test',exact:true}).click()
@@ -587,8 +596,8 @@ test('Google checkbox test accepts absent action and default score', {timeout:25
   await page.locator('.ant-select-dropdown:visible').getByText('Google reCAPTCHA',{exact:true}).click()
   await page.getByRole('button',{name:'Test saved CAPTCHA',exact:true}).click()
   const frame=page.frameLocator('iframe[title="Isolated commercial CAPTCHA test"]')
-  await frame.getByRole('button',{name:'Isolated vendor widget'}).click()
-  await frame.getByRole('button',{name:'Verify provider response',exact:true}).click()
+  await clickInFrame(page,frame.getByRole('button',{name:'Isolated vendor widget'}))
+  await clickInFrame(page,frame.getByRole('button',{name:'Verify provider response',exact:true}))
   await page.getByText(/Server verification passed, configuration revision /).waitFor()
   assert.equal(await page.evaluate(()=>typeof window.grecaptcha),'undefined')
   await page.getByRole('button',{name:'Cancel test',exact:true}).click()
