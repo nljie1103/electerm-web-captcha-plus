@@ -4,17 +4,22 @@
   answer.py y,y -- command [args...]
 
 Grants are interactive by design. Each answer is sent only after its prompt
-is printed, so no other process on the terminal can consume it. The session
-is echoed to stdout. Exits with the command's status, or 124 after
+is printed, so no other process on the terminal can consume it. A sudo
+password prompt (sudo.ws or sudo-rs) gets $CI_ADMIN_PASSWORD, as an
+administrator would type it; sudo caches it for this terminal only. The
+session is echoed to stdout. Exits with the command's status, or 124 after
 ANSWER_TIMEOUT seconds (default 900) without output.
 """
 import os
 import pty
+import re
 import select
 import signal
 import sys
 
 PROMPT = b'(y/N)'
+# '[sudo] password for deployer: ' (sudo.ws), '[sudo: authenticate] Password: ' (sudo-rs)
+PASSWORD = re.compile(rb'\[sudo(?:\] password for [^:\n]*|: authenticate\] Password): ?\Z')
 
 
 def main():
@@ -46,7 +51,10 @@ def main():
             pending = pending[pending.index(PROMPT) + len(PROMPT):]
             # An unexpected extra prompt gets the default (empty) answer.
             os.write(fd, (answers.pop(0) if answers else '').encode() + b'\n')
-        pending = pending[-len(PROMPT):]
+        if PASSWORD.search(pending) and os.environ.get('CI_ADMIN_PASSWORD'):
+            os.write(fd, os.environ['CI_ADMIN_PASSWORD'].encode() + b'\n')
+            pending = b''
+        pending = pending[-200:]
     _, status = os.waitpid(pid, 0)
     if answers:
         print('\nanswer.py: unused answers:', ','.join(answers), file=sys.stderr)

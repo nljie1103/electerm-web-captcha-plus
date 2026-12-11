@@ -7,7 +7,7 @@
 先备份现有宿主数据与密钥，确认信任 [bootstrap.sh](../bootstrap.sh)。在有交互终端且已安装 curl、Git、Python 3、Bash、tar 的服务器上执行：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.0/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.1/bootstrap.sh | bash
 ```
 
 唯一识别到官方 Compose 或源码宿主时直接进入操作菜单，已注册的扩展默认升级；确认备份及允许停启的默认值为 Y（仍须实际备份），输入 n 或关闭输入即取消；全新安装天爱默认 Y，升级自动继承旧运行时、验证可用性，必要时修复，不再重复询问；路径不唯一或检测失败时才选择或输入。选择 other 可返回部署方式菜单。全新部署默认只监听本机，随机管理员密码保存在权限 0600 的 .env 文件中；需要远程访问时配置 HTTPS 反向代理。没有合适的自动检测结果时输入实际路径。脚本不会安装系统依赖，也不会以 root 运行构建。
@@ -15,13 +15,13 @@ curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus
 无交互终端可向 bootstrap 传入参数，例如已备份的标准 Compose 安装：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.0/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.1/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml
 ```
 
 ## 下载安装管理器
 
 ```bash
-git clone --branch v0.7.0 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
+git clone --branch v0.7.1 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
 cd electerm-web-captcha-plus
 ```
 
@@ -47,7 +47,7 @@ cd electerm-web-captcha-plus
 
 ```bash
 ./install.sh source status --host /opt/electerm-web
-./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.7.0
+./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.7.1
 ./install.sh source uninstall --host /opt/electerm-web --stopped
 ```
 
@@ -75,7 +75,7 @@ docker compose -f docker-compose.yml -f .captcha-plus-electerm-web/compose.overr
 
 ```bash
 ./install.sh docker status --compose-file /opt/electerm/docker-compose.yml
-./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.7.0
+./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.7.1
 ./install.sh docker uninstall --compose-file /opt/electerm/docker-compose.yml
 ```
 
@@ -102,7 +102,7 @@ chmod 600 /opt/electerm/.env
 
 ## 在线更新
 
-登录安全控制台的“在线更新”仅检查 GitHub 正式 Release，忽略 Draft 和 Pre-release。交互安装和升级默认尝试注册独立 systemd 更新服务并开机启动；已正常运行的相同服务直接复用。显式安装命令可加 --online-update 启用此步骤。源码标准 systemd 服务缺少非交互式停启权限时，安装器单独申请一次性授权，仅为指定运行用户配置目标服务的 stop/start 两条命令并校验 sudoers；实际执行一次停启，忽略缓存密码，兼容 sudo-rs 和传统 sudo。已创建的有效授权直接复用；更新服务产生新的心跳才报告成功；不授予其他 sudo 或 Docker 权限。Compose 需要宿主用户已有 Docker 权限及可访问的私有持久化数据目录。不满足条件或拒绝授权时，扩展仍正常安装并明确提示。未连接宿主更新服务时可以复制固定版本安装命令。直接升级采用显式启用的独立宿主进程：网页不能提交任意命令、宿主路径或 Docker 参数，也不会直接获得 root 或 Docker socket。
+登录安全控制台的“在线更新”仅检查 GitHub 正式 Release，忽略 Draft 和 Pre-release。交互安装和升级默认尝试注册独立 systemd 更新服务并开机启动；已正常运行的相同服务直接复用。显式安装命令可加 --online-update 启用此步骤。源码标准 systemd 服务缺少非交互式停启权限时，安装器单独申请一次性授权，仅为指定运行用户配置目标服务的 stop/start 两条命令并校验 sudoers；实际执行一次停启，忽略缓存密码，兼容 sudo-rs 和传统 sudo。已创建的有效授权直接复用（按 sudoers 列表识别，传统 sudo 与 Ubuntu 26.04 的 sudo-rs 均适用），之后的安装和升级不再询问；更新服务产生新的心跳才报告成功；不授予其他 sudo 或 Docker 权限。Compose 需要宿主用户已有 Docker 权限及可访问的私有持久化数据目录。不满足条件或拒绝授权时，扩展仍正常安装并明确提示。未连接宿主更新服务时可以复制固定版本安装命令。直接升级采用显式启用的独立宿主进程：网页不能提交任意命令、宿主路径或 Docker 参数，也不会直接获得 root 或 Docker socket。
 
 管理员首次配置时，在宿主以实际部署用户获取独立的可信版本仓库（不要使用会在升级时被替换的 installed 目录）。备份宿主数据后，将下面的路径换成实际配置；以 Ubuntu 源码部署为例：
 
@@ -124,11 +124,11 @@ chmod 600 /opt/electerm/.env
 
 ## 反向代理 IP 一键修复
 
-访问防护显示“当前可信 IP：无法确认”时，不能直接信任浏览器提交的转发头。本机 Nginx + systemd 源码宿主安装或升级时，安装器读取正在运行的 Nginx，按规范的 PUBLIC_ORIGIN 或唯一反代到本服务的 HTTPS 站点推断域名，列出域名、站点文件、后端地址和授权范围，只需确认一次（默认“否”）；存在多个候选站点时才要求选择。已有终端修复配置的主机保持原状。之后在控制台「访问防护 → 反向代理 IP 一键修复」确认备份、无 CDN/上游代理以及允许重启，输入当前管理员密码，点击「立即修复」。后台显示执行阶段和最终状态，正常情况下无需再使用终端。
+访问防护显示“当前可信 IP：无法确认”时，不能直接信任浏览器提交的转发头。本机 Nginx + systemd 源码宿主安装或升级时，安装器读取正在运行的 Nginx，按规范的 PUBLIC_ORIGIN 或唯一反代到本服务的 HTTPS 站点推断域名，列出域名、站点文件、后端地址和授权范围，只需确认一次（默认“否”）；存在多个候选站点时才要求选择。此前（v0.7.1 之前）用终端 repair-ip 修复过的主机，改为提示迁移，同样只需确认一次：沿用原有代理凭证与 .env，交由固定修复器接管，日后可完整撤销。之后在控制台「访问防护 → 反向代理 IP 一键修复」确认备份、无 CDN/上游代理以及允许重启，输入当前管理员密码，点击「立即修复」。后台显示执行阶段和最终状态，正常情况下无需再使用终端。
 
 如果通过网页升级，或者之前跳过了授权，在宿主补做一次授权（替换为实际域名）：
 
-    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.0/bootstrap.sh | bash -s -- source authorize-repair --domain login.example.com
+    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.1/bootstrap.sh | bash -s -- source authorize-repair --domain login.example.com
 
 独立宿主任务进程与在线更新共享独占任务队列。网页只能请求固定修复动作，不传入域名、命令或文件路径；已授权站点及 Nginx 路由固定在 root 所有的专用程序和计划文件中。仅允许该程序的 check/status/apply/rollback/commit 五种固定操作，不授予通用 sudo 权限。专用程序在 Nginx 以 root 解析任何配置之前，先确认运行中配置加载的每个文件和目录（include、模块与 Lua 代码）都归 root 所有且组和其他用户不可写，事后再确认 `nginx -T` 加载的正是这些文件；否则不做任何修改，并在控制台显示原因。内联 Lua 块、嵌入式 Perl 和通配目录的 include 无法这样校验，需手动修复。修复期间网页可能暂时断开，若会话失效需重新登录。宿主任务进程若在修复中途停止（崩溃、重启或断电），再次启动时会撤销该次修复：仅当站点与 .env 仍是本次修复写入的内容时才恢复，并在控制台提示已恢复。系统级修复器不随网页在线升级替换。
 
@@ -136,15 +136,17 @@ chmod 600 /opt/electerm/.env
 
 **撤销网页修复。** 按指定 systemd 服务卸载，或运行
 
-    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.0/bootstrap.sh | bash -s -- source revoke-repair
+    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.1/bootstrap.sh | bash -s -- source revoke-repair
 
 会先删除免密规则，再使用你自己的 sudo 恢复 Nginx 站点，删除私有 include、修复器、计划文件和备份；若 .env 中的代理配置仍是授权时的值，一并删除。修复后被修改过的站点保持原样，以便手动恢复。之后重新安装时会再次请求授权。
 
-若不希望启用后台修复授权，仍可使用原终端方式：
+也可以在宿主终端执行修复，而不经过控制台：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.0/bootstrap.sh | bash -s -- source repair-ip --domain login.example.com
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.1/bootstrap.sh | bash -s -- source repair-ip
 ```
+
+它与「立即修复」执行同一任务、使用同一 root 修复器，以你本人的 sudo 运行。主机尚无修复器时，先为推断出的站点安装（确认一次），但不授予免密规则，因此控制台的「立即修复」在运行 authorize-repair 之前仍不可用。仅当存在多个候选站点时才需加 `--domain login.example.com`。
 
 自动修复要求：Nginx 直接接收访客连接、标准 nginx.service，支持 /etc/nginx 或宝塔/aaPanel 的 /www/server/nginx/conf 与 /www/server/panel/vhost/nginx 配置、TLS 443 的唯一站点、明确的 location / 和 loopback proxy_pass、宿主 HOST=127.0.0.1、无 BASE_PATH、用户持有宿主管理权限。命令先识别路由并明确确认，再备份 .env 与 Nginx 配置，配置专用 IP 头和随机私有代理校验值，验证 Nginx 语法、重载 Nginx、重启指定 Electerm 服务，并从独立 loopback 地址实际通过 HTTPS 验证伪造头被覆盖。失败时尝试恢复配置。不会自动打开白名单或添加任何 IP，也不向网页进程授予系统权限。
 

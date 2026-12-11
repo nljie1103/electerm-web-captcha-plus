@@ -58,6 +58,29 @@ single source.
 - Never commit `node_modules`, `.env`, keys, databases, backups or build
   outputs.
 
+## Branches
+
+- `main` is the only permanent branch. `dev/vX.Y.Z` (development) and
+  `release/vX.Y.Z` (the squashed release commit, for CI and release
+  validation) are temporary and exist only while that version is in
+  progress.
+- After a stable release has been published and verified (release gate step
+  11), clean up that version's temporary branches, locally and on GitHub:
+  1. Confirm nothing necessary is missing: each branch's tree equals the
+     tagged release (`git diff --quiet origin/<branch> vX.Y.Z`), or every
+     difference is already on a newer development branch. Never delete a
+     branch whose unique changes have not been carried forward.
+  2. `git push origin --delete dev/vX.Y.Z release/vX.Y.Z`, then
+     `git branch -D` the same names locally, and `git fetch --prune`.
+  3. Confirm `git ls-remote --heads origin` lists only `main` and the
+     branches of versions still in progress.
+- Deleting a branch never touches what must be kept: commits reachable from
+  `main`, version tags, GitHub Releases, Actions run records and the
+  repository rulesets. Never delete or move a tag or a release to clean up.
+- The next version's `dev/` branch stays only while its development is
+  active; abandoned work is either carried into a version or deleted after
+  the owner agrees.
+
 ## Testing: two mandatory stages
 
 Every release passes both stages. Stage A never substitutes for Stage B.
@@ -74,7 +97,8 @@ ELECTERM_WEB_DIR=../hosts/0ea3040 npm test   # oldest supported host
 npm run test:installer                       # installer, mocked system calls
 npm run test:browser                         # real Chromium, stubbed vendor SDKs
 npm run test:runtime                         # real Java Tianai service
-tools/ci/integration/run.sh all              # real systemd/sudo/Nginx/Docker, disposable
+tools/ci/integration/run.sh all              # real systemd/sudo/Nginx/Docker, disposable:
+                                             # Debian 12 sudo.ws, Ubuntu 26.04 sudo-rs, BT/aaPanel layout
 ```
 
 Run these one at a time. The browser and integration suites compete for the
@@ -128,9 +152,14 @@ owner.
 7. Verify `main` equals the tested commit.
 8. Create and push the annotated tag.
 9. The release workflow verifies the tag, version consistency, release notes
-   and required checks on the tagged commit, and fails closed.
+   and required checks on the tagged commit, and fails closed. Fast-forwarding
+   `main` starts another CI run on the same commit; the workflow waits for it
+   and requires the newest run of every check to have succeeded. If it ever
+   fails only because checks were still running, re-run that same workflow
+   after they pass; never re-tag.
 10. It publishes the stable GitHub Release.
 11. Verify the published release, tag, commit, installer URL and versions.
+12. Delete the version's temporary branches as described under Branches.
 
 Never bypass a failed or missing check to publish.
 
@@ -167,4 +196,5 @@ Never bypass a failed or missing check to publish.
 For every release report: local test results and counts, GitHub Actions run
 links and results, which results are real and which simulated, security
 findings and open limitations, the final commit SHA, the tag, the release URL,
-and confirmation that the published installer references the new version.
+confirmation that the published installer references the new version, and
+which temporary branches were deleted.

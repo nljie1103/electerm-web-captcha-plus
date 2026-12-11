@@ -16,7 +16,8 @@ jobs:
   publish:
     name: Verify and publish stable release
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # Up to an hour waiting for the runs that fast-forwarding main starts.
+    timeout-minutes: 75
     permissions:
       contents: write
       checks: read
@@ -32,7 +33,7 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
       - name: Tag, versions, release notes and required checks
-        run: python3 tools/check-release.py --tag "$TAG" --require-checks
+        run: python3 tools/check-release.py --tag "$TAG" --require-checks --wait 3600
         env:
           TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}

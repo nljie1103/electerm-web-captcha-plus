@@ -11,6 +11,49 @@ spec=importlib.util.spec_from_file_location('installer',Path(__file__).resolve()
 m=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 
+# `sudo -n -ll` as printed by sudo.ws 1.9.13 (Debian 12) and sudo-rs 0.2.13
+# (Ubuntu 26.04) for an administrator with the installer's stop/start grant.
+SUDO_WS_LISTING="""Matching Defaults entries for deployer on host:
+    env_reset, mail_badpass, secure_path=/usr/local/sbin\\:/usr/local/bin\\:/usr/sbin\\:/usr/bin\\:/sbin\\:/bin, use_pty
+
+User deployer may run the following commands on host:
+
+Sudoers entry:
+    RunAsUsers: ALL
+    RunAsGroups: ALL
+    Commands:
+\tALL
+
+Sudoers entry:
+    RunAsUsers: root
+    Options: !authenticate
+    Commands:
+\t/usr/bin/systemctl stop electerm-web.service
+\t/usr/bin/systemctl start electerm-web.service
+"""
+SUDO_RS_LISTING="""User deployer may run the following commands on host:
+
+Sudoers entry:
+    RunAsUsers: ALL
+    RunAsGroups: ALL
+    Commands:
+\tALL
+
+Sudoers entry:
+    RunAsUsers: root
+    Options: !authenticate
+    Commands:
+\t/usr/bin/systemctl stop electerm-web.service
+\t/usr/bin/systemctl start electerm-web.service
+"""
+ADMIN_ENTRY="""
+Sudoers entry:
+    RunAsUsers: ALL
+    RunAsGroups: ALL
+    Commands:
+\tALL
+"""
+
 class InstallTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory()
@@ -81,13 +124,33 @@ class InstallTests(unittest.TestCase):
             self.assertIn(('/usr/bin/sudo','-n','--','/usr/bin/systemctl','start','electerm-web.service'),commands)
 
     def test_systemd_passwordless_policy_skips_validation(self):
-        listing='Sudoers entry: /etc/sudoers.d/example\n    Options: !authenticate\n'
+        listing=SUDO_RS_LISTING
         with patch.object(m.os,'geteuid',return_value=1000), patch.object(m.shutil,'which',side_effect=lambda name:'/usr/bin/'+name), patch.object(m,'run') as run, patch.object(m.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout=listing)):
             ctl=m.SystemdControl('electerm-web.service')
             ctl.command('stop')
             ctl.command('start')
             self.assertTrue(ctl.passwordless)
             self.assertNotIn(('/usr/bin/sudo','-v'),[call.args for call in run.call_args_list])
+
+    def test_sudo_listing_decides_like_sudoers(self):
+        stop='/usr/bin/systemctl stop electerm-web.service'
+        start='/usr/bin/systemctl start electerm-web.service'
+        for name,listing in (('sudo.ws',SUDO_WS_LISTING),('sudo-rs',SUDO_RS_LISTING)):
+            with self.subTest(sudo=name):
+                self.assertTrue(m.sudo_listing_allows(listing,stop))
+                self.assertTrue(m.sudo_listing_allows(listing,start))
+                self.assertFalse(m.sudo_listing_allows(listing,'/usr/bin/systemctl restart electerm-web.service'))
+                self.assertFalse(m.sudo_listing_allows(listing,'/usr/bin/true'))
+        # The last matching entry decides: a later password rule for ALL wins.
+        self.assertFalse(m.sudo_listing_allows(SUDO_RS_LISTING+ADMIN_ENTRY,stop))
+        self.assertTrue(m.sudo_listing_allows(ADMIN_ENTRY+SUDO_RS_LISTING.split('User deployer',1)[1],stop))
+        negated=SUDO_RS_LISTING.replace('\t'+stop,'\t!'+stop)
+        self.assertFalse(m.sudo_listing_allows(negated,stop))
+        other_user=SUDO_RS_LISTING.replace('RunAsUsers: root','RunAsUsers: www-data')
+        self.assertFalse(m.sudo_listing_allows(other_user,stop))
+        wildcard=SUDO_RS_LISTING.replace('\t'+stop,'\t/usr/bin/systemctl *')
+        self.assertFalse(m.sudo_listing_allows(wildcard,stop))
+        self.assertFalse(m.sudo_listing_allows('',stop))
 
     def test_systemd_root_no_sudo(self):
         with patch.object(m.os,'geteuid',return_value=0), patch.object(m.shutil,'which',return_value='/usr/bin/systemctl'), patch.object(m,'run') as run:

@@ -7,13 +7,16 @@
       tags are available) every released root helper file being recognized.
   python3 tools/check-release.py --tag vX.Y.Z
       Also the annotated tag, the release commit subject and the release notes.
-  python3 tools/check-release.py --tag vX.Y.Z --require-checks
+  python3 tools/check-release.py --tag vX.Y.Z --require-checks [--wait SECONDS]
       Also every required GitHub Actions check on the tagged commit
-      (needs GH_TOKEN and GITHUB_REPOSITORY). Missing or unfinished checks
-      fail: the release workflow must fail closed.
+      (needs GH_TOKEN and GITHUB_REPOSITORY): the newest run of each must
+      have succeeded. Fast-forwarding main starts new runs on the same
+      commit; --wait polls until none is in progress. Missing, failed or
+      still unfinished checks fail: the release workflow must fail closed.
 """
 import argparse
 import ast
+import time
 import hashlib
 import json
 import os
@@ -155,6 +158,17 @@ def ruleset_problems():
     return errors
 
 
+def wait_for_checks(sha, seconds):
+    """Poll until no required check on `sha` is still running, or time runs out."""
+    deadline = time.monotonic() + seconds
+    while True:
+        pending = [e for e in check_problems(sha) if '(queued/' in e or '(in_progress/' in e or '(waiting/' in e or '(pending/' in e]
+        if not pending or time.monotonic() >= deadline:
+            return
+        print(f'release check: waiting for {len(pending)} required checks still running', flush=True)
+        time.sleep(max(1, min(30, deadline - time.monotonic())))
+
+
 def check_problems(sha):
     token, repo = os.environ.get('GH_TOKEN'), os.environ.get('GITHUB_REPOSITORY')
     if not token or not repo:
@@ -194,6 +208,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--tag')
     parser.add_argument('--require-checks', action='store_true')
+    parser.add_argument('--wait', type=int, default=0, help='Seconds to wait for required checks still running')
     args = parser.parse_args()
     version, errors = version_problems()
     errors += ruleset_problems()
@@ -203,7 +218,10 @@ def main():
     if args.require_checks:
         if not args.tag:
             parser.error('--require-checks needs --tag')
-        errors += check_problems(git('rev-parse', args.tag + '^{commit}'))
+        sha = git('rev-parse', args.tag + '^{commit}')
+        if args.wait > 0:
+            wait_for_checks(sha, args.wait)
+        errors += check_problems(sha)
     for error in errors:
         print('release check:', error, file=sys.stderr)
     if errors:

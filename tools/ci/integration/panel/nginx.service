@@ -1,0 +1,15 @@
+# As systemd runs the panel's /etc/init.d/nginx: a forking master found by
+# its PID file, started without -c or -p.
+[Unit]
+Description=nginx (BT/aaPanel layout)
+After=network.target
+
+[Service]
+Type=forking
+PIDFile=/www/server/nginx/logs/nginx.pid
+ExecStart=/www/server/nginx/sbin/nginx
+ExecReload=/www/server/nginx/sbin/nginx -s reload
+ExecStop=/www/server/nginx/sbin/nginx -s quit
+
+[Install]
+WantedBy=multi-user.target

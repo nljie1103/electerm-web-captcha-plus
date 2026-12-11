@@ -5,7 +5,6 @@ set -euo pipefail
 . /it/lib.sh
 
 step 'Host service'
-admin_sudo
 setup_host
 
 step 'Install with online-update authorization (one explicit grant)'
@@ -57,8 +56,7 @@ failed=$(find "$HOME" -maxdepth 2 -name .captcha-plus-failed-candidate | wc -l)
 pass 'rollback restored the working version; failed candidate kept for diagnosis'
 
 step 'Uninstall removes registration and the service grant'
-admin_sudo
-bash "$EXT_SRC/install.sh" source uninstall --host "$HOST_DIR" --systemd electerm-web.service >/tmp/uninstall.log 2>&1 || { cat /tmp/uninstall.log; fail 'uninstall failed'; }
+with_tty '' bash "$EXT_SRC/install.sh" source uninstall --host "$HOST_DIR" --systemd electerm-web.service >/tmp/uninstall.log 2>&1 || { cat /tmp/uninstall.log; fail 'uninstall failed'; }
 [ ! -e "$HOST_DIR/config.js" ] || fail 'config.js still present'
 wait_status 200 http://127.0.0.1:5577/
 expect_status 404 http://127.0.0.1:5577/captcha-settings/

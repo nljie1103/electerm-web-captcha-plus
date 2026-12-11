@@ -1,20 +1,23 @@
 #!/usr/bin/env bash
 # Real integration tests in disposable environments (Stage A and Stage B).
 #
-#   tools/ci/integration/run.sh source-lifecycle|nginx-repair|helper-upgrade|docker-compose|all
+#   tools/ci/integration/run.sh <scenario>|all
 #
-# source-lifecycle and nginx-repair boot a privileged, throwaway container
-# whose PID 1 is systemd, so sudoers rules, units and Nginx changes never touch
-# the machine running the tests. They need HOST_DIR: a prepared and built
-# official Electerm Web checkout (tools/ci/prepare-host.sh <sha> <dir> --build).
+# Container scenarios boot a privileged, throwaway container whose PID 1 is
+# systemd, so sudoers rules, units and Nginx changes never touch the machine
+# running the tests: Debian 12 (sudo.ws, Nginx 1.22) by default, Ubuntu 26.04
+# (sudo-rs, Nginx 1.28) for the *-sudo-rs variants, and the BT/aaPanel Nginx
+# layout (Nginx 1.26 built with the panel's prefix) for *-panel. They need HOST_DIR: a
+# prepared and built official Electerm Web checkout
+# (tools/ci/prepare-host.sh <sha> <dir> --build).
 # docker-compose uses the local Docker engine with a uniquely named project
 # that is removed afterwards.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 repo=$(cd -- "$here/../../.." && pwd -P)
-scenario=${1:?usage: run.sh source-lifecycle|nginx-repair|helper-upgrade|docker-compose|all}
-image=captcha-plus-integration:local
+scenario=${1:?usage: run.sh <scenario>|all}
+SCENARIOS='source-lifecycle nginx-repair helper-upgrade terminal-migration authorization-reuse nginx-repair-sudo-rs authorization-reuse-sudo-rs nginx-repair-panel docker-compose'
 containers=()
 
 cleanup() {
@@ -24,11 +27,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# in_container <script> [debian-12|ubuntu-26.04|panel]
 in_container() {
-  local name="captcha-plus-it-$1-$$"
+  local system=${2:-debian-12} layout=system
+  [ "$system" = panel ] && layout=panel
+  local name="captcha-plus-it-$1-$system-$$" image="captcha-plus-integration:$system" dockerfile="$here/Dockerfile"
+  [ "$system" = debian-12 ] || dockerfile="$here/Dockerfile.$system"
   : "${HOST_DIR:?set HOST_DIR to a prepared and built Electerm Web checkout}"
   [ -f "$HOST_DIR/dist/views/index.pug" ] || [ -d "$HOST_DIR/dist" ] || { echo "HOST_DIR has no dist/; prepare it with --build" >&2; exit 2; }
-  docker build --quiet --tag "$image" "$here" >/dev/null
+  docker build --quiet --tag "$image" --file "$dockerfile" "$here" >/dev/null
   containers+=("$name")
   docker run --detach --name "$name" --privileged --cgroupns=private \
     --tmpfs /run --tmpfs /run/lock \
@@ -42,7 +49,7 @@ in_container() {
   done
   case $state in running|degraded) ;; *) echo "systemd did not start: $state" >&2; exit 1;; esac
   docker exec --env CI_ADMIN_PASSWORD "$name" bash /it/container-setup.sh
-  docker exec --user deployer --workdir /home/deployer --env CI_ADMIN_PASSWORD --env STEPS "$name" bash "/it/$1.sh"
+  docker exec --user deployer --workdir /home/deployer --env CI_ADMIN_PASSWORD --env STEPS --env "LAYOUT=$layout" "$name" bash "/it/$1.sh"
 }
 
 export CI_ADMIN_PASSWORD
@@ -50,15 +57,17 @@ CI_ADMIN_PASSWORD=$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head
 
 run_one() {
   case $1 in
-    source-lifecycle|nginx-repair|helper-upgrade) in_container "$1" ;;
     docker-compose) bash "$here/docker-compose.sh" "$repo" ;;
+    *-sudo-rs) in_container "${1%-sudo-rs}" ubuntu-26.04 ;;
+    *-panel) in_container "${1%-panel}" panel ;;
+    source-lifecycle|nginx-repair|helper-upgrade|terminal-migration|authorization-reuse) in_container "$1" ;;
     *) echo "unknown scenario: $1" >&2; exit 2 ;;
   esac
   echo "PASS integration $1"
 }
 
 if [ "$scenario" = all ]; then
-  for name in source-lifecycle nginx-repair helper-upgrade docker-compose; do run_one "$name"; done
+  for name in $SCENARIOS; do run_one "$name"; done
 else
   run_one "$scenario"
 fi
