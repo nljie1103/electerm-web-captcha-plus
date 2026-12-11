@@ -34,6 +34,23 @@ single source.
   run them directly on the development machine, and never modify a production
   host (such as sing-arm) without the owner's explicit approval.
 
+## Code style and structure
+
+- JavaScript follows `tools/lint/eslint.config.js` (ESLint with @stylistic:
+  2-space indent, single quotes, no semicolons); Python follows `ruff.toml`
+  (Ruff lint and format, Python 3.8 compatible). CI fails on any finding.
+  Lint tooling lives in `tools/lint/` with its own lockfile so host
+  installations never download it.
+- Fix findings at the cause. Never disable a rule for a whole file to make
+  it pass, except where `ruff.toml` documents why (the root helper keeps its
+  layout until its next deliberate change).
+- Mechanical reformatting is a separate commit on the development branch,
+  never mixed with functional edits, and must be shown not to alter behavior
+  (identical minified output for JavaScript, identical AST for Python).
+- `docs/architecture.md` describes the module boundaries; update it with any
+  change to them. Archived historical tools stay in `tools/legacy/` and are
+  never run.
+
 ## Commits, versions and releases
 
 - Semantic versioning. One completed version is one commit on `main`, titled
@@ -91,7 +108,12 @@ Every release passes both stages. Stage A never substitutes for Stage B.
 . /data/home/captcha-plus-dev/env.sh && cd /data/home/captcha-plus-dev/repo
 docker run --rm -v "$PWD:/mnt:ro" -w /mnt koalaman/shellcheck:v0.12.0 --severity=warning $(git ls-files '*.sh')
 npm ci --include=dev && npm run build        # frontend build verification
+npm ci --prefix tools/lint && npm run lint   # ESLint
+docker run --rm -v "$PWD:/src:ro" -w /src ghcr.io/astral-sh/ruff:0.17.7 check --no-cache .
+docker run --rm -v "$PWD:/src:ro" -w /src ghcr.io/astral-sh/ruff:0.17.7 format --check --no-cache .
 python3 tools/check-release.py               # version consistency
+python3 tools/check-licenses.py              # production dependency licenses
+services/tianai/build-jar.sh --check         # bundled JAR reproduces from source
 npm test                                     # unit and regression (host f9bca38)
 ELECTERM_WEB_DIR=../hosts/0ea3040 npm test   # oldest supported host
 npm run test:installer                       # installer, mocked system calls

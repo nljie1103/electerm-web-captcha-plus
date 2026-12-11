@@ -3,7 +3,7 @@ import { useEffect, useRef } from './host.js'
 
 let loadingSdk
 let loadedRegion
-function loadSdk (region) {
+function loadSdk(region) {
   window.__plusNativeCaptchaLoaded = true
   if (!['cn', 'intl'].includes(region)) return Promise.reject(new Error('Invalid Tencent region'))
   if (loadedRegion && loadedRegion !== region) return Promise.reject(new Error('tencent-region-reload'))
@@ -27,10 +27,14 @@ function loadSdk (region) {
       resolve(window.TencentCaptcha)
     }
     document.head.appendChild(script)
-  }).catch(err => { loadingSdk = null; loadedRegion = null; throw err })
+  }).catch((err) => {
+    loadingSdk = null
+    loadedRegion = null
+    throw err
+  })
   return loadingSdk
 }
-export default function TencentCaptcha ({ challenge, lang, disabled, onProof, onError }) {
+export default function TencentCaptcha({ challenge, lang, disabled, onProof, onError }) {
   const root = useRef(null)
   const callbacks = useRef({ onProof, onError })
   callbacks.current = { onProof, onError }
@@ -38,23 +42,23 @@ export default function TencentCaptcha ({ challenge, lang, disabled, onProof, on
     let disposed = false
     let settled = false
     let widget
-    const fail = code => {
+    const fail = (code) => {
       if (disposed || settled) return
       settled = true
       // Preserve the genuine provider error category without logging tickets.
       console.warn('[Tencent CAPTCHA]', code)
       callbacks.current.onError(code)
     }
-    loadSdk(challenge.tencentRegion ?? 'cn').then(SDK => {
+    loadSdk(challenge.tencentRegion ?? 'cn').then((SDK) => {
       if (disposed || !root.current) return
-      widget = new SDK(root.current, challenge.captchaAppId, result => {
+      widget = new SDK(root.current, challenge.captchaAppId, (result) => {
         if (disposed || settled) return
         const errorCode = Number(result?.errorCode)
         if (result?.ret !== 0 || result.errorCode || typeof result.ticket !== 'string' || result.ticket.startsWith('trerror') || typeof result.randstr !== 'string') {
           return fail(errorCode >= 1001 && errorCode <= 1099 && Number.isInteger(errorCode) ? 'tencent-' + errorCode : 'tencent-provider-error')
         }
         settled = true
-          callbacks.current.onProof({ ticket: result.ticket, randstr: result.randstr })
+        callbacks.current.onProof({ ticket: result.ticket, randstr: result.randstr })
       }, {
         type: 'embed',
         enableAutoCheck: false,
@@ -67,12 +71,14 @@ export default function TencentCaptcha ({ challenge, lang, disabled, onProof, on
     }).catch(err => fail(err.message === 'tencent-region-reload' ? err.message : 'tencent-1001'))
     return () => {
       disposed = true
-      try { widget?.destroy?.() } catch { /* provider already disposed */ }
+      try {
+        widget?.destroy?.()
+      } catch { /* provider already disposed */ }
     }
   }, [challenge, lang])
   return (
-    <div className='plus-tencent-native' inert={disabled ? true : undefined}>
-      <div className='plus-tencent-embed' ref={root} />
+    <div className="plus-tencent-native" inert={disabled ? true : undefined}>
+      <div className="plus-tencent-embed" ref={root} />
     </div>
   )
 }

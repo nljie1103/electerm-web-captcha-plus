@@ -3,7 +3,7 @@ import { randomInt } from 'node:crypto'
 const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 const dataUrl = buffer => 'data:image/png;base64,' + buffer.toString('base64')
 
-async function characterCaptcha () {
+async function characterCaptcha() {
   const { createCaptcha } = await import('captcha-canvas')
   const answer = Array.from({ length: 5 }, () => alphabet[randomInt(alphabet.length)]).join('')
   const { image } = createCaptcha(200, 64, {
@@ -12,7 +12,7 @@ async function characterCaptcha () {
   return { answer, publicData: { type: 'image', image: dataUrl(await image) } }
 }
 
-async function sliderCaptcha () {
+async function sliderCaptcha() {
   const { createCanvas } = await import('@napi-rs/canvas')
   const { default: createPuzzle } = await import('node-puzzle')
   const width = 280
@@ -51,6 +51,6 @@ async function sliderCaptcha () {
   }
 }
 
-export function makeCaptcha (type) {
+export function makeCaptcha(type) {
   return type === 'image' ? characterCaptcha() : sliderCaptcha()
 }

@@ -1,4 +1,7 @@
 """Generate login UI from the pinned Plus source, with only host adaptations."""
+import sys
+sys.exit('Archived Electerm Web Plus synchronization tool. It must not be run: '
+         'the current runtime sources are authoritative. See tools/legacy/README.md.')
 from pathlib import Path
 import sys
 root=Path(sys.argv[1]).resolve()

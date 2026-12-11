@@ -2,7 +2,7 @@ import React from './host.js'
 import CaptchaStatus from './captcha-status.jsx'
 import { useEffect, useRef, useState } from './host.js'
 
-export default function AltchaCaptcha ({ challenge, lang, disabled, onProof, onError }) {
+export default function AltchaCaptcha({ challenge, lang, disabled, onProof, onError }) {
   const root = useRef(null)
   const [loading, setLoading] = useState(true)
   const callbacks = useRef({ onProof, onError })
@@ -12,7 +12,7 @@ export default function AltchaCaptcha ({ challenge, lang, disabled, onProof, onE
     let disposed = false
     let widget
     let hadProof = false
-    const state = event => {
+    const state = (event) => {
       const detail = event.detail
       if (detail?.state === 'verified' && typeof detail.payload === 'string') {
         hadProof = true
@@ -22,7 +22,7 @@ export default function AltchaCaptcha ({ challenge, lang, disabled, onProof, onE
         callbacks.current.onError()
       }
     }
-    async function mount () {
+    async function mount() {
       await import('altcha')
       if (lang === 'zh') await import('altcha/i18n/zh-cn')
       if (disposed || !root.current) return
@@ -32,12 +32,14 @@ export default function AltchaCaptcha ({ challenge, lang, disabled, onProof, onE
       root.current.appendChild(widget)
       setLoading(false)
     }
-    mount().catch(() => { if (!disposed) callbacks.current.onError() })
+    mount().catch(() => {
+      if (!disposed) callbacks.current.onError()
+    })
     return () => {
       disposed = true
       widget?.removeEventListener('statechange', state)
       widget?.remove()
     }
   }, [challenge, lang])
-  return <div className='plus-altcha-native' inert={disabled ? true : undefined}>{loading && <CaptchaStatus type='altcha' lang={lang} state='loading' />}<div ref={root} /></div>
+  return <div className="plus-altcha-native" inert={disabled ? true : undefined}>{loading && <CaptchaStatus type="altcha" lang={lang} state="loading" />}<div ref={root} /></div>
 }

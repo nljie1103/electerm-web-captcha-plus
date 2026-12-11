@@ -10,13 +10,13 @@ const secrets = new Set(['TENCENT_APP_SECRET', 'TENCENT_SECRET_ID', 'TENCENT_SEC
 const fields = ['TENCENT_REGION', ...Object.values(commercial).flat(), 'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM', 'AUTH_EMAIL', 'TOTP_SECRET', 'TIANAI_URL', 'TIANAI_TOKEN']
 const present = v => typeof v === 'string' && v.trim().length > 0
 
-export function credentialStatus (bootstrap, saved) {
+export function credentialStatus(bootstrap, saved) {
   const status = {}
   for (const key of fields) {
     const persisted = Object.hasOwn(saved, key)
     const value = persisted ? saved[key] : bootstrap?.[key]
-    if(key==='RECAPTCHA_MIN_SCORE' && (value===undefined||value===null||value==='')){
-      status[key]={configured:true,source:'default',value:'0.5'}
+    if (key === 'RECAPTCHA_MIN_SCORE' && (value === undefined || value === null || value === '')) {
+      status[key] = { configured: true, source: 'default', value: '0.5' }
       continue
     }
     const configured = present(value)
@@ -33,7 +33,7 @@ export function credentialStatus (bootstrap, saved) {
 // Reveal only UI-saved credentials of one explicitly selected commercial
 // provider. Host environment, authenticator seeds and mail secrets are not
 // exportable via this operation.
-export function savedCommercialCredentials (provider, saved) {
+export function savedCommercialCredentials(provider, saved) {
   if (typeof provider !== 'string' || !Object.hasOwn(commercial, provider)) throw new TypeError('Invalid provider')
   return Object.fromEntries(commercial[provider].filter(key => secrets.has(key) && Object.hasOwn(saved, key) && present(saved[key])).map(key => [key, saved[key]]))
 }

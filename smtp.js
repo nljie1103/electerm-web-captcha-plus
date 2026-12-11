@@ -1,10 +1,10 @@
 import nodemailer from 'nodemailer'
 
-export function smtpOptions (env) {
+export function smtpOptions(env) {
   if (!env.SMTP_HOST || !env.AUTH_EMAIL || !env.SMTP_FROM) throw new Error('Email MFA requires SMTP_HOST, AUTH_EMAIL and SMTP_FROM')
   // Single recipient only; no display names, address lists or header controls.
-  if (typeof env.AUTH_EMAIL !== 'string' || !/^[^\s,@<>]+@[^\s,@<>]+$/.test(env.AUTH_EMAIL) ||
-    [0, 10, 13].some(code => String(env.SMTP_FROM).includes(String.fromCharCode(code)))) throw new Error('Invalid email configuration')
+  if (typeof env.AUTH_EMAIL !== 'string' || !/^[^\s,@<>]+@[^\s,@<>]+$/.test(env.AUTH_EMAIL)
+    || [0, 10, 13].some(code => String(env.SMTP_FROM).includes(String.fromCharCode(code)))) throw new Error('Invalid email configuration')
   if (!!env.SMTP_USER !== !!env.SMTP_PASS) throw new Error('SMTP_USER and SMTP_PASS must be set together')
   const port = Number(env.SMTP_PORT || 587)
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid SMTP_PORT')
@@ -23,7 +23,7 @@ export function smtpOptions (env) {
   }
 }
 
-export function createMailer (env, createTransport = nodemailer.createTransport) {
+export function createMailer(env, createTransport = nodemailer.createTransport) {
   const options = smtpOptions(env)
   return async (subject, text) => {
     const transport = createTransport(options)
@@ -36,11 +36,11 @@ export function createMailer (env, createTransport = nodemailer.createTransport)
   }
 }
 
-export async function sendSmtpTest (env) {
+export async function sendSmtpTest(env) {
   await createMailer(env)('Electerm Web Plus email test', 'This is a requested configuration test. No login code is included.')
 }
 
-export function smtpFailure (err) {
+export function smtpFailure(err) {
   const code = err?.code
   const message = String(err?.message || '')
   if (code === 'EAUTH' || err?.responseCode === 535) return 'smtp-auth'

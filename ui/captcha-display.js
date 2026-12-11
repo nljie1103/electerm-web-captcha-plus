@@ -1,5 +1,5 @@
 // Keep the vendor's own visual state; only server receipts unlock login.
-const commercial = new Set(['tencent','geetest','turnstile','hcaptcha','recaptcha'])
+const commercial = new Set(['tencent', 'geetest', 'turnstile', 'hcaptcha', 'recaptcha'])
 export const commercialCaptcha = type => commercial.has(type)
 export function captchaDisplay(type, progress, key, hasProof) {
   const native = commercialCaptcha(type)

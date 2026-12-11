@@ -3,9 +3,11 @@ import assert from 'node:assert/strict'
 import { createLoginMfa } from '../login-mfa.js'
 
 const req = body => ({ body, socket: { remoteAddress: '192.0.2.10' }, headers: { origin: 'https://example.test' } })
-const generate = async mfa => {
+const generate = async (mfa) => {
   let challenge
-  await mfa.challenge(req({}), { json: value => { challenge = value } })
+  await mfa.challenge(req({}), { json: (value) => {
+    challenge = value
+  } })
   assert.ok(challenge?.id)
   return challenge
 }
@@ -14,12 +16,21 @@ test('all eight providers are verified before login; only complete batch issues 
   const calls = []
   const cloud = Object.fromEntries(['tencent', 'geetest', 'turnstile', 'hcaptcha', 'recaptcha'].map(type => [type, {
     publicConfig: {},
-    verify: async () => { calls.push(type); return true }
+    verify: async () => {
+      calls.push(type)
+      return true
+    }
   }]))
   const mfa = createLoginMfa({ ENABLE_AUTH: '1', CAPTCHA_TYPE: 'image,altcha,tianai,tencent,geetest,turnstile,hcaptcha,recaptcha' }, {
     characterFactory: async () => ({ answer: 'ABCD2', publicData: { type: 'image' } }),
-    altchaProvider: { generate: async () => ({}), verify: async () => { calls.push('altcha'); return true } },
-    tianaiProvider: { generate: async () => ({ id: 'fixture', data: {} }), verify: async () => { calls.push('tianai'); return true } },
+    altchaProvider: { generate: async () => ({}), verify: async () => {
+      calls.push('altcha')
+      return true
+    } },
+    tianaiProvider: { generate: async () => ({ id: 'fixture', data: {} }), verify: async () => {
+      calls.push('tianai')
+      return true
+    } },
     cloudProviders: cloud
   })
   const c = await generate(mfa)
@@ -49,7 +60,10 @@ test('all eight providers are verified before login; only complete batch issues 
 test('wrong Tianai proof fails immediately and invalidates batch without granting receipt', async () => {
   let calls = 0
   const mfa = createLoginMfa({ ENABLE_AUTH: '1', CAPTCHA_TYPE: 'tianai' }, {
-    tianaiProvider: { generate: async () => ({ id: 'fixture', data: {} }), verify: async () => { calls++; return false } }
+    tianaiProvider: { generate: async () => ({ id: 'fixture', data: {} }), verify: async () => {
+      calls++
+      return false
+    } }
   })
   const c = await generate(mfa)
   const body = req({ captchaId: c.id, part: 'tianai', proof: { fixture: true } })
@@ -60,9 +74,14 @@ test('wrong Tianai proof fails immediately and invalidates batch without grantin
 
 test('parallel submissions and unrecognized parts cannot issue extra receipts; original expiry remains', async () => {
   let release
-  const gate = new Promise(resolve => { release = resolve })
+  const gate = new Promise((resolve) => {
+    release = resolve
+  })
   const mfa = createLoginMfa({ ENABLE_AUTH: '1', CAPTCHA_TYPE: 'altcha' }, {
-    altchaProvider: { generate: async () => ({}), verify: async () => { await gate; return true } }
+    altchaProvider: { generate: async () => ({}), verify: async () => {
+      await gate
+      return true
+    } }
   })
   const c = await generate(mfa)
   const body = req({ captchaId: c.id, part: 'altcha', proof: { payload: 'fixture' } })
@@ -81,7 +100,10 @@ test('parallel submissions and unrecognized parts cannot issue extra receipts; o
 test('cloud-only waiting widgets do not consume the two-minute verification window until first proof', async () => {
   let checked = 0
   const mfa = createLoginMfa({ ENABLE_AUTH: '1', CAPTCHA_TYPE: 'recaptcha' }, {
-    cloudProvider: { publicConfig: { sitekey: 'fixture' }, verify: async () => { checked++; return true } }
+    cloudProvider: { publicConfig: { sitekey: 'fixture' }, verify: async () => {
+      checked++
+      return true
+    } }
   })
   const originalNow = Date.now
   const initial = originalNow()
@@ -89,7 +111,9 @@ test('cloud-only waiting widgets do not consume the two-minute verification wind
   Date.now = () => now
   try {
     let c
-    const generateWaiting = async () => mfa.challenge(req({}), { json: value => { c = value } }, 'fixture-browser')
+    const generateWaiting = async () => mfa.challenge(req({}), { json: (value) => {
+      c = value
+    } }, 'fixture-browser')
     await generateWaiting()
     assert.equal(c.waiting, true)
     assert.equal(c.expiresInMs, 1800000)
@@ -126,7 +150,9 @@ test('mixed cloud and local CAPTCHA retains the real local challenge expiry', as
       cloudProviders: { recaptcha: { publicConfig: {}, verify: async () => true } }
     })
     let c
-    await mfa.challenge(req({}), { json: value => { c = value } }, 'fixture-browser')
+    await mfa.challenge(req({}), { json: (value) => {
+      c = value
+    } }, 'fixture-browser')
     assert.equal(c.waiting, undefined)
     assert.equal(c.independent, true)
     assert.equal(c.expiresInMs, 1800000)
@@ -146,12 +172,19 @@ test('browser combination preserves verified parts across an independent failure
     },
     cloudProviders: Object.fromEntries(['hcaptcha', 'recaptcha'].map(provider => [provider, {
       publicConfig: {},
-      verify: async () => { calls.push(provider); return true }
+      verify: async () => {
+        calls.push(provider)
+        return true
+      }
     }]))
   })
   let body
   let status = 200
-  const res = { json: value => { body = value }, sendStatus: value => { status = value }, set () { return this } }
+  const res = { json: (value) => {
+    body = value
+  }, sendStatus: (value) => { status = value }, set() {
+    return this
+  } }
   const get = async (data = {}, browser = 'fixture-browser') => {
     status = 200
     await mfa.challenge(req(data), res, browser)
@@ -197,7 +230,11 @@ test('automatic Turnstile success and local expiry do not expire other waiting w
     let status = 200
     const get = async (body = {}) => {
       status = 200
-      await mfa.challenge(req(body), { json: v => { data = v }, sendStatus: v => { status = v }, set () { return this } }, 'fixture-browser')
+      await mfa.challenge(req(body), { json: (v) => {
+        data = v
+      }, sendStatus: (v) => { status = v }, set() {
+        return this
+      } }, 'fixture-browser')
       assert.equal(status, 200)
       return data
     }
@@ -234,7 +271,10 @@ test('automatic Turnstile success and local expiry do not expire other waiting w
 test('Tianai all-required waiting parts start independently after long idle', async () => {
   const generated = []
   const mfa = createLoginMfa({ ENABLE_AUTH: '1', CAPTCHA_TYPE: 'tianai,recaptcha', TIANAI_TYPE: 'SLIDER,ROTATE', TIANAI_MODE: 'all' }, {
-    tianaiProvider: { generate: async subtype => { generated.push(subtype); return { id: subtype, data: { type: subtype } } }, verify: async () => true },
+    tianaiProvider: { generate: async (subtype) => {
+      generated.push(subtype)
+      return { id: subtype, data: { type: subtype } }
+    }, verify: async () => true },
     cloudProviders: { recaptcha: { publicConfig: {}, verify: async () => true } }
   })
   const realNow = Date.now
@@ -243,7 +283,9 @@ test('Tianai all-required waiting parts start independently after long idle', as
   try {
     let data
     const get = async (body = {}) => {
-      await mfa.challenge(req(body), { json: v => { data = v } }, 'fixture-browser')
+      await mfa.challenge(req(body), { json: (v) => {
+        data = v
+      } }, 'fixture-browser')
       return data
     }
     const c = await get()
@@ -272,7 +314,9 @@ test('refresh discards ALTCHA, Tianai and commercial verification receipts and p
     })
     let data
     const get = async (body = {}) => {
-      await mfa.challenge(req(body), { json: v => { data = v } }, 'fixture-browser')
+      await mfa.challenge(req(body), { json: (v) => {
+        data = v
+      } }, 'fixture-browser')
       return data
     }
     const first = await get()

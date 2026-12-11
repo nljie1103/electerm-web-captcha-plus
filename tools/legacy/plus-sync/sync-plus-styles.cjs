@@ -1,3 +1,5 @@
+// Archived Electerm Web Plus synchronization tool; never run it. See tools/legacy/README.md.
+console.error('Archived tool: the current runtime sources are authoritative.'); process.exit(1)
 const fs=require('node:fs'),path=require('node:path')
 const root=path.resolve(process.argv[2])
 const stylus=require(path.join(root,'node_modules/stylus'))

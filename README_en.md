@@ -7,7 +7,7 @@
 Add CAPTCHA, multi-factor authentication and access controls
 to a self-hosted Electerm Web without replacing its terminal or patching its authentication source.
 
-[![Version](https://img.shields.io/badge/version-v0.7.1-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.7.1)
+[![Version](https://img.shields.io/badge/version-v0.7.2-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.7.2)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -69,7 +69,7 @@ Stable versions are published through GitHub Releases. Before every release, Git
 After reviewing and trusting the [bootstrap script](bootstrap.sh), paste this single command in your server terminal (curl required):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.1/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.2/bootstrap.sh | bash
 ```
 
 The script fetches a pinned version, discovers compatible source hosts and official Compose projects, and opens the action menu directly when there is a unique match.
@@ -157,10 +157,14 @@ The default settings directory is `DB_PATH/captcha-plus`. A custom `CAPTCHA_SETT
 ├── settings/         # Console, routes and storage
 ├── runtime/          # Embedded Tianai runtime
 ├── scripts/          # Installer and build helpers
+├── services/tianai/  # Embedded Tianai service source, reproducible build
 ├── examples/         # Compose example
-├── docs/             # Installation and provider guides
+├── docs/             # Installation, provider and architecture guides
+├── tools/            # Release checks, CI, lint and archived tools
 └── test/             # Unit, browser and installer tests
 ```
+
+Module boundaries, the login flow and the privilege model are described in the [architecture overview](docs/architecture.md).
 
 ---
 
@@ -172,16 +176,17 @@ After installing dependencies, build with `npm run build`. Set ELECTERM_WEB_DIR 
 npm test
 npm run test:browser
 npm run test:installer
+npm ci --prefix tools/lint && npm run lint
 ```
 
-Browser tests require Chromium and OpenSSL; commercial APIs use synthetic responses. `npm run test:runtime` starts the real Java Tianai service. Installer unit tests mock system calls; `tools/ci/integration/run.sh` runs the real installer, sudo, systemd, Nginx and Docker in disposable containers. GitHub Actions runs all of these on AMD64 and ARM64 for every push, and a release is published only from a commit that passed them; see [AGENTS.md](AGENTS.md).
+Browser tests require Chromium and OpenSSL; commercial APIs use synthetic responses. `npm run test:runtime` starts the real Java Tianai service, and the bundled JAR reproduces byte for byte from source. Code style is enforced with ESLint and Ruff. Installer unit tests mock system calls; `tools/ci/integration/run.sh` runs the real installer, sudo, systemd, Nginx and Docker in disposable containers. GitHub Actions runs all of these on AMD64 and ARM64 for every push, and a release is published only from a commit that passed them; see [AGENTS.md](AGENTS.md).
 
 ---
 
 ## 📄 License and credits
 
-[MIT License](LICENSE), preserving the original Electerm example license and [Tianai SDK license](assets/tianai/LICENSE).
+[MIT License](LICENSE), preserving the original Electerm example license. Licenses of the bundled Tianai SDK, the Tianai Java library and other third-party components are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 An independent third-party extension based on [Electerm Web](https://github.com/electerm/electerm-web), the [official login MFA example](https://github.com/electerm/electerm-web-login-mfa) and [Electerm Web Plus](https://github.com/nljie1103/electerm-web-plus). Upstream integration: [#39](https://github.com/electerm/electerm-web/pull/39), [#41](https://github.com/electerm/electerm-web/pull/41), [#43](https://github.com/electerm/electerm-web/pull/43).
 
-[Issues](https://github.com/nljie1103/electerm-web-captcha-plus/issues) · [Releases](https://github.com/nljie1103/electerm-web-captcha-plus/releases)
+[Contributing](CONTRIBUTING.md) · [Security reports](SECURITY.md) · [Releases](https://github.com/nljie1103/electerm-web-captcha-plus/releases)

@@ -2,9 +2,9 @@
 // codes; a code never carries paths, hostnames, output or secrets.
 const text = {
   'invalid-request': ['Malformed or stale job request; submit again.', '任务请求无效或已过期，请重新提交。'],
-  interrupted: ['The host worker restarted during the job. It was not replayed.', '任务执行期间宿主进程重启，任务未重放。'],
+  'interrupted': ['The host worker restarted during the job. It was not replayed.', '任务执行期间宿主进程重启，任务未重放。'],
   'installer-busy': ['Another installer operation was running on the host.', '宿主上有其他安装操作正在运行。'],
-  unexpected: ['Unexpected host error; check the updater service log.', '宿主出现意外错误，请查看更新服务日志。'],
+  'unexpected': ['Unexpected host error; check the updater service log.', '宿主出现意外错误，请查看更新服务日志。'],
   'release-unavailable': ['Could not read the latest stable release from GitHub.', '无法从 GitHub 读取最新正式版本。'],
   'not-newest-stable': ['The requested version is no longer the newest stable upgrade.', '所请求的版本已不是最新的正式升级版本。'],
   'backup-failed': ['Could not back up the security database and key.', '无法备份安全数据库及密钥。'],
@@ -37,7 +37,7 @@ const text = {
 
 export const jobErrorCodes = Object.freeze(Object.keys(text))
 
-export function jobErrorText (code, lang) {
+export function jobErrorText(code, lang) {
   const entry = Object.hasOwn(text, code) ? text[code] : null
   return entry ? entry[lang === 'zh' ? 1 : 0] : ''
 }

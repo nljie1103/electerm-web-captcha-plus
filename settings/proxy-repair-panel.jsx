@@ -1,76 +1,117 @@
-import React,{useEffect,useRef,useState} from 'react'
-import {jobErrorText} from './job-errors.js'
-import {Alert,Button,Checkbox,Input,Space,Tag} from 'antd'
+import React, { useEffect, useRef, useState } from 'react'
+import { jobErrorText } from './job-errors.js'
+import { Alert, Button, Checkbox, Input, Space, Tag } from 'antd'
 
-export default function ProxyRepairPanel({lang,disabled,password,ip,peer,command,onPasswordRequired,onAccepted,onRefresh}){
-  const t=(en,cn)=>lang==='zh'?cn:en
-  const [agent,setAgent]=useState(null)
-  const [confirm,setConfirm]=useState(false)
-  const [sending,setSending]=useState(false)
-  const [error,setError]=useState('')
-  const [show,setShow]=useState(false)
-  const [connection,setConnection]=useState('')
-  const submitted=useRef(false)
-  const refreshed=useRef(false)
-  useEffect(()=>{
-    let alive=true,inFlight=false
-    async function poll(){
-      if(inFlight)return
-      inFlight=true
-      try{
-        const response=await fetch('api/update/status',{credentials:'same-origin',cache:'no-store'})
-        if(!alive)return
-        if(!response.ok){setConnection(response.status===401||response.status===403?'session':'offline');return}
-        const status=await response.json()
-        if(!alive)return
-        setConnection('');setAgent(status)
-        if(status.operation==='repair-ip'&&status.state==='succeeded'&&!refreshed.current){
-          refreshed.current=true
-          try{await onRefresh()}catch{if(alive)setConnection('session')}
+export default function ProxyRepairPanel({ lang, disabled, password, ip, peer, command, onPasswordRequired, onAccepted, onRefresh }) {
+  const t = (en, cn) => lang === 'zh' ? cn : en
+  const [agent, setAgent] = useState(null)
+  const [confirm, setConfirm] = useState(false)
+  const [sending, setSending] = useState(false)
+  const [error, setError] = useState('')
+  const [show, setShow] = useState(false)
+  const [connection, setConnection] = useState('')
+  const submitted = useRef(false)
+  const refreshed = useRef(false)
+  useEffect(() => {
+    let alive = true, inFlight = false
+    async function poll() {
+      if (inFlight) return
+      inFlight = true
+      try {
+        const response = await fetch('api/update/status', { credentials: 'same-origin', cache: 'no-store' })
+        if (!alive) return
+        if (!response.ok) {
+          setConnection(response.status === 401 || response.status === 403 ? 'session' : 'offline')
+          return
         }
-      }catch{if(alive)setConnection('offline')}finally{inFlight=false}
+        const status = await response.json()
+        if (!alive) return
+        setConnection('')
+        setAgent(status)
+        if (status.operation === 'repair-ip' && status.state === 'succeeded' && !refreshed.current) {
+          refreshed.current = true
+          try {
+            await onRefresh()
+          } catch { if (alive)setConnection('session') }
+        }
+      } catch { if (alive)setConnection('offline') } finally {
+        inFlight = false
+      }
     }
     poll()
-    const timer=setInterval(poll,3000)
-    return ()=>{alive=false;clearInterval(timer)}
-  },[])
-  const authorized=agent?.available&&window.location.protocol==='https:'&&window.location.port===''&&agent.repairDomain===window.location.hostname
-  const active=['queued','running'].includes(agent?.state)
-  const repair=agent?.operation==='repair-ip'
-  const phase={checking:t('Checking authorized route','核对授权路由'),backup:t('Backing up configuration','备份配置'),install:t('Repairing Nginx and restarting Electerm','修复 Nginx 并重启 Electerm'),health:t('Verifying HTTPS client IP','验证 HTTPS 真实 IP')}[agent?.phase]
-  const launch=async()=>{
-    if(!password){onPasswordRequired?.();return}
-    if(!authorized||disabled||active||sending||!confirm)return
-    setSending(true);setError('')
-    try{
-      const response=await fetch('api/proxy-repair/start',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({password,backupConfirmed:true,directProxyConfirmed:true})})
-      const data=await response.json()
-      if(!response.ok){setError(data.error==='incorrect-password'?'password':'unavailable');return}
-      submitted.current=true;refreshed.current=false
-      setAgent(prev=>({...prev,state:'queued',operation:'repair-ip',phase:null}))
-      setConfirm(false);onAccepted?.()
-    }catch{setError('unavailable')}finally{setSending(false)}
+    const timer = setInterval(poll, 3000)
+    return () => {
+      alive = false
+      clearInterval(timer)
+    }
+  }, [])
+  const authorized = agent?.available && window.location.protocol === 'https:' && window.location.port === '' && agent.repairDomain === window.location.hostname
+  const active = ['queued', 'running'].includes(agent?.state)
+  const repair = agent?.operation === 'repair-ip'
+  const phase = { checking: t('Checking authorized route', '核对授权路由'), backup: t('Backing up configuration', '备份配置'), install: t('Repairing Nginx and restarting Electerm', '修复 Nginx 并重启 Electerm'), health: t('Verifying HTTPS client IP', '验证 HTTPS 真实 IP') }[agent?.phase]
+  const launch = async () => {
+    if (!password) {
+      onPasswordRequired?.()
+      return
+    }
+    if (!authorized || disabled || active || sending || !confirm) return
+    setSending(true)
+    setError('')
+    try {
+      const response = await fetch('api/proxy-repair/start', { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password, backupConfirmed: true, directProxyConfirmed: true }) })
+      const data = await response.json()
+      if (!response.ok) {
+        setError(data.error === 'incorrect-password' ? 'password' : 'unavailable')
+        return
+      }
+      submitted.current = true
+      refreshed.current = false
+      setAgent(prev => ({ ...prev, state: 'queued', operation: 'repair-ip', phase: null }))
+      setConfirm(false)
+      onAccepted?.()
+    } catch { setError('unavailable') } finally {
+      setSending(false)
+    }
   }
-  if(ip&&!repair&&!submitted.current)return null
-  return <section className='console-limit-card'>
-    <Space wrap><strong>{t('Reverse proxy IP repair','反向代理 IP 一键修复')}</strong><Tag color={authorized?'green':'default'}>{authorized?t('Host authorized','宿主已授权'):t('Host authorization required','需要宿主授权')}</Tag></Space>
-    <p className='plus-security-muted'>{t('Connection peer: ','当前连接来源：')}{peer||'—'}{agent?.repairDomain?' · '+agent.repairDomain:''}</p>
-    {repair&&active&&<Alert type='info' showIcon message={phase||t('Repair queued','修复任务已提交')} description={t('Electerm may briefly disconnect. Do not submit another repair.','Electerm 可能短暂断开，请勿重复提交。')}/>}
-    {active&&!repair&&<Alert type='info' showIcon message={t('Another host operation is running.','其他宿主任务正在执行。')}/>}
-    {repair&&agent?.state==='succeeded'&&<Alert type={ip?'success':'warning'} showIcon message={ip?t('Repair completed. Verified IP: ','修复完成，当前可信 IP：')+ip:t('Host repair completed; reconnect and verify your IP.','宿主修复完成，请重新连接并确认当前可信 IP。')} action={<Button size='small' onClick={()=>location.reload()}>{t('Refresh','刷新')}</Button>}/>}
-    {repair&&agent?.state==='failed'&&<Alert type='error' showIcon message={t('Proxy repair failed','代理修复失败')} description={[phase,jobErrorText(agent?.errorCode,lang)||t('Check host logs and rollback status before retrying.','请检查宿主日志和回滚状态后再试。'),agent?.notice==='repair-recovered'?t('Recovered: the Nginx site and .env were restored automatically; you can repair again.','已自动恢复：Nginx 站点与 .env 已还原，可重新修复。'):''].filter(Boolean).join(' · ')}/>}
-    {!active&&agent?.notice==='helper-upgrade-required'&&<Alert type='warning' showIcon message={t('Host re-authorization required','需要在宿主重新授权')} description={jobErrorText('helper-upgrade-required',lang)}/>}
-    {connection&&<Alert type='warning' showIcon message={connection==='session'?t('Sign in again after the restart to see the final result.','服务重启后请重新登录查看最终结果。'):t('Host connection interrupted. The task may still be running.','宿主连接暂时中断，任务可能仍在执行。')} action={<Button size='small' onClick={()=>location.reload()}>{t('Reconnect','重新连接')}</Button>}/>}
-    {error&&<Alert type='error' showIcon message={error==='password'?t('Incorrect administrator password.','管理员密码不正确。'):t('Repair is unavailable or another task is running.','修复暂不可用或存在其他任务。')}/>}
-    {authorized&&!active&&!ip&&<>
-      <Checkbox checked={confirm} disabled={disabled||sending} onChange={e=>setConfirm(e.target.checked)}>{t('Nginx directly receives visitors (no CDN/upstream proxy); data is backed up and restart is allowed.','Nginx 直接接收访客（无 CDN 或上游代理），我已备份数据并允许重启。')}</Checkbox>
-      <Button type='primary' loading={sending} disabled={disabled||!confirm||sending} onClick={launch}>{t('Repair now','立即修复')}</Button>
-      <p className='plus-security-muted'>{t('The fixed host helper backs up and repairs the authorized site, verifies HTTPS forwarding and attempts rollback on failure. It never enables the whitelist automatically.','宿主专用修复器自动备份并修复已授权站点，验证 HTTPS 转发，失败尝试回滚，不自动启用白名单。')}</p>
-    </>}
-    {!authorized&&!active&&!ip&&<>
-      <p>{t('Complete one-time authorization in the host installer. After that, use Repair now here.','请在宿主安装器完成一次限定授权，之后即可直接点击立即修复。')}</p>
-      {command&&<Button size='small' onClick={()=>setShow(v=>!v)}>{t('One-time authorization command','查看一次性授权命令')}</Button>}
-      {show&&command&&<><Input.TextArea value={command} readOnly autoSize onFocus={e=>e.target.select()}/><Button size='small' onClick={async()=>{try{await navigator.clipboard.writeText(command)}catch{}}}>{t('Copy command','复制命令')}</Button></>}
-    </>}
-  </section>
+  if (ip && !repair && !submitted.current) return null
+  return (
+    <section className="console-limit-card">
+      <Space wrap><strong>{t('Reverse proxy IP repair', '反向代理 IP 一键修复')}</strong><Tag color={authorized ? 'green' : 'default'}>{authorized ? t('Host authorized', '宿主已授权') : t('Host authorization required', '需要宿主授权')}</Tag></Space>
+      <p className="plus-security-muted">{t('Connection peer: ', '当前连接来源：')}{peer || '—'}{agent?.repairDomain ? ' · ' + agent.repairDomain : ''}</p>
+      {repair && active && <Alert type="info" showIcon message={phase || t('Repair queued', '修复任务已提交')} description={t('Electerm may briefly disconnect. Do not submit another repair.', 'Electerm 可能短暂断开，请勿重复提交。')} />}
+      {active && !repair && <Alert type="info" showIcon message={t('Another host operation is running.', '其他宿主任务正在执行。')} />}
+      {repair && agent?.state === 'succeeded' && <Alert type={ip ? 'success' : 'warning'} showIcon message={ip ? t('Repair completed. Verified IP: ', '修复完成，当前可信 IP：') + ip : t('Host repair completed; reconnect and verify your IP.', '宿主修复完成，请重新连接并确认当前可信 IP。')} action={<Button size="small" onClick={() => location.reload()}>{t('Refresh', '刷新')}</Button>} />}
+      {repair && agent?.state === 'failed' && <Alert type="error" showIcon message={t('Proxy repair failed', '代理修复失败')} description={[phase, jobErrorText(agent?.errorCode, lang) || t('Check host logs and rollback status before retrying.', '请检查宿主日志和回滚状态后再试。'), agent?.notice === 'repair-recovered' ? t('Recovered: the Nginx site and .env were restored automatically; you can repair again.', '已自动恢复：Nginx 站点与 .env 已还原，可重新修复。') : ''].filter(Boolean).join(' · ')} />}
+      {!active && agent?.notice === 'helper-upgrade-required' && <Alert type="warning" showIcon message={t('Host re-authorization required', '需要在宿主重新授权')} description={jobErrorText('helper-upgrade-required', lang)} />}
+      {connection && <Alert type="warning" showIcon message={connection === 'session' ? t('Sign in again after the restart to see the final result.', '服务重启后请重新登录查看最终结果。') : t('Host connection interrupted. The task may still be running.', '宿主连接暂时中断，任务可能仍在执行。')} action={<Button size="small" onClick={() => location.reload()}>{t('Reconnect', '重新连接')}</Button>} />}
+      {error && <Alert type="error" showIcon message={error === 'password' ? t('Incorrect administrator password.', '管理员密码不正确。') : t('Repair is unavailable or another task is running.', '修复暂不可用或存在其他任务。')} />}
+      {authorized && !active && !ip && (
+        <>
+          <Checkbox checked={confirm} disabled={disabled || sending} onChange={e => setConfirm(e.target.checked)}>{t('Nginx directly receives visitors (no CDN/upstream proxy); data is backed up and restart is allowed.', 'Nginx 直接接收访客（无 CDN 或上游代理），我已备份数据并允许重启。')}</Checkbox>
+          <Button type="primary" loading={sending} disabled={disabled || !confirm || sending} onClick={launch}>{t('Repair now', '立即修复')}</Button>
+          <p className="plus-security-muted">{t('The fixed host helper backs up and repairs the authorized site, verifies HTTPS forwarding and attempts rollback on failure. It never enables the whitelist automatically.', '宿主专用修复器自动备份并修复已授权站点，验证 HTTPS 转发，失败尝试回滚，不自动启用白名单。')}</p>
+        </>
+      )}
+      {!authorized && !active && !ip && (
+        <>
+          <p>{t('Complete one-time authorization in the host installer. After that, use Repair now here.', '请在宿主安装器完成一次限定授权，之后即可直接点击立即修复。')}</p>
+          {command && <Button size="small" onClick={() => setShow(v => !v)}>{t('One-time authorization command', '查看一次性授权命令')}</Button>}
+          {show && command && (
+            <>
+              <Input.TextArea value={command} readOnly autoSize onFocus={e => e.target.select()} />
+              <Button
+                size="small"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(command)
+                  } catch { /* Clipboard access denied: the command stays selectable. */ }
+                }}
+              >{t('Copy command', '复制命令')}
+              </Button>
+            </>
+          )}
+        </>
+      )}
+    </section>
+  )
 }

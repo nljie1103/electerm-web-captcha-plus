@@ -3,23 +3,37 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { SMTPServer } from 'smtp-server'
 
-export async function openMailbox (dir, { allowTest = false } = {}) {
+export async function openMailbox(dir, { allowTest = false } = {}) {
   const key = join(dir, 'smtp.key')
   const cert = join(dir, 'smtp.pem')
   execFileSync('openssl', [
-    'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
-    '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1,DNS:localhost',
-    '-keyout', key, '-out', cert
+    'req',
+    '-x509',
+    '-newkey',
+    'rsa:2048',
+    '-nodes',
+    '-days',
+    '1',
+    '-subj',
+    '/CN=localhost',
+    '-addext',
+    'subjectAltName=IP:127.0.0.1,DNS:localhost',
+    '-keyout',
+    key,
+    '-out',
+    cert
   ], { stdio: 'ignore' })
   const inbox = {}
   const server = new SMTPServer({
     key: await readFile(key),
     cert: await readFile(cert),
     disabledCommands: ['AUTH'],
-    onData (stream, session, done) {
+    onData(stream, session, done) {
       let message = ''
       stream.setEncoding('utf8')
-      stream.on('data', chunk => { message += chunk })
+      stream.on('data', (chunk) => {
+        message += chunk
+      })
       stream.on('error', done)
       stream.on('end', () => {
         const match = message.match(/Your sign-in code: (\d{6})/)

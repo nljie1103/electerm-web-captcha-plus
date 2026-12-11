@@ -4,22 +4,25 @@ import { CheckCircleOutlined, LoadingOutlined, ReloadOutlined, SafetyOutlined } 
 
 const brands = { slider: 'CAPTCHA Plus', image: 'CAPTCHA', altcha: 'ALTCHA', tianai: 'TIANAI', tencent: 'Tencent', geetest: 'GeeTest', turnstile: 'Turnstile', hcaptcha: 'hCaptcha', recaptcha: 'reCAPTCHA' }
 
-export default function CaptchaStatus ({ type, lang, state = 'loading', onClick, disabled, detail }) {
+export default function CaptchaStatus({ type, lang, state = 'loading', onClick, disabled, detail }) {
   const zh = lang === 'zh'
-  const text = state === 'waiting' ? (zh ? '点击进行验证' : 'Click to verify')
-    : state === 'verified' ? (zh ? '验证成功' : 'Verification successful')
-      : state === 'failed' ? (zh ? '重试此项' : 'Retry this CAPTCHA')
+  const text = state === 'waiting'
+    ? (zh ? '点击进行验证' : 'Click to verify')
+    : state === 'verified'
+      ? (zh ? '验证成功' : 'Verification successful')
+      : state === 'failed'
+        ? (zh ? '重试此项' : 'Retry this CAPTCHA')
         : (zh ? '正在加载验证…' : 'Loading verification…')
   const actionable = state === 'waiting' || state === 'failed'
   const Tag = actionable ? 'button' : 'div'
   return (
     <Tag {...(actionable ? { type: 'button', onClick, disabled } : { role: 'status' })} className={'plus-verification-card plus-verification-' + state}>
-      <span className='plus-verification-icon' aria-hidden='true'>
-        {state === 'waiting' ? <span className='plus-verification-checkbox' /> : state === 'verified' ? <CheckCircleOutlined /> : state === 'failed' ? <ReloadOutlined /> : <LoadingOutlined spin />}
+      <span className="plus-verification-icon" aria-hidden="true">
+        {state === 'waiting' ? <span className="plus-verification-checkbox" /> : state === 'verified' ? <CheckCircleOutlined /> : state === 'failed' ? <ReloadOutlined /> : <LoadingOutlined spin />}
       </span>
-      <span className='plus-verification-copy'><span>{text}</span>{detail && <small>{detail}</small>}</span>
-      <span className='plus-verification-brand'>
-        {type === 'tianai' ? <img alt='' src={assetUrl('images/logo.png')} /> : <SafetyOutlined />}
+      <span className="plus-verification-copy"><span>{text}</span>{detail && <small>{detail}</small>}</span>
+      <span className="plus-verification-brand">
+        {type === 'tianai' ? <img alt="" src={assetUrl('images/logo.png')} /> : <SafetyOutlined />}
         <small>{brands[type] || type}</small>
       </span>
     </Tag>

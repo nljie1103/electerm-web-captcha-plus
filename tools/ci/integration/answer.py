@@ -10,6 +10,7 @@ administrator would type it; sudo caches it for this terminal only. The
 session is echoed to stdout. Exits with the command's status, or 124 after
 ANSWER_TIMEOUT seconds (default 900) without output.
 """
+
 import os
 import pty
 import re
@@ -48,7 +49,7 @@ def main():
         sys.stdout.flush()
         pending += data
         while PROMPT in pending:
-            pending = pending[pending.index(PROMPT) + len(PROMPT):]
+            pending = pending[pending.index(PROMPT) + len(PROMPT) :]
             # An unexpected extra prompt gets the default (empty) answer.
             os.write(fd, (answers.pop(0) if answers else '').encode() + b'\n')
         if PASSWORD.search(pending) and os.environ.get('CI_ADMIN_PASSWORD'):

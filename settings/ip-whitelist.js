@@ -2,7 +2,7 @@ import { BlockList, isIP } from 'node:net'
 import { timingSafeEqual } from 'node:crypto'
 
 // Canonicalize mapped IPv4 addresses as IPv4. No ports, zones or hostnames.
-export function normalizeIp (value) {
+export function normalizeIp(value) {
   if (typeof value !== 'string' || value.includes('%')) return null
   const family = isIP(value)
   if (family === 4) return value
@@ -17,13 +17,13 @@ export function normalizeIp (value) {
   return ip
 }
 
-export function parseWhitelist (value = '') {
+export function parseWhitelist(value = '') {
   if (typeof value !== 'string' || value.length > 4096) throw new TypeError('Invalid IP whitelist')
   if (!value.trim()) return []
   const entries = value.split(',').map(item => item.trim())
   if (entries.length > 128 || entries.some(item => !item)) throw new TypeError('Invalid IP whitelist')
   const seen = new Set()
-  return entries.map(item => {
+  return entries.map((item) => {
     const [address, prefix, ...extra] = item.split('/')
     const ip = normalizeIp(address)
     if (!ip || extra.length) throw new TypeError('Invalid IP whitelist address')
@@ -42,24 +42,24 @@ export function parseWhitelist (value = '') {
 const forwarded = ['forwarded', 'x-forwarded-for', 'x-real-ip', 'cf-connecting-ip', 'true-client-ip', 'x-electerm-client-ip', 'x-electerm-proxy-token']
 
 // Host-only trust boundary. A web setting must never make a proxy trusted.
-export function createIpSource (env) {
+export function createIpSource(env) {
   const mode = env.PLUS_LOGIN_IP_SOURCE || 'disabled'
   if (!['disabled', 'direct', 'trusted-proxy'].includes(mode)) throw new TypeError('Invalid login IP source')
   const proxies = new Set()
-  const token=env.PLUS_TRUSTED_PROXY_TOKEN||''
-  if(token&&(typeof token!=='string'||! /^[a-f0-9]{64}$/.test(token)))throw new TypeError('Invalid trusted proxy token')
-  const header=(req,name)=>{
-    if(!Array.isArray(req.rawHeaders))return null
-    const values=[]
-    for(let i=0;i<req.rawHeaders.length;i+=2)if(req.rawHeaders[i].toLowerCase()===name)values.push(req.rawHeaders[i+1])
-    return values.length===1&&values[0]===req.headers?.[name]?values[0]:null
+  const token = env.PLUS_TRUSTED_PROXY_TOKEN || ''
+  if (token && (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token))) throw new TypeError('Invalid trusted proxy token')
+  const header = (req, name) => {
+    if (!Array.isArray(req.rawHeaders)) return null
+    const values = []
+    for (let i = 0; i < req.rawHeaders.length; i += 2) if (req.rawHeaders[i].toLowerCase() === name)values.push(req.rawHeaders[i + 1])
+    return values.length === 1 && values[0] === req.headers?.[name] ? values[0] : null
   }
   if (mode === 'trusted-proxy') {
     const values = String(env.PLUS_TRUSTED_PROXY_IPS || '').split(',').map(v => v.trim())
     if (values.length > 32 || values.some(v => !normalizeIp(v))) throw new TypeError('Trusted proxies require exact IP addresses')
     for (const value of values) proxies.add(normalizeIp(value))
   }
-  const resolve = req => {
+  const resolve = (req) => {
     const peer = normalizeIp(req.socket?.remoteAddress)
     if (!peer || mode === 'disabled') return null
     if (mode === 'direct') {
@@ -70,22 +70,22 @@ export function createIpSource (env) {
     if (!proxies.has(peer)) return null
     // A managed proxy proves its identity with a private header and
     // overwrites a dedicated address header. Legacy manual setup uses XFF.
-    if(token){
-      const proof=header(req,'x-electerm-proxy-token')
-      if(typeof proof!=='string'||! /^[a-f0-9]{64}$/.test(proof)||!timingSafeEqual(Buffer.from(proof),Buffer.from(token)))return null
+    if (token) {
+      const proof = header(req, 'x-electerm-proxy-token')
+      if (typeof proof !== 'string' || !/^[a-f0-9]{64}$/.test(proof) || !timingSafeEqual(Buffer.from(proof), Buffer.from(token))) return null
     }
-    const ip=normalizeIp(header(req,token?'x-electerm-client-ip':'x-forwarded-for'))
+    const ip = normalizeIp(header(req, token ? 'x-electerm-client-ip' : 'x-forwarded-for'))
     if (!ip || proxies.has(ip)) return null
     return ip
   }
-  const diagnose=req=>{
-    const peer=normalizeIp(req.socket?.remoteAddress)
-    return {peer,authenticatedProxy:!!token,reason:resolve(req)?'verified':mode==='disabled'?'disabled':mode==='direct'?'unexpected-forwarding':!proxies.has(peer)?'untrusted-peer':token?'proxy-proof-missing':'invalid-forwarding'}
+  const diagnose = (req) => {
+    const peer = normalizeIp(req.socket?.remoteAddress)
+    return { peer, authenticatedProxy: !!token, reason: resolve(req) ? 'verified' : mode === 'disabled' ? 'disabled' : mode === 'direct' ? 'unexpected-forwarding' : !proxies.has(peer) ? 'untrusted-peer' : token ? 'proxy-proof-missing' : 'invalid-forwarding' }
   }
   return { mode, resolve, diagnose }
 }
 
-export function createIpWhitelist (env, source = createIpSource(env)) {
+export function createIpWhitelist(env, source = createIpSource(env)) {
   const flag = env.ENABLE_IP_WHITELIST || '0'
   if (!['0', '1', 'false', 'true'].includes(flag)) throw new TypeError('Invalid IP whitelist flag')
   const enabled = ['1', 'true'].includes(flag)
@@ -93,7 +93,7 @@ export function createIpWhitelist (env, source = createIpSource(env)) {
   if (enabled && (!entries.length || !env.ENABLE_AUTH || source.mode === 'disabled')) throw new TypeError('IP whitelist requires authentication, entries and a trusted IP source')
   const lists = { 4: new BlockList(), 6: new BlockList() }
   for (const { ip, family, length } of entries) lists[family].addSubnet(ip, length, family === 4 ? 'ipv4' : 'ipv6')
-  const matches = req => {
+  const matches = (req) => {
     if (!enabled) return null
     const ip = source.resolve(req)
     if (!ip) return null

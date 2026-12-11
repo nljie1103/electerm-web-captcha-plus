@@ -1,30 +1,31 @@
 #!/usr/bin/env python3
 """Release integrity checks.
 
-  python3 tools/check-release.py
-      Version consistency across package files, bootstrap.sh and the docs,
-      the stored rulesets against tools/ci/required-checks.txt, and (when
-      tags are available) every released root helper file being recognized.
-  python3 tools/check-release.py --tag vX.Y.Z
-      Also the annotated tag, the release commit subject and the release notes.
-  python3 tools/check-release.py --tag vX.Y.Z --require-checks [--wait SECONDS]
-      Also every required GitHub Actions check on the tagged commit
-      (needs GH_TOKEN and GITHUB_REPOSITORY): the newest run of each must
-      have succeeded. Fast-forwarding main starts new runs on the same
-      commit; --wait polls until none is in progress. Missing, failed or
-      still unfinished checks fail: the release workflow must fail closed.
+python3 tools/check-release.py
+    Version consistency across package files, bootstrap.sh and the docs,
+    the stored rulesets against tools/ci/required-checks.txt, and (when
+    tags are available) every released root helper file being recognized.
+python3 tools/check-release.py --tag vX.Y.Z
+    Also the annotated tag, the release commit subject and the release notes.
+python3 tools/check-release.py --tag vX.Y.Z --require-checks [--wait SECONDS]
+    Also every required GitHub Actions check on the tagged commit
+    (needs GH_TOKEN and GITHUB_REPOSITORY): the newest run of each must
+    have succeeded. Fast-forwarding main starts new runs on the same
+    commit; --wait polls until none is in progress. Missing, failed or
+    still unfinished checks fail: the release workflow must fail closed.
 """
+
 import argparse
 import ast
-import time
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 import urllib.request
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ('README.md', 'README_en.md', 'docs/install.md', 'docs/install.zh-CN.md')
@@ -37,32 +38,41 @@ REFERENCES = (
     r'badge/version-(v\d+\.\d+\.\d+)',
     r'releases/tag/(v\d+\.\d+\.\d+)',
 )
-REQUIRED_CHECKS = ROOT/'tools/ci/required-checks.txt'
-RULESETS = ROOT/'.github/rulesets'
+REQUIRED_CHECKS = ROOT / 'tools/ci/required-checks.txt'
+RULESETS = ROOT / '.github/rulesets'
 GITHUB_ACTIONS_APP = 15368
 
 
 def git(*args):
-    return subprocess.run(['git', '-C', str(ROOT), *args], check=True, text=True, stdout=subprocess.PIPE).stdout.strip()
+    return subprocess.run(
+        ['git', '-C', str(ROOT), *args], check=True, text=True, stdout=subprocess.PIPE
+    ).stdout.strip()
 
 
 def version_problems():
     errors = []
-    version = json.loads((ROOT/'package.json').read_text())['version']
+    version = json.loads((ROOT / 'package.json').read_text())['version']
     if not re.fullmatch(r'\d+\.\d+\.\d+', version):
         return version, ['package.json version is not MAJOR.MINOR.PATCH']
-    lock = json.loads((ROOT/'package-lock.json').read_text())
-    if lock.get('version') != version or lock.get('packages', {}).get('', {}).get('version') != version:
+    lock = json.loads((ROOT / 'package-lock.json').read_text())
+    if (
+        lock.get('version') != version
+        or lock.get('packages', {}).get('', {}).get('version') != version
+    ):
         errors.append('package-lock.json root version differs from package.json')
-    match = re.search(r'local version=(\S+)', (ROOT/'bootstrap.sh').read_text())
+    match = re.search(r'local version=(\S+)', (ROOT / 'bootstrap.sh').read_text())
     if not match or match.group(1) != 'v' + version:
         errors.append('bootstrap.sh does not pin v' + version)
     for doc in DOCS:
-        text = (ROOT/doc).read_text()
+        text = (ROOT / doc).read_text()
         found = [v for pattern in REFERENCES for v in re.findall(pattern, text)]
         if not found:
             errors.append(doc + ': no versioned install reference')
-        errors += [f'{doc}: references {v}, expected v{version}' for v in sorted(set(found)) if v != 'v' + version]
+        errors += [
+            f'{doc}: references {v}, expected v{version}'
+            for v in sorted(set(found))
+            if v != 'v' + version
+        ]
     return version, errors
 
 
@@ -81,7 +91,7 @@ def tag_problems(tag, version):
             errors.append(f'release commit subject {subject!r} must be "{tag} 中文变更摘要"')
     except subprocess.CalledProcessError:
         errors.append(tag + ' does not exist locally')
-    notes = ROOT/'.github/releases'/(tag + '.md')
+    notes = ROOT / '.github/releases' / (tag + '.md')
     if not notes.is_file():
         return errors + [f'missing release notes {notes.relative_to(ROOT)}']
     lines = notes.read_text().splitlines()
@@ -97,7 +107,11 @@ def tag_problems(tag, version):
 
 
 def required_check_names():
-    return [line.strip() for line in REQUIRED_CHECKS.read_text().splitlines() if line.strip() and not line.startswith('#')]
+    return [
+        line.strip()
+        for line in REQUIRED_CHECKS.read_text().splitlines()
+        if line.strip() and not line.startswith('#')
+    ]
 
 
 def released_helper_problems(require_tags):
@@ -107,19 +121,34 @@ def released_helper_problems(require_tags):
     keeps working, is upgraded with consent, or needs a person; a released
     file missing there would strand every host that installed it.
     """
-    tree = ast.parse((ROOT/'scripts/proxy_web.py').read_text())
-    released = next(ast.literal_eval(node.value) for node in tree.body
-                    if isinstance(node, ast.Assign) and any(getattr(t, 'id', None) == 'RELEASED_HELPERS' for t in node.targets))
+    tree = ast.parse((ROOT / 'scripts/proxy_web.py').read_text())
+    released = next(
+        ast.literal_eval(node.value)
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(getattr(t, 'id', None) == 'RELEASED_HELPERS' for t in node.targets)
+    )
     tags = [t for t in git('tag', '-l', 'v*').split() if re.fullmatch(r'v\d+\.\d+\.\d+', t)]
     if not tags:
-        return ['release tags unavailable; fetch tags to verify released helpers'] if require_tags else []
+        return (
+            ['release tags unavailable; fetch tags to verify released helpers']
+            if require_tags
+            else []
+        )
     errors = []
-    for name, source in (('helper', 'scripts/proxy-root.py'), ('proxy_config.py', 'scripts/proxy_config.py')):
-        bundled = hashlib.sha256((ROOT/source).read_bytes()).hexdigest()
+    for name, source in (
+        ('helper', 'scripts/proxy-root.py'),
+        ('proxy_config.py', 'scripts/proxy_config.py'),
+    ):
+        bundled = hashlib.sha256((ROOT / source).read_bytes()).hexdigest()
         for tag in tags:
             try:
-                data = subprocess.run(['git', '-C', str(ROOT), 'show', f'{tag}:{source}'], check=True,
-                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+                data = subprocess.run(
+                    ['git', '-C', str(ROOT), 'show', f'{tag}:{source}'],
+                    check=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                ).stdout
             except subprocess.CalledProcessError:
                 continue
             digest = hashlib.sha256(data).hexdigest()
@@ -132,8 +161,8 @@ def ruleset_problems():
     """The stored ruleset definitions must match what releases require."""
     errors = []
     try:
-        main = json.loads((RULESETS/'main.json').read_text())
-        tags = json.loads((RULESETS/'tags.json').read_text())
+        main = json.loads((RULESETS / 'main.json').read_text())
+        tags = json.loads((RULESETS / 'tags.json').read_text())
     except (OSError, ValueError) as error:
         return [f'rulesets: {error}']
     for name, ruleset in (('main.json', main), ('tags.json', tags)):
@@ -142,16 +171,29 @@ def ruleset_problems():
     rules = {rule['type']: rule for rule in main.get('rules', [])}
     if main.get('conditions', {}).get('ref_name', {}).get('include') != ['refs/heads/main']:
         errors.append('rulesets/main.json: must target refs/heads/main only')
-    for kind in ('deletion', 'non_fast_forward', 'required_linear_history', 'required_status_checks'):
+    for kind in (
+        'deletion',
+        'non_fast_forward',
+        'required_linear_history',
+        'required_status_checks',
+    ):
         if kind not in rules:
             errors.append(f'rulesets/main.json: missing {kind}')
-    contexts = rules.get('required_status_checks', {}).get('parameters', {}).get('required_status_checks', [])
+    contexts = (
+        rules.get('required_status_checks', {})
+        .get('parameters', {})
+        .get('required_status_checks', [])
+    )
     names = required_check_names()
     if sorted(c.get('context') for c in contexts) != sorted(names) or len(set(names)) != len(names):
-        errors.append('rulesets/main.json: required checks differ from tools/ci/required-checks.txt')
+        errors.append(
+            'rulesets/main.json: required checks differ from tools/ci/required-checks.txt'
+        )
     if any(c.get('integration_id') != GITHUB_ACTIONS_APP for c in contexts):
         errors.append('rulesets/main.json: every required check must come from GitHub Actions')
-    if tags.get('target') != 'tag' or tags.get('conditions', {}).get('ref_name', {}).get('include') != ['refs/tags/v*']:
+    if tags.get('target') != 'tag' or tags.get('conditions', {}).get('ref_name', {}).get(
+        'include'
+    ) != ['refs/tags/v*']:
         errors.append('rulesets/tags.json: must target refs/tags/v*')
     if not {'deletion', 'update'} <= {rule['type'] for rule in tags.get('rules', [])}:
         errors.append('rulesets/tags.json: tags must be protected against update and deletion')
@@ -162,10 +204,16 @@ def wait_for_checks(sha, seconds):
     """Poll until no required check on `sha` is still running, or time runs out."""
     deadline = time.monotonic() + seconds
     while True:
-        pending = [e for e in check_problems(sha) if '(queued/' in e or '(in_progress/' in e or '(waiting/' in e or '(pending/' in e]
+        pending = [
+            e
+            for e in check_problems(sha)
+            if '(queued/' in e or '(in_progress/' in e or '(waiting/' in e or '(pending/' in e
+        ]
         if not pending or time.monotonic() >= deadline:
             return
-        print(f'release check: waiting for {len(pending)} required checks still running', flush=True)
+        print(
+            f'release check: waiting for {len(pending)} required checks still running', flush=True
+        )
         time.sleep(max(1, min(30, deadline - time.monotonic())))
 
 
@@ -173,12 +221,15 @@ def check_problems(sha):
     token, repo = os.environ.get('GH_TOKEN'), os.environ.get('GITHUB_REPOSITORY')
     if not token or not repo:
         return ['GH_TOKEN and GITHUB_REPOSITORY are required to verify checks']
+
     def api(path):
         request = urllib.request.Request(
             f'https://api.github.com/repos/{repo}/{path}',
-            headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json'})
+            headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json'},
+        )
         with urllib.request.urlopen(request, timeout=30) as response:
             return json.load(response)
+
     runs, page = [], 1
     while True:
         batch = api(f'commits/{sha}/check-runs?per_page=100&page={page}')['check_runs']
@@ -188,9 +239,12 @@ def check_problems(sha):
         page += 1
     errors = []
     # The live main ruleset must still require every check (nobody weakened it).
-    live = {(c['context'], c.get('integration_id'))
-            for rule in api('rules/branches/main') if rule['type'] == 'required_status_checks'
-            for c in rule['parameters']['required_status_checks']}
+    live = {
+        (c['context'], c.get('integration_id'))
+        for rule in api('rules/branches/main')
+        if rule['type'] == 'required_status_checks'
+        for c in rule['parameters']['required_status_checks']
+    }
     missing = [n for n in required_check_names() if (n, GITHUB_ACTIONS_APP) not in live]
     if missing:
         errors.append('main ruleset no longer requires: ' + ', '.join(missing))
@@ -200,15 +254,21 @@ def check_problems(sha):
             errors.append(f'required check missing: {name}')
         elif matching[-1]['status'] != 'completed' or matching[-1]['conclusion'] != 'success':
             latest = matching[-1]
-            errors.append(f'required check not successful: {name} ({latest["status"]}/{latest["conclusion"]})')
+            errors.append(
+                f'required check not successful: {name} ({latest["status"]}/{latest["conclusion"]})'
+            )
     return errors
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument('--tag')
     parser.add_argument('--require-checks', action='store_true')
-    parser.add_argument('--wait', type=int, default=0, help='Seconds to wait for required checks still running')
+    parser.add_argument(
+        '--wait', type=int, default=0, help='Seconds to wait for required checks still running'
+    )
     args = parser.parse_args()
     version, errors = version_problems()
     errors += ruleset_problems()

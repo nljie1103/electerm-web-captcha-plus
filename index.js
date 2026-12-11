@@ -11,16 +11,16 @@ import { createLoginGuard, loginGuardPolicy } from './settings/login-guard.js'
 import { createIpSource, createIpWhitelist } from './settings/ip-whitelist.js'
 
 const cookie = 'electerm_captcha_extension'
-const browserKey = req => {
+const browserKey = (req) => {
   const value = (req.headers.cookie || '').split(';').map(x => x.trim()).find(x => x.startsWith(cookie + '='))?.slice(cookie.length + 1)
   return /^[a-f0-9]{64}$/.test(value || '') ? value : undefined
 }
 const assetRoot = fileURLToPath(new URL('./assets/tianai/tac/', import.meta.url))
 const assets = ['css/tac.css', 'js/tac.min.js', 'images/logo.png', 'images/dun.jpeg', 'frame.html', 'frame.js']
 
-export function createExtension (env = process.env, options) {
+export function createExtension(env = process.env, options) {
   const bootstrap = { ...env }
-  if (env === process.env && ['1','true'].includes(bootstrap.ENABLE_AUTH) && !bootstrap.CAPTCHA_SETTINGS_DIR) {
+  if (env === process.env && ['1', 'true'].includes(bootstrap.ENABLE_AUTH) && !bootstrap.CAPTCHA_SETTINGS_DIR) {
     bootstrap.CAPTCHA_SETTINGS_DIR = resolve(bootstrap.DB_PATH || 'data', 'captcha-plus')
   }
   const external = !!(bootstrap.TIANAI_URL || bootstrap.TIANAI_TOKEN)
@@ -32,131 +32,148 @@ export function createExtension (env = process.env, options) {
   // Verified visitor address for per-client limits; behind an unrepaired
   // reverse proxy every visitor shares the proxy's peer address.
   const clientKey = req => ipSource.resolve(req) || req.socket?.remoteAddress
-  const audit = event => {
+  const audit = (event) => {
     if (managed.revision === null) return
     const store = openSecurityStore(bootstrap.CAPTCHA_SETTINGS_DIR)
-    try { store.recordAudit(event, store.read().revision) } finally { store.close() }
+    try {
+      store.recordAudit(event, store.read().revision)
+    } finally { store.close() }
   }
   const guard = createLoginGuard(managed.env, { audit })
   const prepare = (effective, revision) => {
     loginGuardPolicy(effective)
-    const consumeRecoveryCode = revision === null ? options?.consumeRecoveryCode : (code, secret) => {
-      const store = openSecurityStore(bootstrap.CAPTCHA_SETTINGS_DIR)
-      try {
-        if (store.read().revision !== revision) return false
-        return store.consumeRecoveryCode(secret, code)
-      } finally { store.close() }
-    }
-    const consumeTotpStep = revision === null ? options?.consumeTotpStep : (secret, step) => {
-      const store = openSecurityStore(bootstrap.CAPTCHA_SETTINGS_DIR)
-      try {
-        if (store.read().revision !== revision) return false
-        return store.consumeTotpStep(secret, step)
-      } finally { store.close() }
-    }
+    const consumeRecoveryCode = revision === null
+      ? options?.consumeRecoveryCode
+      : (code, secret) => {
+          const store = openSecurityStore(bootstrap.CAPTCHA_SETTINGS_DIR)
+          try {
+            if (store.read().revision !== revision) return false
+            return store.consumeRecoveryCode(secret, code)
+          } finally { store.close() }
+        }
+    const consumeTotpStep = revision === null
+      ? options?.consumeTotpStep
+      : (secret, step) => {
+          const store = openSecurityStore(bootstrap.CAPTCHA_SETTINGS_DIR)
+          try {
+            if (store.read().revision !== revision) return false
+            return store.consumeTotpStep(secret, step)
+          } finally { store.close() }
+        }
     const mfa = createLoginMfa(effective, { ...options, securityState, consumeRecoveryCode, consumeTotpStep, clientKey })
     if (mfa.totp && revision === null) throw new Error('TOTP requires persistent CAPTCHA_SETTINGS_DIR')
     return { env: effective, revision, whitelist: createIpWhitelist(effective, ipSource), mfa }
   }
   let current = prepare(managed.env, managed.revision)
   const managedMode = managed.revision !== null
-  const active = managedMode || current.mfa.active || ['ENABLE_IP_WHITELIST','ENABLE_LOGIN_IP_BAN','ENABLE_LOGIN_GLOBAL_PAUSE'].some(k=>['1','true'].includes(managed.env[k]))
+  const active = managedMode || current.mfa.active || ['ENABLE_IP_WHITELIST', 'ENABLE_LOGIN_IP_BAN', 'ENABLE_LOGIN_GLOBAL_PAUSE'].some(k => ['1', 'true'].includes(managed.env[k]))
   if (!active) return {}
   const base = (bootstrap.BASE_PATH || '').replace(/\/$/, '')
   const requestPolicy = new WeakMap()
   const runtime = {
     revision: () => current.revision,
     prepare,
-    ready: async effective => { if (local && (effective.CAPTCHA_TYPE || '').split(',').includes('tianai')) await local.ensure() },
-    proxyProbe: req => ipSource.mode==='trusted-proxy'&&ipSource.diagnose(req).authenticatedProxy&&ipSource.resolve(req)==='127.0.0.2',
+    ready: async (effective) => { if (local && (effective.CAPTCHA_TYPE || '').split(',').includes('tianai')) await local.ensure() },
+    proxyProbe: req => ipSource.mode === 'trusted-proxy' && ipSource.diagnose(req).authenticatedProxy && ipSource.resolve(req) === '127.0.0.2',
     ipStatus: req => ({ source: ipSource.mode, ...ipSource.diagnose(req), currentIp: ipSource.resolve(req), matched: !!current.whitelist.matches(req) }),
-    testEngine: effective => createLoginMfa(effective, {...options, securityState: { usedProofs: securityState.usedProofs }}),
+    testEngine: effective => createLoginMfa(effective, { ...options, securityState: { usedProofs: securityState.usedProofs } }),
     tianaiMode: local ? 'managed' : 'external',
-    tianaiStatus:()=>local?{mode:'embedded',available:existsSync(jar)&&!!findJava(),running:local.running()}:{mode:'external',available:!!bootstrap.TIANAI_TOKEN||!!options.tianaiProvider},
-    activate: next => { guard.configure(next.env); current = next }
+    tianaiStatus: () => local ? { mode: 'embedded', available: existsSync(jar) && !!findJava(), running: local.running() } : { mode: 'external', available: !!bootstrap.TIANAI_TOKEN || !!options.tianaiProvider },
+    activate: (next) => {
+      guard.configure(next.env)
+      current = next
+    }
   }
   return {
     // Official Settings extension API (#43). Older hosts ignore this metadata.
     // Only advertise a page when the authenticated management routes exist.
-    ...(managedMode ? { settings: [{
-      id: 'captcha-plus',
-      title: { en: 'Login Security', zh: '登录安全' },
-      path: '/captcha-settings/'
-    }] } : {}),
-    ...(active ? { login: {
-      clientFile: fileURLToPath(new URL('form.js', import.meta.url)),
-      async challenge (req, res) {
-        // All public actions pass through the host's origin check.
-        res.set('Cache-Control', 'no-store')
-        if (current.whitelist.matches(req)) return res.json({ type:'none', ipWhitelisted:true })
-        const { mfa, env } = current
-        const key = browserKey(req)
-        if (req.body?.action === 'verify') {
-          const result = await mfa.verifyCaptchaPart(req, Date.now(), key)
-          const { status, ...data } = result
-          return res.status(status).json(data)
+    ...(managedMode
+      ? {
+          settings: [{
+            id: 'captcha-plus',
+            title: { en: 'Login Security', zh: '登录安全' },
+            path: '/captcha-settings/'
+          }]
         }
-        if (req.body?.retryPart !== undefined) return mfa.challenge(req, res, key)
-        if (req.body?.browser === true && !['none', ''].includes(env.CAPTCHA_TYPE || 'none')) {
-          const fresh = key || randomBytes(32).toString('hex')
-          res.cookie(cookie, fresh, { httpOnly: true, sameSite: 'strict', secure: req.headers.origin?.startsWith('https://') === true, path: base || '/', maxAge: 30 * 60 * 1000 })
-          return mfa.challenge(req, res, fresh)
+      : {}),
+    ...(active
+      ? {
+          login: {
+            clientFile: fileURLToPath(new URL('form.js', import.meta.url)),
+            async challenge(req, res) {
+              // All public actions pass through the host's origin check.
+              res.set('Cache-Control', 'no-store')
+              if (current.whitelist.matches(req)) return res.json({ type: 'none', ipWhitelisted: true })
+              const { mfa, env } = current
+              const key = browserKey(req)
+              if (req.body?.action === 'verify') {
+                const result = await mfa.verifyCaptchaPart(req, Date.now(), key)
+                const { status, ...data } = result
+                return res.status(status).json(data)
+              }
+              if (req.body?.retryPart !== undefined) return mfa.challenge(req, res, key)
+              if (req.body?.browser === true && !['none', ''].includes(env.CAPTCHA_TYPE || 'none')) {
+                const fresh = key || randomBytes(32).toString('hex')
+                res.cookie(cookie, fresh, { httpOnly: true, sameSite: 'strict', secure: req.headers.origin?.startsWith('https://') === true, path: base || '/', maxAge: 30 * 60 * 1000 })
+                return mfa.challenge(req, res, fresh)
+              }
+              return mfa.challenge(req, res)
+            },
+            async beforePassword(req, signal) {
+              const policy = current
+              const res = req.res
+              const attempt = guard.admit(req, ipSource.resolve(req))
+              if (attempt.retry) {
+                res.set('Retry-After', String(attempt.retry)).status(429).json({ error: attempt.reason })
+                return false
+              }
+              let completed = false
+              const finish = () => {
+                if (completed) return
+                completed = true
+                const failed = res.writableFinished && res.statusCode === 401
+                attempt.finish(failed)
+                try {
+                  if (failed) audit('login-failure')
+                  else if (res.writableFinished && res.statusCode === 200 && res.getHeader('Set-Cookie')) audit(requestPolicy.get(req)?.bypass ? 'login-whitelist-success' : 'login-success')
+                } catch { /* host owns session issuance */ }
+              }
+              res.once('finish', finish)
+              res.once('close', finish)
+              const bypass = req.body?.challengeId === undefined && req.body?.mfaAction === undefined && !!policy.whitelist.matches(req)
+              requestPolicy.set(req, { policy, bypass })
+              const { mfa } = policy
+              if (bypass) return !signal?.aborted
+              const ready = req.body?.challengeId !== undefined
+                ? mfa.hasPending(req, Date.now())
+                : await mfa.verifyCaptcha(req, Date.now(), browserKey(req))
+              if (req.body?.challengeId !== undefined && !ready) {
+                res.status(401).json({ error: 'mfa-expired' })
+              }
+              return ready === true && current === policy && !signal?.aborted
+            },
+            verify(req, res, signal) {
+              const { policy, bypass } = requestPolicy.get(req) || {}
+              if (policy !== current || signal?.aborted) return false
+              if (bypass) return !!policy.whitelist.matches(req)
+              const { mfa } = policy
+              if (req.body?.mfaAction !== undefined) return mfa.sendAlternativeEmail(req, res, Date.now())
+              if (req.body?.challengeId !== undefined) return mfa.verify(req, Date.now())
+              if (mfa.email || mfa.totp) return mfa.start(req, res, Date.now())
+              return true
+            }
+          }
         }
-        return mfa.challenge(req, res)
-      },
-      async beforePassword (req, signal) {
-        const policy = current
-        const res = req.res
-        const attempt = guard.admit(req, ipSource.resolve(req))
-        if (attempt.retry) {
-          res.set('Retry-After', String(attempt.retry)).status(429).json({error:attempt.reason})
-          return false
-        }
-        let completed = false
-        const finish = () => {
-          if (completed) return
-          completed = true
-          const failed = res.writableFinished && res.statusCode === 401
-          attempt.finish(failed)
-          try {
-            if (failed) audit('login-failure')
-            else if (res.writableFinished && res.statusCode === 200 && res.getHeader('Set-Cookie')) audit(requestPolicy.get(req)?.bypass ? 'login-whitelist-success' : 'login-success')
-          } catch { /* host owns session issuance */ }
-        }
-        res.once('finish', finish)
-        res.once('close', finish)
-        const bypass = req.body?.challengeId === undefined && req.body?.mfaAction === undefined && !!policy.whitelist.matches(req)
-        requestPolicy.set(req, { policy, bypass })
-        const { mfa } = policy
-        if (bypass) return !signal?.aborted
-        const ready = req.body?.challengeId !== undefined
-          ? mfa.hasPending(req, Date.now())
-          : await mfa.verifyCaptcha(req, Date.now(), browserKey(req))
-        if (req.body?.challengeId !== undefined && !ready) {
-          res.status(401).json({error:'mfa-expired'})
-        }
-        return ready === true && current === policy && !signal?.aborted
-      },
-      verify (req, res, signal) {
-        const { policy, bypass } = requestPolicy.get(req) || {}
-        if (policy !== current || signal?.aborted) return false
-        if (bypass) return !!policy.whitelist.matches(req)
-        const { mfa } = policy
-        if (req.body?.mfaAction !== undefined) return mfa.sendAlternativeEmail(req, res, Date.now())
-        if (req.body?.challengeId !== undefined) return mfa.verify(req, Date.now())
-        if (mfa.email || mfa.totp) return mfa.start(req, res, Date.now())
-        return true
-      }
-    } } : {}),
-    async appExtend (app, requireSession) {
+      : {}),
+    async appExtend(app, requireSession) {
       await runtime.ready(current.env)
       mountSettings(app, requireSession, bootstrap, runtime, options)
       // Only fixed public assets; no directory traversal or server files.
       if (!managedMode && !(current.env.CAPTCHA_TYPE || '').split(',').includes('tianai')) return
       for (const file of assets) {
         app.get('/api/login/captcha-assets/' + file, (req, res) => {
-          res.set('Cache-Control', 'no-store').set('Access-Control-Allow-Origin', '*').set('X-Content-Type-Options','nosniff')
-          if (file === 'frame.html') res.set('Content-Security-Policy', "sandbox allow-scripts; default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
+          res.set('Cache-Control', 'no-store').set('Access-Control-Allow-Origin', '*').set('X-Content-Type-Options', 'nosniff')
+          if (file === 'frame.html') res.set('Content-Security-Policy', 'sandbox allow-scripts; default-src \'none\'; script-src \'self\' \'wasm-unsafe-eval\'; style-src \'self\' \'unsafe-inline\'; img-src \'self\' data: blob:; worker-src blob:; connect-src \'none\'; base-uri \'none\'; form-action \'none\'; frame-ancestors \'self\'')
           res.sendFile(assetRoot + file)
         })
       }

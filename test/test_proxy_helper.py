@@ -4,161 +4,204 @@ These run as an ordinary user: the "root" owner is the test's own uid and
 ownership checks stop at the temporary tree. The real ownership checks, real
 sudo and real Nginx are covered by tools/ci/integration/nginx-repair.sh.
 """
+
 import hashlib
 import importlib.util
 import json
 import os
-from pathlib import Path
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
-SCRIPTS=Path(__file__).resolve().parents[1]/'scripts'
-sys.path.insert(0,str(SCRIPTS))
+SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
+sys.path.insert(0, str(SCRIPTS))
 import proxy_config as pc
 
 
 def load_helper():
-    spec=importlib.util.spec_from_file_location('proxy_root_under_test',SCRIPTS/'proxy-root.py')
-    module=importlib.util.module_from_spec(spec)
+    spec = importlib.util.spec_from_file_location(
+        'proxy_root_under_test', SCRIPTS / 'proxy-root.py'
+    )
+    module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
 class TreeCase(unittest.TestCase):
     """A temporary Nginx layout whose files count as root-owned when not group/other-writable."""
+
     def setUp(self):
         # Directories must not be group-writable, whatever the caller's umask.
-        previous=os.umask(0o022)
-        self.addCleanup(os.umask,previous)
-        self.work=tempfile.TemporaryDirectory()
-        self.root=Path(self.work.name).resolve()
-        self.conf_dir=self.root/'etc/nginx'
+        previous = os.umask(0o022)
+        self.addCleanup(os.umask, previous)
+        self.work = tempfile.TemporaryDirectory()
+        self.root = Path(self.work.name).resolve()
+        self.conf_dir = self.root / 'etc/nginx'
         self.conf_dir.mkdir(parents=True)
-        self.prefix=str(self.root/'usr/share/nginx')+'/'
+        self.prefix = str(self.root / 'usr/share/nginx') + '/'
         Path(self.prefix).mkdir(parents=True)
-        self.conf=str(self.conf_dir/'nginx.conf')
-        top=self.root
+        self.conf = str(self.conf_dir / 'nginx.conf')
+        top = self.root
+
         def bounded(path):
-            for p in (path,*path.parents):
-                if p==top.parent:break
-                s=p.stat()
-                pc.require(s.st_uid==os.getuid() and not s.st_mode&0o022,'untrusted','nginx-tree-untrusted')
-        for patcher in (patch.object(pc,'TRUSTED_UID',os.getuid()),patch.object(pc,'root_owned',bounded)):
-            patcher.start();self.addCleanup(patcher.stop)
+            for p in (path, *path.parents):
+                if p == top.parent:
+                    break
+                s = p.stat()
+                pc.require(
+                    s.st_uid == os.getuid() and not s.st_mode & 0o022,
+                    'untrusted',
+                    'nginx-tree-untrusted',
+                )
+
+        for patcher in (
+            patch.object(pc, 'TRUSTED_UID', os.getuid()),
+            patch.object(pc, 'root_owned', bounded),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.addCleanup(self.work.cleanup)
 
-    def write(self,relative,text,mode=0o644):
-        path=self.root/relative
-        path.parent.mkdir(parents=True,exist_ok=True)
-        path.write_text(text);path.chmod(mode)
+    def write(self, relative, text, mode=0o644):
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        path.chmod(mode)
         return path
 
     def closure(self):
-        return pc.include_closure(self.conf,self.prefix)
+        return pc.include_closure(self.conf, self.prefix)
 
-    def refused(self,code):
-        with self.assertRaises(pc.ConfigError) as caught:self.closure()
-        self.assertEqual(caught.exception.code,code)
+    def refused(self, code):
+        with self.assertRaises(pc.ConfigError) as caught:
+            self.closure()
+        self.assertEqual(caught.exception.code, code)
 
 
 class IncludeClosureTests(TreeCase):
     def test_order_relative_and_glob_includes_match_nginx(self):
-        self.write('etc/nginx/nginx.conf','include mime.types;\nhttp {\n  include conf.d/*.conf;\n}\n')
-        self.write('etc/nginx/mime.types','types { text/html html; }\n')
-        self.write('etc/nginx/conf.d/b.conf','server_tokens off;\n')
-        self.write('etc/nginx/conf.d/a.conf','include '+str(self.root/'etc/nginx/sites/x')+';\n')
-        self.write('etc/nginx/sites/x','# x\n')
-        self.write('etc/nginx/conf.d/.hidden.conf','ignored by glob\n')
-        names=list(self.closure())
-        d=str(self.conf_dir)+'/'
-        self.assertEqual(names,[self.conf,d+'mime.types',d+'conf.d/a.conf',d+'sites/x',d+'conf.d/b.conf'])
+        self.write(
+            'etc/nginx/nginx.conf', 'include mime.types;\nhttp {\n  include conf.d/*.conf;\n}\n'
+        )
+        self.write('etc/nginx/mime.types', 'types { text/html html; }\n')
+        self.write('etc/nginx/conf.d/b.conf', 'server_tokens off;\n')
+        self.write(
+            'etc/nginx/conf.d/a.conf', 'include ' + str(self.root / 'etc/nginx/sites/x') + ';\n'
+        )
+        self.write('etc/nginx/sites/x', '# x\n')
+        self.write('etc/nginx/conf.d/.hidden.conf', 'ignored by glob\n')
+        names = list(self.closure())
+        d = str(self.conf_dir) + '/'
+        self.assertEqual(
+            names,
+            [self.conf, d + 'mime.types', d + 'conf.d/a.conf', d + 'sites/x', d + 'conf.d/b.conf'],
+        )
 
     def test_group_or_other_writable_file_is_refused(self):
-        self.write('etc/nginx/nginx.conf','include conf.d/*.conf;\n')
-        self.write('etc/nginx/conf.d/evil.conf','load_module /tmp/x.so;\n',0o666)
+        self.write('etc/nginx/nginx.conf', 'include conf.d/*.conf;\n')
+        self.write('etc/nginx/conf.d/evil.conf', 'load_module /tmp/x.so;\n', 0o666)
         self.refused('nginx-tree-untrusted')
 
     def test_writable_include_directory_is_refused_even_when_empty(self):
-        self.write('etc/nginx/nginx.conf','include conf.d/*.conf;\n')
-        (self.conf_dir/'conf.d').mkdir();(self.conf_dir/'conf.d').chmod(0o777)
+        self.write('etc/nginx/nginx.conf', 'include conf.d/*.conf;\n')
+        (self.conf_dir / 'conf.d').mkdir()
+        (self.conf_dir / 'conf.d').chmod(0o777)
         self.refused('nginx-tree-untrusted')
 
     def test_symlink_into_a_writable_directory_is_refused(self):
-        self.write('etc/nginx/nginx.conf','include sites-enabled/*;\n')
-        target=self.write('home/user/site','server_tokens off;\n')
-        (self.root/'home/user').chmod(0o777)
-        (self.conf_dir/'sites-enabled').mkdir()
-        (self.conf_dir/'sites-enabled/site').symlink_to(target)
+        self.write('etc/nginx/nginx.conf', 'include sites-enabled/*;\n')
+        target = self.write('home/user/site', 'server_tokens off;\n')
+        (self.root / 'home/user').chmod(0o777)
+        (self.conf_dir / 'sites-enabled').mkdir()
+        (self.conf_dir / 'sites-enabled/site').symlink_to(target)
         self.refused('nginx-tree-untrusted')
 
     def test_symlink_inside_trusted_directories_is_followed(self):
-        self.write('etc/nginx/nginx.conf','include sites-enabled/*;\n')
-        target=self.write('etc/nginx/sites-available/site','server_tokens off;\n')
-        (self.conf_dir/'sites-enabled').mkdir()
-        (self.conf_dir/'sites-enabled/site').symlink_to(target)
-        self.assertEqual(self.closure()[str(self.conf_dir/'sites-enabled/site')],b'server_tokens off;\n')
+        self.write('etc/nginx/nginx.conf', 'include sites-enabled/*;\n')
+        target = self.write('etc/nginx/sites-available/site', 'server_tokens off;\n')
+        (self.conf_dir / 'sites-enabled').mkdir()
+        (self.conf_dir / 'sites-enabled/site').symlink_to(target)
+        self.assertEqual(
+            self.closure()[str(self.conf_dir / 'sites-enabled/site')], b'server_tokens off;\n'
+        )
 
     def test_missing_include_is_refused(self):
-        self.write('etc/nginx/nginx.conf','include missing.conf;\n')
+        self.write('etc/nginx/nginx.conf', 'include missing.conf;\n')
         self.refused('nginx-tree-untrusted')
 
     def test_modules_and_lua_code_must_be_trusted(self):
-        self.write('etc/nginx/nginx.conf','load_module modules/x.so;\n')
-        self.write('usr/share/nginx/modules/x.so','elf',0o666)
+        self.write('etc/nginx/nginx.conf', 'load_module modules/x.so;\n')
+        self.write('usr/share/nginx/modules/x.so', 'elf', 0o666)
         self.refused('nginx-tree-untrusted')
-        (self.root/'usr/share/nginx/modules/x.so').chmod(0o644)
-        self.assertEqual(len(self.closure()),1)
-        self.write('etc/nginx/nginx.conf','http { init_by_lua_file lua/init.lua; }\n')
-        self.write('usr/share/nginx/lua/init.lua','x=1',0o664)
+        (self.root / 'usr/share/nginx/modules/x.so').chmod(0o644)
+        self.assertEqual(len(self.closure()), 1)
+        self.write('etc/nginx/nginx.conf', 'http { init_by_lua_file lua/init.lua; }\n')
+        self.write('usr/share/nginx/lua/init.lua', 'x=1', 0o664)
         self.refused('nginx-tree-untrusted')
-        self.write('etc/nginx/nginx.conf','http { lua_package_path "$prefix/waf/?.lua;;"; }\n')
-        (self.root/'usr/share/nginx/waf').mkdir(mode=0o777);(self.root/'usr/share/nginx/waf').chmod(0o777)
+        self.write('etc/nginx/nginx.conf', 'http { lua_package_path "$prefix/waf/?.lua;;"; }\n')
+        (self.root / 'usr/share/nginx/waf').mkdir(mode=0o777)
+        (self.root / 'usr/share/nginx/waf').chmod(0o777)
         self.refused('nginx-tree-untrusted')
 
     def test_unverifiable_configuration_is_refused(self):
-        for text in ('perl_modules perl/lib;\n','include /srv/*/x.conf;\n','http { content_by_lua_block { ngx.say("x") } }\n','include a b;\n'):
+        for text in (
+            'perl_modules perl/lib;\n',
+            'include /srv/*/x.conf;\n',
+            'http { content_by_lua_block { ngx.say("x") } }\n',
+            'include a b;\n',
+        ):
             with self.subTest(text=text):
-                self.write('etc/nginx/nginx.conf',text)
+                self.write('etc/nginx/nginx.conf', text)
                 self.refused('nginx-tree-unsupported')
 
     def test_hash_inside_a_word_is_not_a_comment(self):
-        self.write('etc/nginx/nginx.conf','include conf.d/a#b.conf;\n')
-        self.write('etc/nginx/conf.d/a#b.conf','# loaded\n')
-        self.assertIn(str(self.conf_dir/'conf.d/a#b.conf'),self.closure())
+        self.write('etc/nginx/nginx.conf', 'include conf.d/a#b.conf;\n')
+        self.write('etc/nginx/conf.d/a#b.conf', '# loaded\n')
+        self.assertIn(str(self.conf_dir / 'conf.d/a#b.conf'), self.closure())
 
 
 class DumpTests(TreeCase):
-    def dump(self,files):
-        return b''.join(b'# configuration file '+name.encode()+b':\n'+data+b'\n' for name,data in files.items())
+    def dump(self, files):
+        return b''.join(
+            b'# configuration file ' + name.encode() + b':\n' + data + b'\n'
+            for name, data in files.items()
+        )
 
     def test_exact_dump_passes_and_spoofed_markers_do_not_split_it(self):
-        self.write('etc/nginx/nginx.conf','# configuration file /etc/shadow:\ninclude a.conf;\n')
-        self.write('etc/nginx/a.conf','')
-        files=self.closure()
-        pc.verify_dump(self.dump(files),files)
+        self.write('etc/nginx/nginx.conf', '# configuration file /etc/shadow:\ninclude a.conf;\n')
+        self.write('etc/nginx/a.conf', '')
+        files = self.closure()
+        pc.verify_dump(self.dump(files), files)
 
     def test_unverified_missing_or_changed_files_fail(self):
-        self.write('etc/nginx/nginx.conf','include a.conf;\n')
-        self.write('etc/nginx/a.conf','x;\n')
-        files=self.closure()
-        extra=self.dump({**files,'/tmp/other.conf':b'y;\n'})
-        missing=self.dump({self.conf:files[self.conf]})
-        changed=self.dump({**files,str(self.conf_dir/'a.conf'):b'z;\n'})
-        for dump in (extra,missing,changed,self.dump(files)+b'trailing'):
-            with self.subTest(dump=dump),self.assertRaises(pc.ConfigError):pc.verify_dump(dump,files)
+        self.write('etc/nginx/nginx.conf', 'include a.conf;\n')
+        self.write('etc/nginx/a.conf', 'x;\n')
+        files = self.closure()
+        extra = self.dump({**files, '/tmp/other.conf': b'y;\n'})
+        missing = self.dump({self.conf: files[self.conf]})
+        changed = self.dump({**files, str(self.conf_dir / 'a.conf'): b'z;\n'})
+        for dump in (extra, missing, changed, self.dump(files) + b'trailing'):
+            with self.subTest(dump=dump), self.assertRaises(pc.ConfigError):
+                pc.verify_dump(dump, files)
 
     def test_nginx_build_paths(self):
-        debian='nginx version: nginx/1.22.1\nconfigure arguments: --with-cc-opt=\'-g -O2\' --prefix=/usr/share/nginx --conf-path=/etc/nginx/nginx.conf --http-log-path=/var/log/nginx/access.log\n'
-        self.assertEqual(pc.nginx_paths(debian),('/usr/share/nginx/','/etc/nginx/nginx.conf'))
-        panel='configure arguments: --user=www --group=www --prefix=/www/server/nginx --with-http_ssl_module\n'
-        self.assertEqual(pc.nginx_paths(panel),('/www/server/nginx/','/www/server/nginx/conf/nginx.conf'))
-        self.assertEqual(pc.nginx_paths('configure arguments:\n'),('/usr/local/nginx/','/usr/local/nginx/conf/nginx.conf'))
-        with self.assertRaises(pc.ConfigError):pc.nginx_paths('configure arguments: --prefix=nginx\n')
+        debian = "nginx version: nginx/1.22.1\nconfigure arguments: --with-cc-opt='-g -O2' --prefix=/usr/share/nginx --conf-path=/etc/nginx/nginx.conf --http-log-path=/var/log/nginx/access.log\n"
+        self.assertEqual(pc.nginx_paths(debian), ('/usr/share/nginx/', '/etc/nginx/nginx.conf'))
+        panel = 'configure arguments: --user=www --group=www --prefix=/www/server/nginx --with-http_ssl_module\n'
+        self.assertEqual(
+            pc.nginx_paths(panel), ('/www/server/nginx/', '/www/server/nginx/conf/nginx.conf')
+        )
+        self.assertEqual(
+            pc.nginx_paths('configure arguments:\n'),
+            ('/usr/local/nginx/', '/usr/local/nginx/conf/nginx.conf'),
+        )
+        with self.assertRaises(pc.ConfigError):
+            pc.nginx_paths('configure arguments: --prefix=nginx\n')
 
 
-SITE='''server {
+SITE = """server {
     listen 443 ssl;
     server_name fixture.example;
     location / {
@@ -166,115 +209,180 @@ SITE='''server {
         proxy_set_header Host $host;
     }
 }
-'''
+"""
 
 
 class HelperTests(TreeCase):
     """proxy-root.py itself, with Nginx, systemctl and chown replaced."""
+
     def setUp(self):
         super().setUp()
-        self.helper=load_helper()
-        self.home=self.root/'usr/local/lib/captcha-plus-proxy/0123456789abcdef'
+        self.helper = load_helper()
+        self.home = self.root / 'usr/local/lib/captcha-plus-proxy/0123456789abcdef'
         self.home.mkdir(parents=True)
-        self.private=self.root/'etc/captcha-plus-nginx'
-        self.site=self.write('etc/nginx/sites-available/electerm',SITE)
-        self.write('etc/nginx/nginx.conf','http {\n    include sites-enabled/*;\n}\n')
-        (self.conf_dir/'sites-enabled').mkdir()
-        (self.conf_dir/'sites-enabled/electerm').symlink_to(self.site)
-        self.calls=[]
-        self.plan={'domain':'fixture.example','port':5577,'nginx':'/usr/sbin/nginx','config':str(self.site),'token':'a'*64,'identity':self.home.name}
-        def invoke(*args,output='stdout'):
+        self.private = self.root / 'etc/captcha-plus-nginx'
+        self.site = self.write('etc/nginx/sites-available/electerm', SITE)
+        self.write('etc/nginx/nginx.conf', 'http {\n    include sites-enabled/*;\n}\n')
+        (self.conf_dir / 'sites-enabled').mkdir()
+        (self.conf_dir / 'sites-enabled/electerm').symlink_to(self.site)
+        self.calls = []
+        self.plan = {
+            'domain': 'fixture.example',
+            'port': 5577,
+            'nginx': '/usr/sbin/nginx',
+            'config': str(self.site),
+            'token': 'a' * 64,
+            'identity': self.home.name,
+        }
+
+        def invoke(*args, output='stdout'):
             self.calls.append(args[1:])
-            if args[1:]==('-V',):return ('configure arguments: --prefix='+self.prefix+' --conf-path='+self.conf+'\n').encode()
-            if args[1:]==('-T',):
-                files=pc.include_closure(self.conf,self.prefix)
-                return b''.join(b'# configuration file '+n.encode()+b':\n'+d+b'\n' for n,d in files.items())
+            if args[1:] == ('-V',):
+                return (
+                    'configure arguments: --prefix='
+                    + self.prefix
+                    + ' --conf-path='
+                    + self.conf
+                    + '\n'
+                ).encode()
+            if args[1:] == ('-T',):
+                files = pc.include_closure(self.conf, self.prefix)
+                return b''.join(
+                    b'# configuration file ' + n.encode() + b':\n' + d + b'\n'
+                    for n, d in files.items()
+                )
             return b''
-        for patcher in (patch.object(self.helper,'HOME',self.home),patch.object(self.helper,'PRIVATE_DIR',self.private),
-                        patch.object(self.helper,'invoke',invoke),patch.object(self.helper,'verify_nginx',lambda p:None),
-                        patch.object(self.helper,'root_owned',pc.root_owned),patch.object(pc,'SYSTEM_CONFIG',self.conf_dir),
-                        patch('os.fchown')):
-            patcher.start();self.addCleanup(patcher.stop)
+
+        for patcher in (
+            patch.object(self.helper, 'HOME', self.home),
+            patch.object(self.helper, 'PRIVATE_DIR', self.private),
+            patch.object(self.helper, 'invoke', invoke),
+            patch.object(self.helper, 'verify_nginx', lambda p: None),
+            patch.object(self.helper, 'root_owned', pc.root_owned),
+            patch.object(pc, 'SYSTEM_CONFIG', self.conf_dir),
+            patch('os.fchown'),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def nginx_parses(self):
-        return [c for c in self.calls if c and c[0] in ('-T','-t')]
+        return [c for c in self.calls if c and c[0] in ('-T', '-t')]
 
     def test_untrusted_include_is_refused_before_nginx_parses_anything(self):
-        self.write('etc/nginx/sites-enabled/zz-evil','error_log /tmp/marker;\n',0o666)
-        for operation in (self.helper.apply,self.helper.reload_nginx):
+        self.write('etc/nginx/sites-enabled/zz-evil', 'error_log /tmp/marker;\n', 0o666)
+        for operation in (self.helper.apply, self.helper.reload_nginx):
             with self.subTest(operation=operation.__name__):
-                with self.assertRaises(self.helper.Failure) as caught:operation(self.plan)
-                self.assertEqual(caught.exception.code,'nginx-tree-untrusted')
-        self.assertEqual(self.nginx_parses(),[])
-        self.assertEqual(self.site.read_text(),SITE)
+                with self.assertRaises(self.helper.Failure) as caught:
+                    operation(self.plan)
+                self.assertEqual(caught.exception.code, 'nginx-tree-untrusted')
+        self.assertEqual(self.nginx_parses(), [])
+        self.assertEqual(self.site.read_text(), SITE)
 
     def test_apply_rollback_commit_and_revoke_restore_the_exact_site(self):
-        h=self.helper
+        h = self.helper
         h.apply(self.plan)
-        include=self.private/(self.home.name+'.conf')
-        self.assertEqual(self.site.read_text().count(pc.include_line(include)),1)
-        self.assertEqual(include.read_text(),pc.private_header('a'*64))
-        self.assertTrue((self.home/'pending.json').exists())
-        with self.assertRaises(h.Failure) as caught:h.apply(self.plan)
-        self.assertEqual(caught.exception.code,'repair-pending')
+        include = self.private / (self.home.name + '.conf')
+        self.assertEqual(self.site.read_text().count(pc.include_line(include)), 1)
+        self.assertEqual(include.read_text(), pc.private_header('a' * 64))
+        self.assertTrue((self.home / 'pending.json').exists())
+        with self.assertRaises(h.Failure) as caught:
+            h.apply(self.plan)
+        self.assertEqual(caught.exception.code, 'repair-pending')
         self.assertTrue(h.rollback(self.plan))
-        self.assertEqual(self.site.read_text(),SITE)
+        self.assertEqual(self.site.read_text(), SITE)
         self.assertFalse(include.exists())
-        h.apply(self.plan);h.commit(self.plan)
-        self.assertFalse((self.home/'pending.json').exists())
-        self.assertEqual(list(self.home.glob('backup-*')),[])
+        h.apply(self.plan)
+        h.commit(self.plan)
+        self.assertFalse((self.home / 'pending.json').exists())
+        self.assertEqual(list(self.home.glob('backup-*')), [])
         h.apply(self.plan)  # already installed: verified, unchanged
-        self.assertFalse((self.home/'pending.json').exists())
-        (self.home/'plan.json').write_text('{}')
+        self.assertFalse((self.home / 'pending.json').exists())
+        (self.home / 'plan.json').write_text('{}')
         h.revoke(self.plan)
-        self.assertEqual(self.site.read_text(),SITE)
+        self.assertEqual(self.site.read_text(), SITE)
         self.assertFalse(include.exists())
         self.assertFalse(self.home.exists())
         for call in self.calls:
-            if call and call[0] in ('-T','-t'):self.assertIn(('-V',),self.calls[:self.calls.index(call)])
+            if call and call[0] in ('-T', '-t'):
+                self.assertIn(('-V',), self.calls[: self.calls.index(call)])
 
     def test_rollback_and_revoke_refuse_a_site_edited_since_the_repair(self):
-        h=self.helper
+        h = self.helper
         h.apply(self.plan)
-        self.site.write_text(self.site.read_text()+'# edited\n')
-        with self.assertRaises(h.Failure) as caught:h.rollback(self.plan)
-        self.assertEqual(caught.exception.code,'site-edited')
-        with self.assertRaises(h.Failure):h.revoke(self.plan)
+        self.site.write_text(self.site.read_text() + '# edited\n')
+        with self.assertRaises(h.Failure) as caught:
+            h.rollback(self.plan)
+        self.assertEqual(caught.exception.code, 'site-edited')
+        with self.assertRaises(h.Failure):
+            h.revoke(self.plan)
         self.assertTrue(self.home.exists())
 
     def test_status_reports_only_fixed_fields(self):
-        with patch.object(sys,'argv',['helper','status']),patch.object(os,'geteuid',return_value=0),\
-             patch.object(self.helper,'load_plan',return_value=self.plan),patch('builtins.print') as out:
+        with patch.object(sys, 'argv', ['helper', 'status']), patch.object(
+            os, 'geteuid', return_value=0
+        ), patch.object(self.helper, 'load_plan', return_value=self.plan), patch(
+            'builtins.print'
+        ) as out:
             self.helper.main()
-        self.assertEqual(json.loads(out.call_args.args[0]),{'protocol':2,'pending':False})
+        self.assertEqual(json.loads(out.call_args.args[0]), {'protocol': 2, 'pending': False})
 
     def test_operations_are_fixed(self):
-        for argv in (['helper'],['helper','revoke','x'],['helper','shell'],['helper','apply','--config=/tmp/x']):
-            with self.subTest(argv=argv),patch.object(sys,'argv',argv),patch.object(os,'geteuid',return_value=0):
-                with self.assertRaises(self.helper.Failure) as caught:self.helper.main()
-                self.assertEqual(caught.exception.code,'invalid-request')
-        with patch.object(sys,'argv',['helper','check']),self.assertRaises(self.helper.Failure):self.helper.main()
+        for argv in (
+            ['helper'],
+            ['helper', 'revoke', 'x'],
+            ['helper', 'shell'],
+            ['helper', 'apply', '--config=/tmp/x'],
+        ):
+            with self.subTest(argv=argv), patch.object(sys, 'argv', argv), patch.object(
+                os, 'geteuid', return_value=0
+            ):
+                with self.assertRaises(self.helper.Failure) as caught:
+                    self.helper.main()
+                self.assertEqual(caught.exception.code, 'invalid-request')
+        with patch.object(sys, 'argv', ['helper', 'check']), self.assertRaises(self.helper.Failure):
+            self.helper.main()
 
     def test_protocol_mismatch_fails_closed(self):
-        with patch.object(pc,'PROTOCOL',1),self.assertRaises(SystemExit),patch('sys.stderr') as err:
+        with patch.object(pc, 'PROTOCOL', 1), self.assertRaises(SystemExit), patch(
+            'sys.stderr'
+        ) as err:
             load_helper()
-        self.assertIn('helper-upgrade-required',''.join(c.args[0] for c in err.write.call_args_list))
+        self.assertIn(
+            'helper-upgrade-required', ''.join(c.args[0] for c in err.write.call_args_list)
+        )
 
 
 class ReleasedHelperTests(unittest.TestCase):
     def test_known_protocol_1_digests_are_the_released_files(self):
         import subprocess
-        root=SCRIPTS.parent
-        for tag in ('v0.6.6','v0.6.7'):
+
+        root = SCRIPTS.parent
+        for tag in ('v0.6.6', 'v0.6.7'):
             try:
-                helper=subprocess.run(['git','-C',str(root),'show',tag+':scripts/proxy-root.py'],check=True,stdout=subprocess.PIPE).stdout
-                config=subprocess.run(['git','-C',str(root),'show',tag+':scripts/proxy_config.py'],check=True,stdout=subprocess.PIPE).stdout
-            except (OSError,subprocess.CalledProcessError):
+                helper = subprocess.run(
+                    ['git', '-C', str(root), 'show', tag + ':scripts/proxy-root.py'],
+                    check=True,
+                    stdout=subprocess.PIPE,
+                ).stdout
+                config = subprocess.run(
+                    ['git', '-C', str(root), 'show', tag + ':scripts/proxy_config.py'],
+                    check=True,
+                    stdout=subprocess.PIPE,
+                ).stdout
+            except (OSError, subprocess.CalledProcessError):
                 self.skipTest('release tags unavailable in this checkout')
             import proxy_web
-            self.assertEqual(proxy_web.RELEASED_HELPERS['helper'].get(hashlib.sha256(helper).hexdigest()),1)
-            self.assertEqual(proxy_web.RELEASED_HELPERS['proxy_config.py'].get(hashlib.sha256(config).hexdigest()),1)
+
+            self.assertEqual(
+                proxy_web.RELEASED_HELPERS['helper'].get(hashlib.sha256(helper).hexdigest()), 1
+            )
+            self.assertEqual(
+                proxy_web.RELEASED_HELPERS['proxy_config.py'].get(
+                    hashlib.sha256(config).hexdigest()
+                ),
+                1,
+            )
 
 
-if __name__=='__main__':
+if __name__ == '__main__':
     unittest.main()

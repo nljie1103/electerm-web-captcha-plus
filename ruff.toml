@@ -1,0 +1,35 @@
+# Ruff lint and format settings for the Python installer, host jobs, tests and
+# tooling. CI runs the pinned image named in .github/workflows/ci.yml:
+#   ruff check . && ruff format --check .
+# The installer runs on the target server's system Python, so keep the code
+# compatible with Python 3.8.
+target-version = "py38"
+line-length = 100
+extend-exclude = ["tools/legacy"]
+# Respect exclusions even when an editor passes a file path explicitly.
+force-exclude = true
+
+[format]
+quote-style = "single"
+# The root helper runs as root on hosts that installed it, and its released
+# digests are recorded in RELEASED_HELPERS. Reformatting would change what
+# hosts run without a functional reason, so it keeps its layout until its
+# next deliberate change (see "Privileged code" in AGENTS.md).
+exclude = ["scripts/proxy-root.py", "scripts/proxy_config.py"]
+
+[lint]
+select = ["E", "W", "F", "B", "UP", "I", "SIM"]
+ignore = [
+  # The formatter wraps code; long string literals (messages, prompts) stay whole.
+  "E501",
+  # Python 3.8 has no parenthesized context managers, so nested `with` blocks
+  # read better than one long combined statement.
+  "SIM117",
+]
+
+[lint.per-file-ignores]
+# Same reason as the format exclusion: correctness rules only.
+"scripts/proxy-root.py" = ["E501", "E701", "E702", "F401", "I001", "SIM105", "UP"]
+"scripts/proxy_config.py" = ["E501", "E701", "E702", "I001", "UP"]
+# Tests put scripts/ on sys.path before importing the modules under test.
+"test/*.py" = ["E402"]

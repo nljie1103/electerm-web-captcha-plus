@@ -1,3 +1,6 @@
+import sys
+sys.exit('Archived Electerm Web Plus synchronization tool. It must not be run: '
+         'the current runtime sources are authoritative. See tools/legacy/README.md.')
 from pathlib import Path
 import subprocess,sys,tempfile,shutil
 base=Path(__file__).resolve().parent.parent

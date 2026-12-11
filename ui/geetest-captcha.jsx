@@ -2,7 +2,7 @@ import React from './host.js'
 import { useEffect, useRef } from './host.js'
 
 let loadingSdk
-function loadSdk () {
+function loadSdk() {
   window.__plusNativeCaptchaLoaded = true
   if (typeof window.initGeetest4 === 'function') return Promise.resolve(window.initGeetest4)
   if (loadingSdk) return loadingSdk
@@ -23,11 +23,14 @@ function loadSdk () {
       resolve(window.initGeetest4)
     }
     document.head.appendChild(script)
-  }).catch(err => { loadingSdk = null; throw err })
+  }).catch((err) => {
+    loadingSdk = null
+    throw err
+  })
   return loadingSdk
 }
 
-export default function GeeTestCaptcha ({ challenge, lang, disabled, onProof, onError }) {
+export default function GeeTestCaptcha({ challenge, lang, disabled, onProof, onError }) {
   const root = useRef(null)
   const callbacks = useRef({ onProof, onError })
   callbacks.current = { onProof, onError }
@@ -42,9 +45,9 @@ export default function GeeTestCaptcha ({ challenge, lang, disabled, onProof, on
       callbacks.current.onError('challenge-error')
     }
     const timer = setTimeout(fail, 20000)
-    loadSdk().then(init => {
+    loadSdk().then((init) => {
       if (disposed || settled || !root.current) return
-      init({ captchaId: challenge.captchaId, product: 'popup', protocol: 'https://', language: lang === 'zh' ? 'zho' : 'eng' }, captcha => {
+      init({ captchaId: challenge.captchaId, product: 'popup', protocol: 'https://', language: lang === 'zh' ? 'zho' : 'eng' }, (captcha) => {
         if (disposed || settled) {
           captcha.destroy?.()
           return
@@ -73,11 +76,13 @@ export default function GeeTestCaptcha ({ challenge, lang, disabled, onProof, on
     return () => {
       disposed = true
       clearTimeout(timer)
-      try { widget?.destroy?.() } catch { /* already disposed */ }
+      try {
+        widget?.destroy?.()
+      } catch { /* already disposed */ }
     }
   }, [challenge, lang])
   return (
-    <div className='plus-geetest-native' inert={disabled ? true : undefined}>
+    <div className="plus-geetest-native" inert={disabled ? true : undefined}>
       <div ref={root} />
     </div>
   )

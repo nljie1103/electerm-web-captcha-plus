@@ -1,12 +1,11 @@
 import React from './host.js'
 import CaptchaStatus from './captcha-status.jsx'
 import { useEffect, useMemo, useRef, useState } from './host.js'
-import { Button } from './host.js'
-import { CheckCircleOutlined, SafetyOutlined, CloseOutlined } from './icons.jsx'
+import { CheckCircleOutlined } from './icons.jsx'
 import { assetUrl } from './host.js'
 
 // Tianai uses a fixed local asset frame; commercial SDKs use native components.
-export default function CloudCaptcha ({ challenge, lang, disabled, onProof, onError, verified, refreshLabel, onRefresh }) {
+export default function CloudCaptcha({ challenge, lang, disabled, onProof, onError, verified, onRefresh }) {
   const frame = useRef(null)
   const nonce = useMemo(() => Array.from(window.crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join(''), [challenge.id])
   const [failed, setFailed] = useState(false)
@@ -19,7 +18,7 @@ export default function CloudCaptcha ({ challenge, lang, disabled, onProof, onEr
     setFailed(false)
     setLoading(local)
     setOpened(false)
-    const receive = event => {
+    const receive = (event) => {
       if (event.source !== frame.current?.contentWindow || event.origin !== 'null' || event.data?.nonce !== nonce) return
       if (event.data.kind === 'refresh' && local) {
         handlers.current.onRefresh()
@@ -50,12 +49,14 @@ export default function CloudCaptcha ({ challenge, lang, disabled, onProof, onEr
   }, [nonce, local])
   useEffect(() => {
     if (!opened) return
-    const close = event => { if (event.key === 'Escape') setOpened(false) }
+    const close = (event) => {
+      if (event.key === 'Escape') setOpened(false)
+    }
     window.addEventListener('keydown', close)
     return () => window.removeEventListener('keydown', close)
   }, [opened])
-  if (failed) return <CaptchaStatus type={challenge.type} lang={lang} state='failed' disabled={disabled} onClick={onRefresh} />
-  if (verified) return <span className='plus-captcha-complete' role='status'><CheckCircleOutlined /> {lang === 'zh' ? '验证数据已提交' : 'Verification data submitted'}</span>
-  if (local) return <div className='plus-tianai-widget'>{loading && <CaptchaStatus type='tianai' lang={lang} state='loading' />}<iframe className='plus-tianai-inline' ref={frame} title={lang === 'zh' ? '天爱验证码' : 'Tianai CAPTCHA'} sandbox='allow-scripts' src={assetUrl('frame.html')} onLoad={() => frame.current?.contentWindow?.postMessage({kind:'tianai-init',nonce,language:lang,challenge:challenge.challenge},'*')} inert={disabled ? true : undefined} /></div>
+  if (failed) return <CaptchaStatus type={challenge.type} lang={lang} state="failed" disabled={disabled} onClick={onRefresh} />
+  if (verified) return <span className="plus-captcha-complete" role="status"><CheckCircleOutlined /> {lang === 'zh' ? '验证数据已提交' : 'Verification data submitted'}</span>
+  if (local) return <div className="plus-tianai-widget">{loading && <CaptchaStatus type="tianai" lang={lang} state="loading" />}<iframe className="plus-tianai-inline" ref={frame} title={lang === 'zh' ? '天爱验证码' : 'Tianai CAPTCHA'} sandbox="allow-scripts" src={assetUrl('frame.html')} onLoad={() => frame.current?.contentWindow?.postMessage({ kind: 'tianai-init', nonce, language: lang, challenge: challenge.challenge }, '*')} inert={disabled ? true : undefined} /></div>
   return null // Other providers use their native components.
 }

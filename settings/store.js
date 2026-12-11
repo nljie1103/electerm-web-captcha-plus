@@ -16,14 +16,42 @@ const aad = Buffer.from('electerm-web-captcha-plus/security-settings/v1')
 const secretFields = new Set(['SMTP_PASS', 'TOTP_SECRET', 'TENCENT_SECRET_KEY', 'TENCENT_SECRET_ID', 'TENCENT_APP_SECRET', 'GEETEST_KEY', 'TURNSTILE_SECRET_KEY', 'HCAPTCHA_SECRET_KEY', 'RECAPTCHA_API_KEY'])
 const fields = new Set([
   ...Object.keys(loginGuardDefaults),
-  'ENABLE_IP_WHITELIST', 'IP_WHITELIST', 'CAPTCHA_TYPE', 'ENABLE_EMAIL_2FA', 'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER',
-  'SMTP_PASS', 'SMTP_FROM', 'AUTH_EMAIL', 'ENABLE_TOTP', 'TOTP_SECRET',
-  'TENCENT_REGION', 'TENCENT_APP_ID', 'TENCENT_SECRET_ID', 'TENCENT_SECRET_KEY', 'TENCENT_APP_SECRET',
-  'GEETEST_ID', 'GEETEST_KEY', 'TIANAI_TYPE', 'TIANAI_MODE', 'MFA_MODE', 'TURNSTILE_SITE_KEY', 'TURNSTILE_SECRET_KEY', 'TURNSTILE_HOSTNAME', 'HCAPTCHA_SITE_KEY', 'HCAPTCHA_SECRET_KEY', 'RECAPTCHA_PROJECT_ID', 'RECAPTCHA_SITE_KEY', 'RECAPTCHA_API_KEY', 'RECAPTCHA_HOSTNAME', 'RECAPTCHA_MIN_SCORE'
+  'ENABLE_IP_WHITELIST',
+  'IP_WHITELIST',
+  'CAPTCHA_TYPE',
+  'ENABLE_EMAIL_2FA',
+  'SMTP_HOST',
+  'SMTP_PORT',
+  'SMTP_USER',
+  'SMTP_PASS',
+  'SMTP_FROM',
+  'AUTH_EMAIL',
+  'ENABLE_TOTP',
+  'TOTP_SECRET',
+  'TENCENT_REGION',
+  'TENCENT_APP_ID',
+  'TENCENT_SECRET_ID',
+  'TENCENT_SECRET_KEY',
+  'TENCENT_APP_SECRET',
+  'GEETEST_ID',
+  'GEETEST_KEY',
+  'TIANAI_TYPE',
+  'TIANAI_MODE',
+  'MFA_MODE',
+  'TURNSTILE_SITE_KEY',
+  'TURNSTILE_SECRET_KEY',
+  'TURNSTILE_HOSTNAME',
+  'HCAPTCHA_SITE_KEY',
+  'HCAPTCHA_SECRET_KEY',
+  'RECAPTCHA_PROJECT_ID',
+  'RECAPTCHA_SITE_KEY',
+  'RECAPTCHA_API_KEY',
+  'RECAPTCHA_HOSTNAME',
+  'RECAPTCHA_MIN_SCORE'
 ])
 export const managedSecurityFields = Object.freeze([...fields])
 
-export function validate (value) {
+export function validate(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Invalid settings')
   for (const [key, v] of Object.entries(value)) {
     if (!fields.has(key) || typeof v !== 'string' || v.length > 4096 || [0, 10, 13].some(code => v.includes(String.fromCharCode(code)))) {
@@ -42,14 +70,14 @@ export function validate (value) {
   }
 }
 
-function privatePath (path, directory = false) {
+function privatePath(path, directory = false) {
   const stat = lstatSync(path)
   if ((directory ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1) || (stat.mode & 0o077) !== 0) {
     throw new Error('Security store requires private non-symlink paths')
   }
 }
 
-export function openSecurityStore (directory, { validateEffective } = {}) {
+export function openSecurityStore(directory, { validateEffective } = {}) {
   const dir = resolve(directory)
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 })
   privatePath(dir, true)
@@ -68,7 +96,9 @@ export function openSecurityStore (directory, { validateEffective } = {}) {
   const key = readFileSync(keyPath)
   if (key.length !== 32) throw new Error('Invalid security store key')
   if (!existsSync(dbPath)) {
-    try { writeFileSync(dbPath, '', { flag: 'wx', mode: 0o600 }) } catch (err) {
+    try {
+      writeFileSync(dbPath, '', { flag: 'wx', mode: 0o600 })
+    } catch (err) {
       if (err.code !== 'EEXIST') throw err
     }
   }
@@ -85,7 +115,7 @@ export function openSecurityStore (directory, { validateEffective } = {}) {
     const consumeRecovery = db.prepare('DELETE FROM recovery_codes WHERE digest=?')
     const countRecovery = db.prepare('SELECT COUNT(*) AS count FROM recovery_codes')
     const recordTotpStep = db.prepare('INSERT INTO admin_totp_steps(identity,step) VALUES(?,?) ON CONFLICT(identity) DO UPDATE SET step=excluded.step WHERE excluded.step > admin_totp_steps.step')
-    function consumeTotpStep (secret, step) {
+    function consumeTotpStep(secret, step) {
       if (typeof secret !== 'string' || !Number.isSafeInteger(step) || step < 0) return false
       const canonical = secret.toUpperCase().replace(/=+$/, '')
       if (!/^[A-Z2-7]+$/.test(canonical) || canonical.length < 32 || canonical.length > 4096) return false
@@ -95,12 +125,12 @@ export function openSecurityStore (directory, { validateEffective } = {}) {
     const addAudit = db.prepare('INSERT INTO security_audit(at,event,revision) VALUES (?,?,?)')
     const trimAudit = db.prepare('DELETE FROM security_audit WHERE seq <= (SELECT MAX(seq) FROM security_audit) - ?')
     const getAudit = db.prepare('SELECT seq,at,event,revision FROM security_audit WHERE seq < ? ORDER BY seq DESC LIMIT ?')
-    function appendAudit (event, revision) {
+    function appendAudit(event, revision) {
       if (!auditEvents.has(event) || !Number.isSafeInteger(revision) || revision < 0) throw new TypeError('Invalid audit event')
       addAudit.run(Date.now(), event, revision)
       trimAudit.run(maxAuditEntries)
     }
-    function recordAudit (event, revision) {
+    function recordAudit(event, revision) {
       db.exec('BEGIN IMMEDIATE')
       try {
         appendAudit(event, revision)
@@ -110,18 +140,18 @@ export function openSecurityStore (directory, { validateEffective } = {}) {
         throw err
       }
     }
-    function listAudit (before = Number.MAX_SAFE_INTEGER, limit = 50) {
+    function listAudit(before = Number.MAX_SAFE_INTEGER, limit = 50) {
       if (!Number.isSafeInteger(before) || before < 1 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new TypeError('Invalid audit page')
       return getAudit.all(before, limit)
     }
-    const encrypt = value => {
+    const encrypt = (value) => {
       const nonce = randomBytes(12)
       const cipher = createCipheriv('aes-256-gcm', key, nonce)
       cipher.setAAD(aad)
       const ciphertext = Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()])
       return Buffer.concat([nonce, cipher.getAuthTag(), ciphertext])
     }
-    const decrypt = data => {
+    const decrypt = (data) => {
       const blob = Buffer.from(data)
       const decipher = createDecipheriv('aes-256-gcm', key, blob.subarray(0, 12))
       decipher.setAAD(aad)
@@ -130,15 +160,15 @@ export function openSecurityStore (directory, { validateEffective } = {}) {
       validate(value)
       return value
     }
-    function read () {
+    function read() {
       const row = get.get()
       return row ? { revision: row.revision, value: decrypt(row.data) } : { revision: 0, value: {} }
     }
-    function readPrevious () {
+    function readPrevious() {
       const row = previous.get()
       return row ? decrypt(row.data) : null
     }
-    function publicSettings ({ revision, value } = read()) {
+    function publicSettings({ revision, value } = read()) {
       const settings = {}
       const configuredSecrets = {}
       for (const [field, v] of Object.entries(value)) {
@@ -147,7 +177,7 @@ export function openSecurityStore (directory, { validateEffective } = {}) {
       }
       return { revision, settings, configuredSecrets }
     }
-    function update (expectedRevision, patch, restore = false) {
+    function update(expectedRevision, patch, restore = false) {
       if (!restore) validate(patch)
       if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw new TypeError('Invalid revision')
       db.exec('BEGIN IMMEDIATE')
@@ -170,7 +200,7 @@ export function openSecurityStore (directory, { validateEffective } = {}) {
         throw err
       }
     }
-    function generateRecoveryCodes (expectedRevision, secret) {
+    function generateRecoveryCodes(expectedRevision, secret) {
       if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || typeof secret !== 'string' || !secret) throw new TypeError('Invalid recovery configuration')
       db.exec('BEGIN IMMEDIATE')
       try {
@@ -186,7 +216,7 @@ export function openSecurityStore (directory, { validateEffective } = {}) {
         throw err
       }
     }
-    function consumeRecoveryCode (secret, code) {
+    function consumeRecoveryCode(secret, code) {
       if (typeof secret !== 'string' || !secret || !validRecoveryCode(code)) return false
       db.exec('BEGIN IMMEDIATE')
       try {

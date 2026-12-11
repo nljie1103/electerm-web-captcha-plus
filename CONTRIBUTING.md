@@ -1,0 +1,67 @@
+# 参与贡献 · Contributing
+
+**简体中文** · [English](#english)
+
+感谢你愿意改进 Electerm Web CAPTCHA Plus。本项目是官方 Electerm Web 的独立登录安全扩展，任何改动都不得削弱现有的安全边界。完整的工程、测试与发布规范见 [AGENTS.md](AGENTS.md)，本文只是入门摘要。
+
+## 开始之前
+
+- 安全漏洞请按 [SECURITY.md](SECURITY.md) 私密报告，不要提交公开的复现代码。
+- 较大的改动请先说明动机与方案。保持官方扩展接口（`login`、`settings`、`appExtend`），不修改宿主认证代码；宿主缺少的能力应向[上游](https://github.com/electerm/electerm-web)提议，参见 [docs/host-extension-api.md](docs/host-extension-api.md)。
+- 阅读 [架构说明](docs/architecture.zh-CN.md)，了解模块边界与特权模型。
+
+## 开发环境
+
+需要 Node.js 24+、npm、Python 3.11+（安装器本身兼容服务器上的 Python 3.8+）；浏览器测试另需 Chromium 与 OpenSSL，天爱运行测试需要 Java 21+，集成测试需要可运行特权容器的 Docker。
+
+```bash
+npm ci --include=dev
+npm run build
+npm ci --prefix tools/lint && npm run lint      # ESLint；`npm run lint -- --fix` 自动整理格式
+ruff check . && ruff format --check .           # Ruff 0.17.7（或使用 AGENTS.md 中的固定镜像）
+npm test                     # 需要 ELECTERM_WEB_DIR 指向已构建的兼容宿主
+npm run test:installer
+npm run test:browser
+npm run test:runtime
+tools/ci/integration/run.sh all   # 一次性容器中的真实 systemd/sudo/Nginx/Docker
+```
+
+宿主基线与准备方式见 `tools/ci/prepare-host.sh`。不要在自己的服务器上直接运行 systemd、sudoers、Nginx 或 Docker 相关的破坏性测试，只在一次性容器或 CI 中运行。
+
+## 代码要求
+
+- 每个修复与功能都配回归测试，尽可能先写会失败的测试。
+- 提交前通过 ESLint（`npm run lint`）、Ruff 与 ShellCheck；不要为了通过检查而放宽断言或规则。纯格式调整单独提交，不与功能改动混在一起。
+- 新增或修改配置字段时，同时更新校验规则、默认值、`.env.example` 与文档（参见架构说明中的“配置字段”）。
+- 改动 `scripts/proxy-root.py` 或 `scripts/proxy_config.py` 会改变主机上以 root 运行的代码，必须遵守 AGENTS.md 中“特权代码”一节，包括记录已发布修复器的摘要和协议版本规则。
+- 说明文档以简体中文为主，`README_en.md` 等英文文档须保持完整对应。
+- 不提交 `node_modules`、`.env`、密钥、数据库、备份或构建产物。
+
+## 提交与发布
+
+日常开发在 `dev/vX.Y.Z` 分支进行；每个版本在 `main` 上只有一个提交，标题为 `vX.Y.Z 中文变更摘要`，只有通过全部必需检查的提交才会发布。外部贡献的拉取请求会在合入版本时被压缩，并在提交说明中保留作者署名。
+
+<a id="english"></a>
+
+## Before you start
+
+- Report security vulnerabilities privately as described in [SECURITY.md](SECURITY.md); never open a public reproduction.
+- Discuss larger changes first. Keep the official extension contracts (`login`, `settings`, `appExtend`) and never patch host authentication; propose missing host capabilities [upstream](https://github.com/electerm/electerm-web) (see [docs/host-extension-api.md](docs/host-extension-api.md)).
+- Read the [architecture overview](docs/architecture.md) for module boundaries and the privilege model.
+
+## Development setup
+
+You need Node.js 24+, npm and Python 3.11+ (the installer itself supports the server's Python 3.8+); the browser tests also need Chromium and OpenSSL, the Tianai runtime test Java 21+, and the integration tests Docker with privileged containers. The commands are the same as in the Chinese section above; lint tooling installs separately with `npm ci --prefix tools/lint`. Run destructive systemd, sudoers, Nginx or Docker tests only in the disposable integration containers or in CI, never on a server you care about.
+
+## Code requirements
+
+- Every fix and feature comes with a regression test, written to fail first where practical.
+- ESLint (`npm run lint`), Ruff and ShellCheck must pass; never relax an assertion or a rule to make a check pass. Commit pure formatting separately from functional changes.
+- When adding or changing a settings field, update its validation, default, `.env.example` and the documentation together (see "Settings fields" in the architecture overview).
+- Changing `scripts/proxy-root.py` or `scripts/proxy_config.py` changes code that runs as root on hosts: follow "Privileged code" in AGENTS.md, including the released-helper digests and protocol rules.
+- Documentation is Simplified Chinese first, with complete English equivalents.
+- Never commit `node_modules`, `.env`, keys, databases, backups or build outputs.
+
+## Commits and releases
+
+Development happens on `dev/vX.Y.Z` branches. Each version is exactly one commit on `main`, titled `vX.Y.Z 中文变更摘要`, and only commits that passed every required check are released. Pull requests from contributors are squashed into the version commit with their authorship credited in the commit message.
