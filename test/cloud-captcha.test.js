@@ -30,7 +30,7 @@ const tc = { TENCENT_APP_ID: '123', TENCENT_APP_SECRET: 'test-app', TENCENT_SECR
 test('Tencent adapter calls documented official SDK method and rejects fallback tickets', async () => {
   let calls = 0
   const adapter = await createTencent(tc, {
-    DescribeCaptchaResult: async args => {
+    DescribeCaptchaResult: async (args) => {
       calls++
       assert.equal(args.CaptchaType, 9)
       assert.equal(args.CaptchaAppId, 123)
@@ -66,7 +66,9 @@ test('Tencent and GeeTest reject malformed IDs and hidden control characters bef
   }
   await assert.rejects(createTencent({ ...tc, TENCENT_SECRET_KEY: 'bad\nkey' }), /Invalid Tencent/)
   assert.throws(() => createGeeTest({ ...geeConfig, GEETEST_ID: '<script>' }), /Invalid GeeTest/)
-  const gee = createGeeTest(geeConfig, async () => { throw new Error('should never call') })
+  const gee = createGeeTest(geeConfig, async () => {
+    throw new Error('should never call')
+  })
   assert.equal(await gee.verify({ ...proof, extra: 'ignored' }), false)
   assert.equal(await gee.verify({ ...proof, gen_time: '123\n' }), false)
   const adapter = await createTencent(tc, { DescribeCaptchaResult: async () => ({ CaptchaCode: 1 }) })

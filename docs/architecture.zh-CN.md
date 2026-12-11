@@ -1,0 +1,77 @@
+# 架构说明
+
+**简体中文** · [English](architecture.md)
+
+Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使用宿主公开的扩展接口，不修改宿主认证代码。本文说明模块边界、主要流程、数据位置与特权模型。
+
+## 组成
+
+```text
+浏览器                      Electerm Web 宿主（Node.js）              服务器
+──────                      ────────────────────────────              ──────
+登录表单 (form.js) ──────▶  登录钩子 ──▶ index.js ─▶ login-mfa.js
+                                                   ├─ captcha/*        ─▶ 厂商接口
+                                                   └─ runtime/*        ─▶ 天爱 JAR（回环地址）
+控制台 (settings/native.js) ▶ appExtend ─▶ settings/routes.js
+                                                   ├─ settings/store.js ─▶ settings.sqlite + settings.key
+                                                   └─ update-queue.js   ─▶ online-update/ ◀─ 更新服务（systemd）
+                                                                                              └─ root 修复器（sudo，固定操作）
+```
+
+| 层级 | 路径 | 职责 |
+|:---|:---|:---|
+| 扩展入口 | `index.js` | 实现宿主的 `login`（`challenge`、`beforePassword`、`verify`、`clientFile`）、`settings` 与 `appExtend` 接口；持有当前策略，保存后原子替换。 |
+| 登录引擎 | `login-mfa.js`、`login-captcha.js`、`smtp.js` | 一次性验证码挑战与回执、邮箱 OTP、带防重放的 TOTP、恢复码及按客户端限流，状态只保存在进程内存。 |
+| 验证码适配 | `captcha/` | 每种验证码一个适配器（`image`、`altcha`、`tianai`、`tencent`、`geetest`、`turnstile`、`hcaptcha`、`recaptcha`），全部由服务端核验。 |
+| 设置服务 | `settings/routes.js`、`store.js`、`login-guard.js`、`ip-whitelist.js`、`updates.js`、`update-queue.js` | `/captcha-settings` 下需认证的管理接口、加密配置存储、登录防护（IP 封禁、全局暂停）、可信 IP 来源与白名单、版本检查及更新请求队列。 |
+| 控制台界面 | `settings/*.jsx`、`settings/*.css` | React 与 Ant Design 安全控制台，由 esbuild 构建为 `settings/native.js`；厂商 SDK 测试在独立沙箱页面（`isolated-test`）中运行。 |
+| 登录界面 | `form.jsx`、`ui/` | 登录表单组件，打包为 `form.js`，通过宿主的 `clientFile` 提供。 |
+| 天爱运行 | `runtime/`、`services/tianai/`、`assets/tianai/` | 在回环地址、随机端口上以独立令牌启动经过校验的内置 JAR，空闲时退出；SDK 从固定的本地资源提供。 |
+| 安装器 | `bootstrap.sh`、`scripts/quick_install.py`、`scripts/install.py`、`scripts/manage-host.js` | 源码宿主与官方 Docker Compose 部署的一键安装、升级、查询与卸载，带暂存、备份与回滚。 |
+| 宿主任务 | `scripts/update-agent.py`、`scripts/provision_updater.py`、`scripts/job_errors.py` | 可选的更新服务（以部署用户运行的 systemd 服务）处理控制台发起的在线更新与反向代理修复。 |
+| 反向代理修复 | `scripts/proxy_web.py`、`scripts/repair_proxy.py`、`scripts/proxy-root.py`、`scripts/proxy_config.py` | 识别宿主前的 Nginx 站点，授权并调用 root 修复器，修改宿主 `.env`。 |
+| 工具 | `tools/`、`.github/` | 版本一致性、许可证与必需检查校验，CI、CodeQL、发布流程及一次性集成测试环境。历史 Electerm Web Plus 同步工具已归档在 `tools/legacy/`，不再对源码树运行。 |
+
+## 登录流程
+
+1. 登录表单向 `challenge` 请求已配置的各验证码部分。每部分在服务端生成，并绑定浏览器 Cookie 与 TCP 对端；通过验证后获得一次性回执。
+2. `beforePassword` 先执行登录防护（临时 IP 封禁、全局暂停），再要求每个已配置部分都有有效且未使用的回执，之后宿主才校验密码。
+3. 密码正确后执行 `verify`。启用邮箱 OTP 或 TOTP 时开始第二步，只有第二步通过宿主才签发会话。白名单地址跳过验证码与二次验证，但不跳过密码。
+4. 保存配置时先完整准备新策略再原子替换；旧策略下未完成的挑战、回执及第二步全部失效。已有宿主会话不会被撤销，因为会话归宿主管理（见 [host-extension-api.md](host-extension-api.md)）。
+
+## 数据
+
+| 数据 | 位置 | 保护方式 |
+|:---|:---|:---|
+| 策略、加密凭据、审计日志、恢复码摘要、已用 TOTP 步长 | 配置目录（默认 `DB_PATH/captcha-plus`）中的 `settings.sqlite` | 目录权限 0700；密钥字段以 `settings.key` 进行 AES-256-GCM 加密；常规接口不返回 |
+| 挑战、回执、限流 | 进程内存 | 自动过期，重启即失效 |
+| 更新与修复请求及状态 | 配置目录中的 `online-update/` | 与更新服务交换的私有文件；更新服务不执行其中的任何路径或命令 |
+| 修复计划 | 经管理员同意一次性写入的 root 所有计划文件 | 只由 root 修复器读取 |
+
+## 配置字段
+
+字段值按优先级依次来自：控制台保存的值、宿主环境变量、内置默认值。仅宿主字段（如 `SERVER_PASS`、`TIANAI_URL`、`TIANAI_TOKEN`）不能在浏览器中编辑，密钥字段不会出现在常规响应中。新增字段时，需同时更新 `settings/store.js` 中的校验、`settings/routes.js` 中的默认值、相应的凭据与查看规则、`.env.example` 和文档，并为每处补充测试。
+
+## 特权模型
+
+网页进程以部署用户运行，永远不获得通用 sudo 权限。
+
+- **更新服务**：仅在安装器征得同意后安装，作为同一用户的 systemd 服务。只接受私有队列中的固定请求类型，只下载本仓库的正式版本标签，并运行该版本中的安装器。源码宿主的停启只通过精确授权这两条 `systemctl` 命令的 sudoers 规则完成。
+- **root 修复器**：`proxy-root.py` 与 `proxy_config.py` 经管理员在终端明确同意后一次性复制为 root 所有文件，网页更新永远不会替换它们。只接受针对固定 root 所有计划的 `check`、`status`、`apply`、`rollback` 与 `commit`；`revoke` 需要管理员本人的 sudo。Nginx 以 root 解析任何配置前，修复器先校验整个 include 树；每次变更都有事务日志、备份与回滚。
+- **协议版本**：两个修复器文件中的 `PROTOCOL` 标识接口版本。兼容改动保持不变；安全修复或接口变化会递增，每台主机需要在终端重新授权一次。每个已发布修复器的摘要记录在 `RELEASED_HELPERS` 中，由 `tools/check-release.py` 校验。
+
+## 兼容性
+
+| 范围 | 已测试 |
+|:---|:---|
+| Electerm Web 宿主 | 6.3.6（`0ea3040`，最早支持版本）与 `f9bca38`（原生设置菜单，上游 PR #43）；官方 Docker 镜像 `zxdong262/electerm-web:6.3.6` |
+| 运行环境 | Node.js 24；内置天爱服务需要 Java 21 |
+| 架构 | amd64 与 arm64（GitHub 托管运行器） |
+| 权限与反向代理 | Debian 12 + sudo.ws；Ubuntu 26.04 + sudo-rs 0.2.13；宝塔/aaPanel 目录布局 + Nginx 1.26 |
+| CI 未覆盖 | 宝塔面板程序本身、真实商业验证码账号、生产主机 |
+
+定时工作流（`upstream.yml`）每周针对上游 Electerm Web 最新提交运行单元测试。它只用于提前发现上游变化，不是发布门禁。
+
+## 测试
+
+每个版本都须通过两个阶段：开发机上的本地测试，以及 GitHub Actions 的全部必需检查（`tools/ci/required-checks.txt`）。覆盖两个支持宿主上的单元与回归测试、模拟系统调用的安装器测试、使用模拟厂商 SDK 的真实 Chromium、真实天爱 Java 服务，以及一次性容器中的真实 systemd、sudo、Nginx 与 Docker 场景。发布门禁见 [AGENTS.md](../AGENTS.md)。

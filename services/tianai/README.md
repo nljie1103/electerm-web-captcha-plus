@@ -33,6 +33,19 @@ Java 地址和共享密钥为主机专用启动配置，不提供浏览器编辑
 服务故障、过期、失败或重复挑战均拒绝登录；无自动降级。
 启用前应保留主机恢复访问方式并实测登录。
 
+## 内置 JAR 的可复现构建
+
+`runtime/tianai-service.jar` 由本目录源码构建，运行前按 `runtime/SHA256SUMS` 校验。
+`pom.xml` 固定全部插件版本与 `project.build.outputTimestamp`，
+`build-jar.sh` 在按摘要固定的 Maven 3.9 / Temurin 21 镜像中构建（需要 Docker），并由 Maven 校验依赖校验和：
+
+```sh
+services/tianai/build-jar.sh --check   # 重新构建并确认与已提交的摘要完全一致
+services/tianai/build-jar.sh           # 修改源码或依赖后：替换 JAR 与 SHA256SUMS
+```
+
+CI 在 AMD64 与 ARM64 上执行 `--check`，确保已提交的 JAR 可由公开源码逐字节复现。
+
 ## 前端 SDK 构建
 
 `sh services/tianai/build-sdk.sh /绝对路径/到/仓库/assets/tianai`

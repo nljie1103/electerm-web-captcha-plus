@@ -15,12 +15,12 @@ import { createGeeTest, createTencent, validateTencentConfig } from './captcha/c
 const minute = 60_000
 const maxEntries = 1024
 const token = () => randomBytes(32).toString('hex')
-function flag (value) {
+function flag(value) {
   if (value === undefined || value === '' || value === '0' || value === 'false') return false
   if (value === '1' || value === 'true') return true
   throw new Error('MFA flags must be 0, 1, false or true')
 }
-export function createTotp (value = '') {
+export function createTotp(value = '') {
   const clean = value.toUpperCase().replace(/=+$/, '')
   if (!/^[A-Z2-7]+$/.test(clean)) throw new Error('TOTP_SECRET must be Base32')
   const secret = Secret.fromBase32(clean)
@@ -29,14 +29,14 @@ export function createTotp (value = '') {
   }
   return new TOTP({ secret, algorithm: 'SHA1', digits: 6, period: 30 })
 }
-function equal (a, b) {
-  return typeof b === 'string' && a.length === b.length &&
-    Buffer.byteLength(b) === a.length && timingSafeEqual(Buffer.from(a), Buffer.from(b))
+function equal(a, b) {
+  return typeof b === 'string' && a.length === b.length
+    && Buffer.byteLength(b) === a.length && timingSafeEqual(Buffer.from(a), Buffer.from(b))
 }
-function clean (map, now) {
+function clean(map, now) {
   for (const [id, value] of map) if (value.expires <= now) map.delete(id)
 }
-function bound (entry, req, now) {
+function bound(entry, req, now) {
   return entry && entry.expires > now && entry.ip === req.socket.remoteAddress && entry.origin === req.headers.origin
 }
 // Rate limits use the verified visitor address when the host supplies one.
@@ -45,7 +45,7 @@ const peerKey = req => req.socket.remoteAddress
 const deferredInBrowser = new Set(['tianai', 'slider'])
 const issuanceLimit = Object.freeze({ perClient: 8, renderedPerMinute: 60, concurrent: 4 })
 
-export function createLoginMfa (env, { captchaFactory, characterFactory = captchaFactory ? () => captchaFactory('image') : generateCharacterCaptcha, altchaProvider, sendEmail, cloudProvider, cloudProviders = {}, tianaiProvider, consumeRecoveryCode, consumeTotpStep, securityState = {}, clientKey = peerKey } = {}) {
+export function createLoginMfa(env, { captchaFactory, characterFactory = captchaFactory ? () => captchaFactory('image') : generateCharacterCaptcha, altchaProvider, sendEmail, cloudProvider, cloudProviders = {}, tianaiProvider, consumeRecoveryCode, consumeTotpStep, securityState = {}, clientKey = peerKey } = {}) {
   const types = parseCaptchaTypes(env.CAPTCHA_TYPE)
   const tianaiTypes = parseTianaiTypes(env.TIANAI_TYPE || 'SLIDER')
   const tianaiMode = parseTianaiMode(env.TIANAI_MODE)
@@ -56,7 +56,7 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
   const mfaMode = parseMfaMode(env.MFA_MODE)
   const alternativeMfa = email && totp && mfaMode === 'any'
   const active = types.length > 0 || email || totp
-  if (active && !['1','true'].includes(env.ENABLE_AUTH)) throw new Error('MFA requires ENABLE_AUTH')
+  if (active && !['1', 'true'].includes(env.ENABLE_AUTH)) throw new Error('MFA requires ENABLE_AUTH')
   const cloudTypes = new Set(['tencent', 'geetest', 'turnstile', 'hcaptcha', 'recaptcha'])
   const idleCloud = types.length > 0 && types.every(p => cloudTypes.has(p))
   const idleLifetime = 30 * minute
@@ -72,7 +72,7 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
     else if (provider === 'recaptcha') adapters.set(provider, createRecaptcha(env))
     else validateTencentConfig(env)
   }
-  async function getCloud (provider) {
+  async function getCloud(provider) {
     if (!adapters.has(provider) && provider === 'tencent') adapters.set(provider, await createTencent(env))
     return adapters.get(provider)
   }
@@ -97,7 +97,7 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
   let rendering = 0
   const issuing = new Set()
   const generationBudget = securityState.generationBudget ??= []
-  async function generatePart ({ provider, key, subtype }, id, partId) {
+  async function generatePart({ provider, key, subtype }, id, partId) {
     const generated = provider === 'tianai' ? await tianai.generate(subtype) : null
     const { answer, publicData } = generated
       ? { answer: generated.id, publicData: { type: provider, challenge: generated.data } }
@@ -107,16 +107,16 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
           ? await (captchaFactory || makeCaptcha)('slider')
           : provider === 'image'
             ? await characterFactory()
-          : await (async () => {
-            const challenge = await altcha.generate()
-            return { answer: challenge, publicData: { type: provider, challenge } }
-          })()
+            : await (async () => {
+                const challenge = await altcha.generate()
+                return { answer: challenge, publicData: { type: provider, challenge } }
+              })()
     return { answer, part: { ...publicData, id: partId, ...(key !== provider ? { answerKey: key } : {}), ...(provider === 'turnstile' ? { cdata: id } : {}) } }
   }
 
   // Independent browser combinations keep local challenge freshness separate
   // from previously verified parts and from the bounded batch lifetime.
-  function expireParts (entry, now) {
+  function expireParts(entry, now) {
     if (!entry.independent || entry.receipt) return
     for (const [key, expires] of entry.deadlines) {
       if (expires > now) continue
@@ -126,7 +126,7 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
       delete entry.answers[key]
     }
   }
-  function partState (entry, now) {
+  function partState(entry, now) {
     if (!entry.independent) return {}
     return {
       independent: true,
@@ -139,22 +139,22 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
   // Issuance admission. Each client may start a bounded number of challenges
   // a minute; a global budget protects local rendering (image, ALTCHA,
   // Tianai, slider). Commercial widgets only return public configuration.
-  function issuanceAllowed (client, rendered, now) {
+  function issuanceAllowed(client, rendered, now) {
     clean(requests, now)
     while (generationBudget.length && generationBudget[0] <= now - minute) generationBudget.shift()
     const recent = requests.get(client)
-    return !(rendered && generationBudget.length >= issuanceLimit.renderedPerMinute) &&
-      (recent?.count || 0) < issuanceLimit.perClient &&
-      (recent || requests.size < maxEntries) &&
-      rendering < issuanceLimit.concurrent
+    return !(rendered && generationBudget.length >= issuanceLimit.renderedPerMinute)
+      && (recent?.count || 0) < issuanceLimit.perClient
+      && (recent || requests.size < maxEntries)
+      && rendering < issuanceLimit.concurrent
   }
-  function recordIssuance (client, rendered, now) {
+  function recordIssuance(client, rendered, now) {
     const recent = requests.get(client)
     requests.set(client, { count: (recent?.count || 0) + 1, expires: recent?.expires || now + minute })
     if (rendered) generationBudget.push(now)
   }
 
-  async function retryPart (req, res, browserKey, now) {
+  async function retryPart(req, res, browserKey, now) {
     const { captchaId, retryPart: key } = req.body
     const entry = captchas.get(captchaId)
     if (!browserKey || !bound(entry, req, now) || entry.browserKey !== browserKey) return res.sendStatus(410)
@@ -188,7 +188,7 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
     }
   }
 
-  async function challenge (req, res, browserKey) {
+  async function challenge(req, res, browserKey) {
     const now = Date.now()
     if (type === 'none') return res.json({ type })
     if (req.body?.retryPart !== undefined) {
@@ -278,7 +278,7 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
       if (browserKey) issuing.delete(browserKey)
     }
   }
-  async function verifyPart (entry, part, proof, req, id, now, diagnose) {
+  async function verifyPart(entry, part, proof, req, id, now, diagnose) {
     const { provider, key } = part
     if (provider === 'image') return verifyCharacterCaptcha(entry.answers[key], proof)
     if (provider === 'slider') return Number.isInteger(proof) && proof >= 0 && Number.isInteger(entry.answers[key]) && Math.abs(proof - entry.answers[key]) <= 4
@@ -299,20 +299,22 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
           ? await tianai.verify(entry.answers[key], proof)
           : await (await getCloud(provider)).verify(proof, req.socket.remoteAddress, id, diagnose)
       return passed === true
-    } catch { return false } finally { cloudVerifications-- }
+    } catch { return false } finally {
+      cloudVerifications--
+    }
   }
 
   // Verify completed widgets immediately. Independent combinations have
   // per-part deadlines; single-provider and legacy batches keep their existing
   // lifetime. Provider-side proof freshness is always checked.
-  async function verifyCaptchaPart (req, now, browserKey) {
+  async function verifyCaptchaPart(req, now, browserKey) {
     const { captchaId: id, part: key, proof } = req.body || {}
     if (typeof id !== 'string' || typeof key !== 'string') return { status: 400 }
     const entry = captchas.get(id)
     if (!bound(entry, req, now)) {
       if (((type === 'multiple' || types.includes('tianai')) && typeof req.body?.partId === 'string' && !entry) || (entry?.independent && entry.expires <= now && entry.ip === req.socket.remoteAddress && entry.origin === req.headers.origin)) return { status: 410 }
-      if (idleCloud && req.body?.waiting === true && /^[a-f0-9]{64}$/.test(id) &&
-        (!entry || (entry.idle && entry.expires <= now && entry.ip === req.socket.remoteAddress && entry.origin === req.headers.origin))) {
+      if (idleCloud && req.body?.waiting === true && /^[a-f0-9]{64}$/.test(id)
+        && (!entry || (entry.idle && entry.expires <= now && entry.ip === req.socket.remoteAddress && entry.origin === req.headers.origin))) {
         return { status: 410 }
       }
       return { status: 401 }
@@ -332,9 +334,9 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
     entry.verified ??= new Set()
     entry.verifying = true
     let diagnostic
-    const passed = await verifyPart(entry, part, proof, req, widget?.cdata || id, now, code => {
+    const passed = await verifyPart(entry, part, proof, req, widget?.cdata || id, now, (code) => {
       if (part.provider === 'turnstile' && ['turnstile-rejected', 'turnstile-config', 'turnstile-expired', 'turnstile-service-unavailable'].includes(code)) diagnostic = code
-      if(part.provider==='recaptcha'&&/^recaptcha-(token-invalid|hostname-mismatch|action-mismatch|risk-score-rejected|configuration|rate-limited|service-unavailable)$/.test(code))diagnostic=code
+      if (part.provider === 'recaptcha' && /^recaptcha-(token-invalid|hostname-mismatch|action-mismatch|risk-score-rejected|configuration|rate-limited|service-unavailable)$/.test(code))diagnostic = code
     })
     entry.verifying = false
     if (captchas.get(id) !== entry || !bound(entry, req, Date.now())) {
@@ -344,7 +346,7 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
     const finished = Date.now()
     expireParts(entry, finished)
     if (!passed || entry.failed.has(key)) {
-      const detail = part.provider === 'turnstile' ? { error: diagnostic || 'turnstile-rejected' } : part.provider==='recaptcha' ? {error:diagnostic||'recaptcha-token-invalid'} : {}
+      const detail = part.provider === 'turnstile' ? { error: diagnostic || 'turnstile-rejected' } : part.provider === 'recaptcha' ? { error: diagnostic || 'recaptcha-token-invalid' } : {}
       if (entry.independent) {
         entry.failed.add(key)
         entry.deadlines.delete(key)
@@ -364,7 +366,7 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
     return { status: 200, verified: key, expiresInMs: Math.max(0, entry.expires - finished), ...partState(entry, finished), ...(entry.receipt ? { receipt: entry.receipt } : {}) }
   }
 
-  async function verifyCaptcha (req, now, browserKey) {
+  async function verifyCaptcha(req, now, browserKey) {
     if (type === 'none') return true
     const id = req.body?.captchaId
     const entry = captchas.get(id)
@@ -384,15 +386,15 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
     if (entry.idle) entry.expires = now + 2 * minute
     const value = req.body?.captchaAnswer
     const required = entry.requirements
-    if (required.length > 1 && (!value || typeof value !== 'object' || Array.isArray(value) ||
-      Object.keys(value).length !== required.length || !required.every(p => Object.hasOwn(value, p.key)))) return false
+    if (required.length > 1 && (!value || typeof value !== 'object' || Array.isArray(value)
+      || Object.keys(value).length !== required.length || !required.every(p => Object.hasOwn(value, p.key)))) return false
     for (const part of [...required.filter(p => p.provider === 'image'), ...required.filter(p => p.provider === 'altcha'), ...required.filter(p => p.provider !== 'image' && p.provider !== 'altcha')]) {
       if (!await verifyPart(entry, part, required.length === 1 ? value : value[part.key], req, id, now)) return false
     }
     expireParts(entry, Date.now())
     return entry.expires > Date.now() && !entry.failed.size
   }
-  function pendingResponse (id, entry, res) {
+  function pendingResponse(id, entry, res) {
     res.status(202).json({
       challengeId: id,
       expiresInMs: Math.max(0, entry.expires - Date.now()),
@@ -402,7 +404,7 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
       ...(alternativeMfa ? { mode: 'any', emailSent: entry.emailSent === true } : {})
     })
   }
-  async function sendAlternativeEmail (req, res, now) {
+  async function sendAlternativeEmail(req, res, now) {
     if (!alternativeMfa || req.body?.mfaAction !== 'send-email') return res.sendStatus(400)
     const id = req.body?.challengeId
     const entry = pending.get(id)
@@ -418,12 +420,14 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
       entry.code = code
       entry.emailSent = true
       return pendingResponse(id, entry, res)
-    } catch { return res.sendStatus(503) } finally { entry.sending = false }
+    } catch { return res.sendStatus(503) } finally {
+      entry.sending = false
+    }
   }
-  async function start (req, res, now) {
+  async function start(req, res, now) {
     clean(pending, now)
     if (pending.size >= maxEntries || (email && !alternativeMfa && now - securityState.lastMail < minute)) {
-      res.set('Retry-After', '60').status(429).json({error:'mfa-rate-limited',captchaConsumed:true})
+      res.set('Retry-After', '60').status(429).json({ error: 'mfa-rate-limited', captchaConsumed: true })
       return
     }
     const id = token()
@@ -436,23 +440,23 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
         await mail(code)
         if (pending.get(id) !== entry || entry.expires <= Date.now()) {
           pending.delete(id)
-          res.status(401).json({error:'mfa-expired'})
+          res.status(401).json({ error: 'mfa-expired' })
           return
         }
         entry.ready = true
       } catch {
         pending.delete(id)
-        res.status(503).json({error:'email-unavailable',captchaConsumed:true})
+        res.status(503).json({ error: 'email-unavailable', captchaConsumed: true })
         return
       }
     }
     pendingResponse(id, entry, res)
   }
-  function hasPending (req, now) {
+  function hasPending(req, now) {
     const entry = pending.get(req.body?.challengeId)
     return !!(bound(entry, req, now) && entry.ready)
   }
-  function verify (req, now) {
+  function verify(req, now) {
     const id = req.body?.challengeId
     const entry = pending.get(id)
     if (!bound(entry, req, now) || !entry.ready) return false
@@ -467,8 +471,8 @@ export function createLoginMfa (env, { captchaFactory, characterFactory = captch
     if (++entry.attempts >= 5) pending.delete(id)
     const method = req.body?.mfaMethod
     if (alternativeMfa && !['email', 'totp'].includes(method)) return false
-    if (email && (!alternativeMfa || method === 'email') &&
-      (typeof entry.code !== 'string' || (alternativeMfa && !entry.emailSent) || !equal(entry.code, req.body?.emailCode))) return false
+    if (email && (!alternativeMfa || method === 'email')
+      && (typeof entry.code !== 'string' || (alternativeMfa && !entry.emailSent) || !equal(entry.code, req.body?.emailCode))) return false
     if (totp && (!alternativeMfa || method === 'totp')) {
       const code = req.body?.totpCode
       if (typeof code !== 'string') return false

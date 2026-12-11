@@ -38,7 +38,9 @@ test('Tianai uses fixed private service, bearer authentication and strict respon
 test('Tianai denies malformed data, external image URLs and provider errors', async () => {
   await assert.rejects(createTianai(env, async () => json({ ...sample, data: { ...sample.data, backgroundImage: 'https://example.com/image' } })).generate(), /Invalid/)
   await assert.rejects(createTianai(env, async () => new Response('unavailable', { status: 503 })).generate(), /unavailable/)
-  const broken = createTianai(env, async () => { throw new Error('offline') })
+  const broken = createTianai(env, async () => {
+    throw new Error('offline')
+  })
   assert.equal(await broken.verify('SLIDER_fixture', {}), false)
   assert.equal(await createTianai(env, async () => json({ ok: 'true' })).verify('SLIDER_fixture', {}), false)
 })

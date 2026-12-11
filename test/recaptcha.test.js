@@ -46,7 +46,9 @@ test('reCAPTCHA rejects invalid token, hostname, action, low/missing score, quot
     assert.equal(await createRecaptcha(config, async () => response(result)).verify({ token: 'fixture' }), false)
   }
   assert.equal(await createRecaptcha(config, async () => ({ ok: false, status: 429 })).verify({ token: 'fixture' }), false)
-  assert.equal(await createRecaptcha(config, async () => { throw Error('offline') }).verify({ token: 'fixture' }), false)
+  assert.equal(await createRecaptcha(config, async () => {
+    throw Error('offline')
+  }).verify({ token: 'fixture' }), false)
   assert.equal(await createRecaptcha({ ...config, RECAPTCHA_MIN_SCORE: '0.9' }, async () => response(valid)).verify({ token: 'fixture' }), false)
 })
 
@@ -64,7 +66,9 @@ test('reCAPTCHA challenge is bound to login and consumed once', async () => {
   const req = body => ({ body, socket: { remoteAddress: '127.0.0.1' }, headers: { origin: 'http://localhost' } })
   const generate = async () => {
     let challenge
-    await mfa.challenge(req({}), { json (value) { challenge = value } })
+    await mfa.challenge(req({}), { json(value) {
+      challenge = value
+    } })
     return challenge
   }
   const c = await generate()
@@ -77,19 +81,19 @@ test('reCAPTCHA challenge is bound to login and consumed once', async () => {
   assert.equal(await mfa.verifyCaptcha(req({ ...body, captchaId: second.id }), Date.now()), false)
 })
 
-test('explicit checkbox supports absent action and default threshold but rejects invalid scoring',async()=>{
-  for(const patch of [{},{RECAPTCHA_MIN_SCORE:''},{RECAPTCHA_MIN_SCORE:'0.5'}]){
-    for(const score of [0.49,0.5,0.51]){
-      const reasons=[]
-      const provider=createRecaptcha({...config,...patch},async()=>response({tokenProperties:{valid:true,hostname:config.RECAPTCHA_HOSTNAME},riskAnalysis:{score}}))
-      assert.equal(await provider.verify({token:'fixture'},undefined,undefined,code=>reasons.push(code)),score>=0.5)
-      assert.deepEqual(reasons,score>=0.5?[]:['recaptcha-risk-score-rejected'])
+test('explicit checkbox supports absent action and default threshold but rejects invalid scoring', async () => {
+  for (const patch of [{}, { RECAPTCHA_MIN_SCORE: '' }, { RECAPTCHA_MIN_SCORE: '0.5' }]) {
+    for (const score of [0.49, 0.5, 0.51]) {
+      const reasons = []
+      const provider = createRecaptcha({ ...config, ...patch }, async () => response({ tokenProperties: { valid: true, hostname: config.RECAPTCHA_HOSTNAME }, riskAnalysis: { score } }))
+      assert.equal(await provider.verify({ token: 'fixture' }, undefined, undefined, code => reasons.push(code)), score >= 0.5)
+      assert.deepEqual(reasons, score >= 0.5 ? [] : ['recaptcha-risk-score-rejected'])
     }
   }
-  for(const status of [403,429,503]){
-    const reasons=[]
-    const provider=createRecaptcha(config,async()=>({ok:false,status}))
-    assert.equal(await provider.verify({token:'fixture'},undefined,undefined,code=>reasons.push(code)),false)
-    assert.equal(reasons[0],status===403?'recaptcha-configuration':status===429?'recaptcha-rate-limited':'recaptcha-service-unavailable')
+  for (const status of [403, 429, 503]) {
+    const reasons = []
+    const provider = createRecaptcha(config, async () => ({ ok: false, status }))
+    assert.equal(await provider.verify({ token: 'fixture' }, undefined, undefined, code => reasons.push(code)), false)
+    assert.equal(reasons[0], status === 403 ? 'recaptcha-configuration' : status === 429 ? 'recaptcha-rate-limited' : 'recaptcha-service-unavailable')
   }
 })

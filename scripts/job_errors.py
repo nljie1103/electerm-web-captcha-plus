@@ -4,23 +4,49 @@ A code names what failed, never where or with which values: no paths,
 hostnames, command output or secrets. The console translates each code;
 settings/job-errors.js must list exactly the same codes (checked by tests).
 """
+
 from contextlib import contextmanager
 
-CODES = frozenset({
-    # Shared
-    'invalid-request', 'interrupted', 'installer-busy', 'unexpected',
-    # Online update
-    'release-unavailable', 'not-newest-stable', 'backup-failed', 'download-failed',
-    'version-mismatch', 'install-failed', 'health-check-failed', 'service-inactive',
-    # Proxy repair
-    'repair-not-authorized', 'repair-plan-invalid', 'host-config-changed',
-    'helper-check-failed', 'helper-apply-failed', 'env-update-failed',
-    'service-restart-failed', 'proxy-proof-failed', 'rollback-incomplete',
-    # Root helper (protocol 2); printed by proxy-root.py
-    'helper-upgrade-required', 'helper-busy', 'helper-plan-invalid', 'helper-failed',
-    'nginx-unavailable', 'nginx-tree-untrusted', 'nginx-tree-unsupported',
-    'nginx-site-changed', 'nginx-test-failed', 'repair-pending', 'site-edited',
-})
+CODES = frozenset(
+    {
+        # Shared
+        'invalid-request',
+        'interrupted',
+        'installer-busy',
+        'unexpected',
+        # Online update
+        'release-unavailable',
+        'not-newest-stable',
+        'backup-failed',
+        'download-failed',
+        'version-mismatch',
+        'install-failed',
+        'health-check-failed',
+        'service-inactive',
+        # Proxy repair
+        'repair-not-authorized',
+        'repair-plan-invalid',
+        'host-config-changed',
+        'helper-check-failed',
+        'helper-apply-failed',
+        'env-update-failed',
+        'service-restart-failed',
+        'proxy-proof-failed',
+        'rollback-incomplete',
+        # Root helper (protocol 2); printed by proxy-root.py
+        'helper-upgrade-required',
+        'helper-busy',
+        'helper-plan-invalid',
+        'helper-failed',
+        'nginx-unavailable',
+        'nginx-tree-untrusted',
+        'nginx-tree-unsupported',
+        'nginx-site-changed',
+        'nginx-test-failed',
+        'repair-pending',
+        'site-edited',
+    }
+)
 
 # Exit statuses install.py uses so the worker can tell these apart.
 EXIT_INSTALLER_BUSY = 3

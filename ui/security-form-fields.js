@@ -47,18 +47,18 @@ export const emailFields = [
   ['AUTH_EMAIL', 'Recipient email', '管理员收件邮箱', 'admin@example.com']
 ]
 
-export function requiresTotpConfirmation (savedPolicy, patch) {
+export function requiresTotpConfirmation(savedPolicy, patch) {
   const enabled = (patch.ENABLE_TOTP ?? savedPolicy?.ENABLE_TOTP) === '1'
   return enabled && (savedPolicy?.ENABLE_TOTP !== '1' || Object.hasOwn(patch, 'TOTP_SECRET'))
 }
 
-export function validTotpProof (proof) {
+export function validTotpProof(proof) {
   return typeof proof === 'string' && /^[0-9]{6}$/.test(proof)
 }
 
 // "Complete" means required fields are filled, not that the provider has
 // been tested. Keep optional risk score outside the required-field count.
-export function providerProgress (id, status, patch) {
+export function providerProgress(id, status, patch) {
   const fields = (providerFields[id] || []).filter(([key]) => key !== 'RECAPTCHA_MIN_SCORE')
   const total = fields.length
   const filled = fields.filter(([key]) => Object.hasOwn(patch, key) ? !!patch[key].trim() : !!status?.[key]?.configured).length

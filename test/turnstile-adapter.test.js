@@ -23,7 +23,9 @@ test('Turnstile verifies only official Siteverify success for expected hostname 
   for (const result of [{ ...good, hostname: 'other.example' }, { ...good, action: 'other' }, { ...good, cdata: 'wrong' }, { ...good, success: false }, { success: true }]) {
     assert.equal(await createTurnstile(cf, async () => ({ ok: true, json: async () => result })).verify(proof, '192.0.2.1', challengeId), false)
   }
-  assert.equal(await createTurnstile(cf, async () => { throw new Error('offline') }).verify(proof, '192.0.2.1', challengeId), false)
+  assert.equal(await createTurnstile(cf, async () => {
+    throw new Error('offline')
+  }).verify(proof, '192.0.2.1', challengeId), false)
   assert.throws(() => createTurnstile({ ...cf, TURNSTILE_SITE_KEY: '1x00000000000000000000AA' }), /Invalid/)
   assert.throws(() => createTurnstile({ ...cf, TURNSTILE_HOSTNAME: 'example.com/path' }), /Invalid/)
 })

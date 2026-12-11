@@ -7,7 +7,7 @@
 面向自托管 Electerm Web 的部署管理员，
 在保留官方终端与登录界面的同时，按需增加验证码、二次验证和访问防护。
 
-[![Version](https://img.shields.io/badge/version-v0.7.1-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.7.1)
+[![Version](https://img.shields.io/badge/version-v0.7.2-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.7.2)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -72,7 +72,7 @@
 确认信任本项目的 [安装脚本](bootstrap.sh) 后，在服务器终端复制以下一条命令（需要 curl）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.1/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.2/bootstrap.sh | bash
 ```
 
 自动下载固定版本、检测常见宿主路径和官方 Compose 项目；唯一匹配时直接进入操作菜单，存在歧义时才显示部署选择：
@@ -160,10 +160,14 @@ node scripts/manage-host.js install /opt/electerm-web
 ├── settings/         # 安全控制台、路由与存储
 ├── runtime/          # 内置天爱运行管理
 ├── scripts/          # 安装、注册及构建辅助
+├── services/tianai/  # 内置天爱服务源码与可复现构建
 ├── examples/         # Docker Compose 示例
-├── docs/             # 安装及厂商配置指南
+├── docs/             # 安装、厂商配置与架构说明
+├── tools/            # 发布检查、CI、代码规范与归档工具
 └── test/             # 单元、浏览器及安装器测试
 ```
+
+模块边界、登录流程与特权模型见 [架构说明](docs/architecture.zh-CN.md)。
 
 ---
 
@@ -175,16 +179,17 @@ node scripts/manage-host.js install /opt/electerm-web
 npm test
 npm run test:browser
 npm run test:installer
+npm ci --prefix tools/lint && npm run lint
 ```
 
-浏览器测试需要 Chromium 与 OpenSSL，商业接口使用模拟应答而非真实账户。`npm run test:runtime` 启动真实的天爱 Java 服务。安装器单元测试模拟系统调用；`tools/ci/integration/run.sh` 在一次性容器中运行真实的安装器、sudo、systemd、Nginx 与 Docker。GitHub Actions 对每次推送在 AMD64 与 ARM64 上运行上述全部测试，只有全部通过的提交才会发布，详见 [AGENTS.md](AGENTS.md)。
+浏览器测试需要 Chromium 与 OpenSSL，商业接口使用模拟应答而非真实账户。`npm run test:runtime` 启动真实的天爱 Java 服务，内置 JAR 可由源码逐字节复现。代码规范使用 ESLint 与 Ruff。安装器单元测试模拟系统调用；`tools/ci/integration/run.sh` 在一次性容器中运行真实的安装器、sudo、systemd、Nginx 与 Docker。GitHub Actions 对每次推送在 AMD64 与 ARM64 上运行上述全部测试，只有全部通过的提交才会发布，详见 [AGENTS.md](AGENTS.md)。
 
 ---
 
 ## 📄 许可证与来源
 
-本项目使用 [MIT License](LICENSE)，保留原始 Electerm 示例许可及 [天爱 SDK 原始许可](assets/tianai/LICENSE)。
+本项目使用 [MIT License](LICENSE)，保留原始 Electerm 示例许可；内置的天爱 SDK、天爱 Java 库及其他第三方组件的许可见 [第三方组件声明](THIRD_PARTY_NOTICES.md)。
 
 基于 [Electerm Web](https://github.com/electerm/electerm-web)、[官方登录 MFA 扩展示例](https://github.com/electerm/electerm-web-login-mfa) 以及 [Electerm Web Plus](https://github.com/nljie1103/electerm-web-plus) 开发，属于独立第三方扩展。相关上游接口见 [PR #39](https://github.com/electerm/electerm-web/pull/39)、[PR #41](https://github.com/electerm/electerm-web/pull/41) 和 [PR #43](https://github.com/electerm/electerm-web/pull/43)。
 
-[问题反馈](https://github.com/nljie1103/electerm-web-captcha-plus/issues) · [版本发布](https://github.com/nljie1103/electerm-web-captcha-plus/releases)
+[参与贡献](CONTRIBUTING.md) · [安全漏洞报告](SECURITY.md) · [版本发布](https://github.com/nljie1103/electerm-web-captcha-plus/releases)

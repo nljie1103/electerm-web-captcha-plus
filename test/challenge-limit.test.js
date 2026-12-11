@@ -19,21 +19,30 @@ const proxied = {
 const character = async () => ({ answer: 'ABCD2', publicData: { type: 'image', image: 'data:,' } })
 const turnstile = { publicConfig: { sitekey: 'fixture' }, verify: async () => true }
 
-function request (headers, peer = '127.0.0.1') {
+function request(headers, peer = '127.0.0.1') {
   const all = { origin: 'https://electerm.example', ...headers }
   return { body: { browser: true }, headers: all, rawHeaders: Object.entries(all).flat(), socket: { remoteAddress: peer } }
 }
 const viaProxy = visitor => request({ 'x-electerm-client-ip': visitor, 'x-electerm-proxy-token': token })
-function response () {
+function response() {
   const res = { code: 200, headers: {} }
-  res.set = (key, value) => { if (typeof key === 'string') res.headers[key] = value; return res }
-  res.status = code => { res.code = code; return res }
+  res.set = (key, value) => {
+    if (typeof key === 'string') res.headers[key] = value
+    return res
+  }
+  res.status = (code) => {
+    res.code = code
+    return res
+  }
   res.json = () => res
-  res.sendStatus = code => { res.code = code; return res }
+  res.sendStatus = (code) => {
+    res.code = code
+    return res
+  }
   res.cookie = () => res
   return res
 }
-async function challenge (login, req) {
+async function challenge(login, req) {
   const res = response()
   await login.challenge(req, res)
   return res

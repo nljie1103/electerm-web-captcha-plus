@@ -5,22 +5,22 @@ export const mailFields = Object.freeze(['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 
 const enabled = value => ['1', 'true'].includes(value)
 const fingerprint = env => createHash('sha256').update(JSON.stringify(mailFields.map(key => env[key] || ''))).digest('hex')
 
-export function needsEmailEnrollment (before, after) {
+export function needsEmailEnrollment(before, after) {
   return enabled(after.ENABLE_EMAIL_2FA) && (!enabled(before.ENABLE_EMAIL_2FA) || fingerprint(before) !== fingerprint(after))
 }
 
-export async function sendEnrollmentMail (env, code) {
+export async function sendEnrollmentMail(env, code) {
   await createMailer(env)('Electerm Web CAPTCHA Plus email binding code', 'Your email binding code: ' + code + '. It expires in 5 minutes. If you did not request this, ignore this message.')
 }
 
-export function createEmailEnrollment ({ send = sendEnrollmentMail, now = Date.now } = {}) {
+export function createEmailEnrollment({ send = sendEnrollmentMail, now = Date.now } = {}) {
   let entry
   let lastSend = -Infinity
   let sending = false
-  const bound = (req, revision) => entry && entry.revision === revision && entry.expires > now() &&
-    entry.cookie === req.headers.cookie && entry.origin === req.headers.origin && entry.ip === req.socket.remoteAddress
+  const bound = (req, revision) => entry && entry.revision === revision && entry.expires > now()
+    && entry.cookie === req.headers.cookie && entry.origin === req.headers.origin && entry.ip === req.socket.remoteAddress
   return {
-    async start (req, revision, effective) {
+    async start(req, revision, effective) {
       if (sending || now() - lastSend < 60000) return { status: 429 }
       smtpOptions(effective)
       const code = String(randomInt(1000000)).padStart(6, '0')
@@ -35,7 +35,7 @@ export function createEmailEnrollment ({ send = sendEnrollmentMail, now = Date.n
         return { status: 200, id, expiresIn: 300 }
       } finally { sending = false }
     },
-    verify (req, revision, effective, id, code) {
+    verify(req, revision, effective, id, code) {
       if (!bound(req, revision) || id !== entry.id || fingerprint(effective) !== entry.fingerprint) return false
       if (++entry.attempts >= 5) {
         const current = entry
@@ -44,6 +44,6 @@ export function createEmailEnrollment ({ send = sendEnrollmentMail, now = Date.n
       }
       return typeof code === 'string' && /^[0-9]{6}$/.test(code) && timingSafeEqual(entry.digest, createHash('sha256').update(id + code).digest())
     },
-    clear () { entry = null }
+    clear() { entry = null }
   }
 }

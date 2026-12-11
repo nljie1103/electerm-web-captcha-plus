@@ -22,7 +22,7 @@ const specs = {
   }
 }
 
-function sdk (provider, lang) {
+function sdk(provider, lang) {
   if (typeof specs[provider].api()?.render === 'function') return Promise.resolve(specs[provider].api())
   if (loaders.has(provider)) return loaders.get(provider)
   // Reload after successful sign-in so the public SDK does not persist
@@ -58,7 +58,7 @@ function sdk (provider, lang) {
   return promise
 }
 
-export default function NativeCaptcha ({ challenge, lang, mode, disabled, onProof, onError, onReset, onRefresh, refreshLabel }) {
+export default function NativeCaptcha({ challenge, lang, mode, disabled, onProof, onError, onReset, onRefresh, refreshLabel }) {
   const root = useRef(null)
   const callbacks = useRef({})
   callbacks.current = { onProof, onError, onReset }
@@ -75,7 +75,7 @@ export default function NativeCaptcha ({ challenge, lang, mode, disabled, onProo
     const host = document.createElement('div')
     parent?.appendChild(host)
     const provider = challenge.type
-    const fail = code => {
+    const fail = (code) => {
       if (disposed || failed || delivered) return
       failed = true
       setState('failed')
@@ -97,11 +97,14 @@ export default function NativeCaptcha ({ challenge, lang, mode, disabled, onProo
     const expired = () => {
       if (disposed || failed || delivered) return
       if (challenge.waiting && widget != null && typeof api.reset === 'function') {
-        try { api.reset(widget); return } catch { /* report failure below */ }
+        try {
+          api.reset(widget)
+          return
+        } catch { /* report failure below */ }
       }
       fail(provider === 'turnstile' ? 'turnstile-expired' : undefined)
     }
-    const proof = token => {
+    const proof = (token) => {
       if (disposed || failed || delivered) return
       if (typeof token !== 'string' || !token) return fail()
       delivered = true
@@ -109,32 +112,35 @@ export default function NativeCaptcha ({ challenge, lang, mode, disabled, onProo
     }
     callbacks.current.onReset()
     setState('loading')
-    sdk(provider, lang).then(instance => {
+    sdk(provider, lang).then((instance) => {
       if (disposed || !host) return
       api = instance
       const options = {
-        sitekey: challenge.sitekey,
-        theme: mode === 'dark' ? 'dark' : 'light',
-        callback: proof,
+        'sitekey': challenge.sitekey,
+        'theme': mode === 'dark' ? 'dark' : 'light',
+        'callback': proof,
         'error-callback': fail,
         'expired-callback': expired
       }
       if (provider === 'turnstile') {
         Object.assign(options, {
-          action: challenge.action,
-          cData: challenge.cdata,
-          language: lang === 'zh' ? 'zh-cn' : 'en',
-          size: 'flexible',
-          retry: 'never',
-          'error-callback': code => { fail(turnstileSdkError(code)); return true },
+          'action': challenge.action,
+          'cData': challenge.cdata,
+          'language': lang === 'zh' ? 'zh-cn' : 'en',
+          'size': 'flexible',
+          'retry': 'never',
+          'error-callback': (code) => {
+            fail(turnstileSdkError(code))
+            return true
+          },
           'timeout-callback': () => fail('turnstile-timeout'),
           'unsupported-callback': () => fail('turnstile-unsupported')
         })
       }
       if (provider === 'hcaptcha') {
         Object.assign(options, {
-          hl: lang === 'zh' ? 'zh-CN' : 'en',
-          size: (parent?.parentElement?.clientWidth || 330) < 310 ? 'compact' : 'normal',
+          'hl': lang === 'zh' ? 'zh-CN' : 'en',
+          'size': (parent?.parentElement?.clientWidth || 330) < 310 ? 'compact' : 'normal',
           'chalexpired-callback': fail
         })
       }
@@ -161,8 +167,8 @@ export default function NativeCaptcha ({ challenge, lang, mode, disabled, onProo
   }, [challenge, lang, mode])
   return (
     <div className={'plus-native-captcha plus-native-' + challenge.type} inert={disabled ? true : undefined}>
-      <div ref={root} hidden={state === 'failed'} className='plus-native-captcha-widget' />
-      {state === 'failed' && <div className='plus-captcha-retry'><Button size='small' disabled={disabled} onClick={onRefresh}>{refreshLabel}</Button></div>}
+      <div ref={root} hidden={state === 'failed'} className="plus-native-captcha-widget" />
+      {state === 'failed' && <div className="plus-captcha-retry"><Button size="small" disabled={disabled} onClick={onRefresh}>{refreshLabel}</Button></div>}
     </div>
   )
 }

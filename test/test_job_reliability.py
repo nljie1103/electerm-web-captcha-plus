@@ -1,8 +1,8 @@
 """Job error codes, stale queue recovery and backup retention (offline)."""
+
 import importlib.util
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
@@ -10,22 +10,23 @@ import tempfile
 import time
 import unittest
 import urllib.error
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT/'scripts'))
+sys.path.insert(0, str(ROOT / 'scripts'))
 import install as m  # noqa: E402
 import job_errors  # noqa: E402
 
-spec = importlib.util.spec_from_file_location('agent_reliability', ROOT/'scripts/update-agent.py')
+spec = importlib.util.spec_from_file_location('agent_reliability', ROOT / 'scripts/update-agent.py')
 agent = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(agent)
 
 
 class ErrorCodeTests(unittest.TestCase):
     def test_python_and_console_list_the_same_codes(self):
-        text = (ROOT/'settings/job-errors.js').read_text()
+        text = (ROOT / 'settings/job-errors.js').read_text()
         console = set(re.findall(r"^\s*'?([a-z][a-z-]*)'?: \[", text, re.M))
         self.assertEqual(console, set(job_errors.CODES))
 
@@ -49,73 +50,103 @@ class AgentTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.queue = self.root/'online-update'
+        self.queue = self.root / 'online-update'
         self.queue.mkdir(mode=0o700)
-        self.dest = self.root/'installed'
+        self.dest = self.root / 'installed'
         self.dest.mkdir()
-        (self.dest/'package.json').write_text('{"version":"0.6.6"}')
+        (self.dest / 'package.json').write_text('{"version":"0.6.6"}')
 
     def status(self):
-        return json.loads((self.queue/'status.json').read_text())
+        return json.loads((self.queue / 'status.json').read_text())
 
     def publish(self, age=0, unlink=True):
-        temp = self.queue/'.request-fixture'
-        temp.write_text(json.dumps({'id': 'a'*36, 'tag': 'v0.6.7'}))
+        temp = self.queue / '.request-fixture'
+        temp.write_text(json.dumps({'id': 'a' * 36, 'tag': 'v0.6.7'}))
         temp.chmod(0o600)
-        os.link(temp, self.queue/'request.json')
+        os.link(temp, self.queue / 'request.json')
         if age:
-            past = time.time()-age
-            os.utime(self.queue/'request.json', (past, past))
+            past = time.time() - age
+            os.utime(self.queue / 'request.json', (past, past))
         if unlink:
             temp.unlink()
 
     def test_fresh_double_link_waits_for_the_publisher(self):
         self.publish(unlink=False)
-        self.assertIsNone(agent.process_request(self.queue, self.root, self.dest, ['source', 'upgrade'], lambda *a: None))
-        self.assertTrue((self.queue/'request.json').exists())
+        self.assertIsNone(
+            agent.process_request(
+                self.queue, self.root, self.dest, ['source', 'upgrade'], lambda *a: None
+            )
+        )
+        self.assertTrue((self.queue / 'request.json').exists())
 
     def test_stale_double_link_fails_and_clears_the_queue(self):
-        self.publish(age=agent.STALE_REQUEST_SECONDS+5, unlink=False)
-        result = agent.process_request(self.queue, self.root, self.dest, ['source', 'upgrade'], lambda *a: self.fail('must not run'))
+        self.publish(age=agent.STALE_REQUEST_SECONDS + 5, unlink=False)
+        result = agent.process_request(
+            self.queue,
+            self.root,
+            self.dest,
+            ['source', 'upgrade'],
+            lambda *a: self.fail('must not run'),
+        )
         self.assertEqual(result, ('failed', None))
         self.assertEqual(self.status()['errorCode'], 'invalid-request')
         self.assertEqual([p.name for p in self.queue.iterdir() if p.name != 'status.json'], [])
 
     def test_job_errors_reach_status_and_other_errors_are_unexpected(self):
-        for raised, code in ((job_errors.JobError('install-failed'), 'install-failed'), (RuntimeError('/secret/path'), 'unexpected')):
+        for raised, code in (
+            (job_errors.JobError('install-failed'), 'install-failed'),
+            (RuntimeError('/secret/path'), 'unexpected'),
+        ):
             with self.subTest(code=code):
                 self.publish()
-                def perform(*args):
+
+                def perform(*args, raised=raised):
                     raise raised
-                self.assertEqual(agent.process_request(self.queue, self.root, self.dest, ['source', 'upgrade'], perform)[0], 'failed')
+
+                self.assertEqual(
+                    agent.process_request(
+                        self.queue, self.root, self.dest, ['source', 'upgrade'], perform
+                    )[0],
+                    'failed',
+                )
                 status = self.status()
                 self.assertEqual(status['errorCode'], code)
                 self.assertNotIn('secret', json.dumps(status))
 
     def test_release_check_failure_is_coded_before_backup(self):
-        with patch.object(agent, 'latest_stable', side_effect=urllib.error.URLError('offline')), patch.object(agent, 'backup_settings') as backup:
+        with patch.object(
+            agent, 'latest_stable', side_effect=urllib.error.URLError('offline')
+        ), patch.object(agent, 'backup_settings') as backup:
             with self.assertRaises(job_errors.JobError) as failed:
                 agent.upgrade('v0.6.7', self.root, self.dest, [])
         self.assertEqual(failed.exception.code, 'release-unavailable')
         backup.assert_not_called()
 
     def test_installer_exit_statuses_map_to_codes(self):
-        for status, code in ((job_errors.EXIT_INSTALLER_BUSY, 'installer-busy'), (job_errors.EXIT_HEALTH_CHECK, 'health-check-failed'), (1, 'install-failed')):
-            with self.subTest(status=status), patch.object(agent.subprocess, 'run', return_value=SimpleNamespace(returncode=status)):
+        for status, code in (
+            (job_errors.EXIT_INSTALLER_BUSY, 'installer-busy'),
+            (job_errors.EXIT_HEALTH_CHECK, 'health-check-failed'),
+            (1, 'install-failed'),
+        ):
+            with self.subTest(status=status), patch.object(
+                agent.subprocess, 'run', return_value=SimpleNamespace(returncode=status)
+            ):
                 with self.assertRaises(job_errors.JobError) as failed:
                     agent.run_installer(self.root, ['source', 'upgrade'], {})
                 self.assertEqual(failed.exception.code, code)
 
     def test_settings_backups_keep_the_newest(self):
-        backups = self.root/'update-backups'
+        backups = self.root / 'update-backups'
         backups.mkdir(mode=0o700)
         for index in range(4):
-            entry = backups/('before-%d' % index)
+            entry = backups / f'before-{index}'
             entry.mkdir()
-            os.utime(entry, (1000+index, 1000+index))
-        (backups/'unrelated').mkdir()
+            os.utime(entry, (1000 + index, 1000 + index))
+        (backups / 'unrelated').mkdir()
         agent.prune_settings_backups(self.root, 2)
-        self.assertEqual(sorted(p.name for p in backups.iterdir()), ['before-2', 'before-3', 'unrelated'])
+        self.assertEqual(
+            sorted(p.name for p in backups.iterdir()), ['before-2', 'before-3', 'unrelated']
+        )
 
     def test_probe_cache_expires_sooner_after_failure(self):
         self.assertLess(agent.PROBE_TTL_FAILED, agent.PROBE_TTL_OK)
@@ -127,17 +158,17 @@ class RetentionTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.parent = Path(self.temp.name)
-        self.dest = self.parent/'installed'
+        self.dest = self.parent / 'installed'
         self.dest.mkdir()
-        (self.dest/m.MARKER).write_text('managed\n')
+        (self.dest / m.MARKER).write_text('managed\n')
 
     def retired(self, name, failed=False, managed=True):
-        entry = self.parent/('installed-backup-'+name)
+        entry = self.parent / ('installed-backup-' + name)
         entry.mkdir()
         if managed:
-            (entry/m.MARKER).write_text('managed\n')
+            (entry / m.MARKER).write_text('managed\n')
         if failed:
-            (entry/m.FAILED).write_text('failed\n')
+            (entry / m.FAILED).write_text('failed\n')
         time.sleep(0.01)
         return entry
 
@@ -166,17 +197,22 @@ class RetentionTests(unittest.TestCase):
 
     def test_restore_marks_the_failed_candidate(self):
         previous = self.retired('previous')
-        (self.dest/m.HEALTHY).write_text('stale\n')
+        (self.dest / m.HEALTHY).write_text('stale\n')
         m.restore(self.dest, previous)
-        failed = [p for p in self.parent.iterdir() if (p/m.FAILED).exists()]
+        failed = [p for p in self.parent.iterdir() if (p / m.FAILED).exists()]
         self.assertEqual(len(failed), 1)
-        self.assertFalse((failed[0]/m.HEALTHY).exists())
-        self.assertTrue((self.dest/m.MARKER).exists())
+        self.assertFalse((failed[0] / m.HEALTHY).exists())
+        self.assertTrue((self.dest / m.MARKER).exists())
 
     def test_installer_exit_status_reflects_the_failure(self):
-        for code, status in (('installer-busy', job_errors.EXIT_INSTALLER_BUSY), ('health-check-failed', job_errors.EXIT_HEALTH_CHECK), (None, 1)):
-            with self.subTest(code=code), patch.object(sys, 'argv', ['install.py', 'source', 'upgrade']), \
-                    patch.object(m, 'source', side_effect=m.InstallError('fixture', code)):
+        for code, status in (
+            ('installer-busy', job_errors.EXIT_INSTALLER_BUSY),
+            ('health-check-failed', job_errors.EXIT_HEALTH_CHECK),
+            (None, 1),
+        ):
+            with self.subTest(code=code), patch.object(
+                sys, 'argv', ['install.py', 'source', 'upgrade']
+            ), patch.object(m, 'source', side_effect=m.InstallError('fixture', code)):
                 self.assertEqual(m.main(), status)
 
 

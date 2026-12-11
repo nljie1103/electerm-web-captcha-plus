@@ -18,7 +18,7 @@ const bounds = {
   LOGIN_GLOBAL_WINDOW_SECONDS: [10, 3600],
   LOGIN_GLOBAL_PAUSE_SECONDS: [10, 3600]
 }
-export function validateLoginGuardField (key, value) {
+export function validateLoginGuardField(key, value) {
   if (!Object.hasOwn(loginGuardDefaults, key)) return
   if (key.startsWith('ENABLE_')) {
     if (!['0', '1'].includes(value)) throw new TypeError('Invalid login protection flag')
@@ -27,7 +27,7 @@ export function validateLoginGuardField (key, value) {
   const [min, max] = bounds[key]
   if (!/^[0-9]{1,5}$/.test(value) || +value < min || +value > max) throw new TypeError('Invalid login protection limit')
 }
-export function loginGuardPolicy (env) {
+export function loginGuardPolicy(env) {
   const config = { ...loginGuardDefaults }
   for (const key of Object.keys(config)) {
     if (Object.hasOwn(env, key)) config[key] = env[key]
@@ -37,7 +37,7 @@ export function loginGuardPolicy (env) {
 }
 // Process-local, bounded rolling windows. Reserve attempts before awaiting
 // authentication. Only actual HTTP 401 login failures consume failure quota.
-export function createLoginGuard (env, { clock = Date.now, audit = () => {} } = {}) {
+export function createLoginGuard(env, { clock = Date.now, audit = () => {} } = {}) {
   let policy = loginGuardPolicy(env)
   const ips = new Map()
   const global = []
@@ -51,18 +51,24 @@ export function createLoginGuard (env, { clock = Date.now, audit = () => {} } = 
     while (list.length && list[0] <= now - 3600000) list.shift()
   }
   const recent = (list, now, key) => list.filter(at => at > now - seconds(key)).length
-  const emit = event => { try { audit(event) } catch { /* no secrets in event */ } }
-  function configure (next) { policy = loginGuardPolicy(next) }
-  function status (ip, now = clock()) {
+  const emit = (event) => {
+    try {
+      audit(event)
+    } catch { /* no secrets in event */ }
+  }
+  function configure(next) {
+    policy = loginGuardPolicy(next)
+  }
+  function status(ip, now = clock()) {
     const row = ips.get(ip)
     const ipUntil = enabled('ENABLE_LOGIN_IP_BAN') ? row?.until || 0 : 0
     const pauseUntil = enabled('ENABLE_LOGIN_GLOBAL_PAUSE') ? globalUntil : 0
     return { ipUntil: ipUntil > now ? ipUntil : 0, globalUntil: pauseUntil > now ? pauseUntil : 0 }
   }
-  function admit (req, trustedIp) {
+  function admit(req, trustedIp) {
     const now = clock()
     const ip = normalizeIp(trustedIp) || normalizeIp(req.socket?.remoteAddress) || 'unknown'
-    if (!enabled('ENABLE_LOGIN_IP_BAN') && !enabled('ENABLE_LOGIN_GLOBAL_PAUSE')) return { finish () {} }
+    if (!enabled('ENABLE_LOGIN_IP_BAN') && !enabled('ENABLE_LOGIN_GLOBAL_PAUSE')) return { finish() {} }
     prune(global, now)
     for (const [key, row] of ips) {
       prune(row.failures, now)
@@ -80,15 +86,17 @@ export function createLoginGuard (env, { clock = Date.now, audit = () => {} } = 
     row.pending++
     pending++
     let finished = false
-    return { finish (failed) {
+    return { finish(failed) {
       if (finished) return
       finished = true
       row.pending--
       pending--
       const at = clock()
       if (failed) {
-        prune(row.failures, at); prune(global, at)
-        row.failures.push(at); global.push(at)
+        prune(row.failures, at)
+        prune(global, at)
+        row.failures.push(at)
+        global.push(at)
         if (row.failures.length > 100) row.failures.shift()
         if (global.length > 1000) global.shift()
         if (enabled('ENABLE_LOGIN_IP_BAN') && row.until <= at && recent(row.failures, at, 'LOGIN_IP_WINDOW_SECONDS') >= +policy.LOGIN_IP_FAILURE_LIMIT) {

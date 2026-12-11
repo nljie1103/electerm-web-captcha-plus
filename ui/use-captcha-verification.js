@@ -2,13 +2,13 @@ import { turnstileErrorText } from './turnstile-errors.js'
 import { useEffect, useRef, useState } from './host.js'
 import { captchaParts, answerKey, partComplete } from './captcha-group.jsx'
 
-export default function useCaptchaVerification (challenge, answers, setAnswers, onFailure, onWaitingExpired, url, request = fetch) {
+export default function useCaptchaVerification(challenge, answers, setAnswers, onFailure, onWaitingExpired, url, request = fetch) {
   const [progress, setProgress] = useState({ id: null, verified: [], pending: null, failed: false, receipt: null, expires: 0 })
   const active = useRef(null)
   const callbacks = useRef(onFailure)
   callbacks.current = { onFailure, onWaitingExpired, setAnswers }
   const id = challenge?.id
-  const clearAnswer = key => callbacks.current.setAnswers(prev => {
+  const clearAnswer = key => callbacks.current.setAnswers((prev) => {
     const next = { ...prev }
     delete next[key]
     return next
@@ -72,14 +72,14 @@ export default function useCaptchaVerification (challenge, answers, setAnswers, 
       if (instance.disposed) return
       instance.pending = null
       instance.failed = true
-      if (['turnstile','recaptcha'].includes(part.type)) instance.error = instance.partErrors[key] || (part.type==='recaptcha'?'recaptcha-token-invalid':'turnstile-expired')
+      if (['turnstile', 'recaptcha'].includes(part.type)) instance.error = instance.partErrors[key] || (part.type === 'recaptcha' ? 'recaptcha-token-invalid' : 'turnstile-expired')
       instance.verified = []
       clearTimeout(instance.timer)
       instance.receipt = null
       setProgress({ ...instance })
       callbacks.current.onFailure(instance.error)
     }
-    async function verify () {
+    async function verify() {
       try {
         const response = await request(url('/api/login/challenge'), {
           method: 'POST',
@@ -92,9 +92,9 @@ export default function useCaptchaVerification (challenge, answers, setAnswers, 
           callbacks.current.onWaitingExpired?.()
           return
         }
-        if (!response.ok && part.type==='recaptcha'){
-          const detail=await response.json().catch(()=>null)
-          instance.partErrors={...instance.partErrors,[key]:turnstileErrorText(detail?.error,'en')&&detail.error.startsWith('recaptcha-')?detail.error:'recaptcha-token-invalid'}
+        if (!response.ok && part.type === 'recaptcha') {
+          const detail = await response.json().catch(() => null)
+          instance.partErrors = { ...instance.partErrors, [key]: turnstileErrorText(detail?.error, 'en') && detail.error.startsWith('recaptcha-') ? detail.error : 'recaptcha-token-invalid' }
         }
         if (!response.ok && part.type === 'turnstile') {
           const detail = await response.json().catch(() => null)
@@ -140,7 +140,7 @@ export default function useCaptchaVerification (challenge, answers, setAnswers, 
         setProgress({ ...instance })
       } catch {
         if (instance.disposed) return
-        if (part.type==='recaptcha' && !instance.partErrors[key]) instance.partErrors={...instance.partErrors,[key]:'recaptcha-service-unavailable'}
+        if (part.type === 'recaptcha' && !instance.partErrors[key]) instance.partErrors = { ...instance.partErrors, [key]: 'recaptcha-service-unavailable' }
         if (part.type === 'turnstile' && !instance.partErrors[key]) instance.partErrors = { ...instance.partErrors, [key]: 'turnstile-request-failed' }
         if (instance.independent) {
           instance.pending = null
@@ -161,11 +161,11 @@ export default function useCaptchaVerification (challenge, answers, setAnswers, 
     }
     setProgress({ ...instance })
   }
-  const retryPart = async key => {
+  const retryPart = async (key) => {
     const instance = active.current
     const part = captchaParts(challenge).map(p => instance?.replacements[answerKey(p)] || p).find(p => answerKey(p) === key)
-    if (!instance || instance.disposed || instance.failed || instance.pending || instance.retrying ||
-      (!part?.deferred && !instance.failedParts.includes(key)) || instance.verified.includes(key) || Date.now() < instance.retryAt) return
+    if (!instance || instance.disposed || instance.failed || instance.pending || instance.retrying
+      || (!part?.deferred && !instance.failedParts.includes(key)) || instance.verified.includes(key) || Date.now() < instance.retryAt) return
     instance.retrying = key
     setProgress({ ...instance })
     try {
@@ -201,7 +201,11 @@ export default function useCaptchaVerification (challenge, answers, setAnswers, 
       }
       const result = await response.json()
       if (instance.disposed || answerKey(result.part || {}) !== key || typeof result.part.id !== 'string') return
-      callbacks.current.setAnswers(prev => { const next = { ...prev }; delete next[key]; return next })
+      callbacks.current.setAnswers((prev) => {
+        const next = { ...prev }
+        delete next[key]
+        return next
+      })
       instance.replacements = { ...instance.replacements, [key]: result.part }
       instance.failedParts = instance.failedParts.filter(p => p !== key)
       const nextErrors = { ...instance.partErrors }

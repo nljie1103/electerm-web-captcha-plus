@@ -3,19 +3,19 @@
 Mocked sudo, systemctl and helper; the real ones run in
 tools/ci/integration/nginx-repair.sh and helper-upgrade.sh.
 """
+
 import hashlib
 import importlib.util
 import json
-import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, call, patch
 
-SCRIPTS=Path(__file__).resolve().parents[1]/'scripts'
-sys.path.insert(0,str(SCRIPTS))
+SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
+sys.path.insert(0, str(SCRIPTS))
 import install as m
 import job_errors
 import proxy_web as p
@@ -23,7 +23,11 @@ import repair_proxy
 
 
 def parse(text):
-    return dict(line.split('=',1) for line in text.splitlines() if '=' in line and not line.lstrip().startswith('#'))
+    return dict(
+        line.split('=', 1)
+        for line in text.splitlines()
+        if '=' in line and not line.lstrip().startswith('#')
+    )
 
 
 def sha(text):
@@ -32,211 +36,309 @@ def sha(text):
 
 class Workspace(unittest.TestCase):
     def setUp(self):
-        self.work=tempfile.TemporaryDirectory()
+        self.work = tempfile.TemporaryDirectory()
         self.addCleanup(self.work.cleanup)
-        self.base=Path(self.work.name)
-        self.host=self.base/'electerm-web';self.host.mkdir()
-        self.settings=self.base/'settings';self.settings.mkdir(mode=0o700)
-        for patcher in (patch.object(p,'ROOT',self.base/'helpers'),patch.object(p,'root_owned',lambda path:None)):
-            patcher.start();self.addCleanup(patcher.stop)
-        self.unit='fixture.service'
-        self.helper=p.helper_for(self.host,self.unit)
-        self.command=['source','upgrade','--host',str(self.host),'--systemd',self.unit]
+        self.base = Path(self.work.name)
+        self.host = self.base / 'electerm-web'
+        self.host.mkdir()
+        self.settings = self.base / 'settings'
+        self.settings.mkdir(mode=0o700)
+        for patcher in (
+            patch.object(p, 'ROOT', self.base / 'helpers'),
+            patch.object(p, 'root_owned', lambda path: None),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.unit = 'fixture.service'
+        self.helper = p.helper_for(self.host, self.unit)
+        self.command = ['source', 'upgrade', '--host', str(self.host), '--systemd', self.unit]
 
 
 class HelperStateTests(Workspace):
     def setUp(self):
         super().setUp()
-        release=self.base/'release/scripts';release.mkdir(parents=True)
-        (release/'proxy-root.py').write_text('helper v2\n')
-        (release/'proxy_config.py').write_text('config v2\n')
-        patcher=patch.object(m,'ROOT',self.base/'release');patcher.start();self.addCleanup(patcher.stop)
-        known={'helper':{sha('helper v1\n'):1,sha('helper v2.0\n'):2},'proxy_config.py':{sha('config v1\n'):1,sha('config v2.0\n'):2}}
-        patcher=patch.object(p,'RELEASED_HELPERS',known);patcher.start();self.addCleanup(patcher.stop)
+        release = self.base / 'release/scripts'
+        release.mkdir(parents=True)
+        (release / 'proxy-root.py').write_text('helper v2\n')
+        (release / 'proxy_config.py').write_text('config v2\n')
+        patcher = patch.object(m, 'ROOT', self.base / 'release')
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        known = {
+            'helper': {sha('helper v1\n'): 1, sha('helper v2.0\n'): 2},
+            'proxy_config.py': {sha('config v1\n'): 1, sha('config v2.0\n'): 2},
+        }
+        patcher = patch.object(p, 'RELEASED_HELPERS', known)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.helper.parent.mkdir(parents=True)
 
-    def install(self,helper,config):
-        (self.helper.parent/'helper').write_text(helper)
-        (self.helper.parent/'proxy_config.py').write_text(config)
+    def install(self, helper, config):
+        (self.helper.parent / 'helper').write_text(helper)
+        (self.helper.parent / 'proxy_config.py').write_text(config)
 
     def test_states(self):
-        self.assertEqual(p.helper_state(self.helper),'unknown')  # nothing installed
-        for helper,config,state in (('helper v2\n','config v2\n','current'),('helper v1\n','config v1\n','upgradable'),
-                                    ('helper v1\n','config v2\n','upgradable'),('helper v2\n','config v1\n','upgradable'),
-                                    ('helper v2.0\n','config v2\n','compatible'),('helper v2.0\n','config v2.0\n','compatible'),
-                                    ('helper v2.0\n','config v1\n','upgradable'),
-                                    ('edited\n','config v1\n','unknown'),('helper v1\n','edited\n','unknown')):
-            with self.subTest(helper=helper,config=config):
-                self.install(helper,config)
-                self.assertEqual(p.helper_state(self.helper),state)
+        self.assertEqual(p.helper_state(self.helper), 'unknown')  # nothing installed
+        for helper, config, state in (
+            ('helper v2\n', 'config v2\n', 'current'),
+            ('helper v1\n', 'config v1\n', 'upgradable'),
+            ('helper v1\n', 'config v2\n', 'upgradable'),
+            ('helper v2\n', 'config v1\n', 'upgradable'),
+            ('helper v2.0\n', 'config v2\n', 'compatible'),
+            ('helper v2.0\n', 'config v2.0\n', 'compatible'),
+            ('helper v2.0\n', 'config v1\n', 'upgradable'),
+            ('edited\n', 'config v1\n', 'unknown'),
+            ('helper v1\n', 'edited\n', 'unknown'),
+        ):
+            with self.subTest(helper=helper, config=config):
+                self.install(helper, config)
+                self.assertEqual(p.helper_state(self.helper), state)
 
     def test_upgrade_installs_module_before_helper_through_atomic_renames(self):
-        self.install('helper v1\n','config v1\n')
-        def run(*args,**kw):
-            if args[:2]==('sudo','mv'):Path(args[-1]).write_text(Path(args[-2]).read_text())
-            elif args[:2]==('sudo','install'):Path(args[-1]).write_text(Path(args[-2]).read_text())
-        with patch.object(m,'run',side_effect=run) as sudo:
+        self.install('helper v1\n', 'config v1\n')
+
+        def run(*args, **kw):
+            if args[:2] == ('sudo', 'mv') or args[:2] == ('sudo', 'install'):
+                Path(args[-1]).write_text(Path(args[-2]).read_text())
+
+        with patch.object(m, 'run', side_effect=run) as sudo:
             p.install_helper_files(self.helper)
-        targets=[str(c.args[-1]) for c in sudo.call_args_list if c.args[1]=='mv']
-        self.assertEqual(targets,[str(self.helper.parent/'proxy_config.py'),str(self.helper)])
-        self.assertEqual(p.helper_state(self.helper),'current')
+        targets = [str(c.args[-1]) for c in sudo.call_args_list if c.args[1] == 'mv']
+        self.assertEqual(targets, [str(self.helper.parent / 'proxy_config.py'), str(self.helper)])
+        self.assertEqual(p.helper_state(self.helper), 'current')
 
 
 class HelperCallTests(Workspace):
-    def call(self,returncode,stderr='',stdout='',action='check',admin=False):
-        self.helper.parent.mkdir(parents=True,exist_ok=True);self.helper.touch()
-        result=subprocess.CompletedProcess([],returncode,stdout,stderr)
-        with patch.object(p.subprocess,'run',return_value=result) as run:
-            output=p.helper_call(self.helper,action,admin=admin)
-        return output,run.call_args.args[0]
+    def call(self, returncode, stderr='', stdout='', action='check', admin=False):
+        self.helper.parent.mkdir(parents=True, exist_ok=True)
+        self.helper.touch()
+        result = subprocess.CompletedProcess([], returncode, stdout, stderr)
+        with patch.object(p.subprocess, 'run', return_value=result) as run:
+            output = p.helper_call(self.helper, action, admin=admin)
+        return output, run.call_args.args[0]
 
     def test_codes_and_commands(self):
-        output,command=self.call(0,stdout='{"protocol": 2, "pending": false}\n',action='status')
-        self.assertEqual(command,['/usr/bin/sudo','-k','-n','--',str(self.helper),'status'])
-        self.assertIn('pending',output)
-        for stderr,code in (('Proxy helper failed: nginx-tree-untrusted\n','nginx-tree-untrusted'),
-                            ('Proxy helper failed: not-a-code\n','helper-failed'),
-                            ('sudo: a password is required\n','repair-not-authorized')):
-            with self.subTest(stderr=stderr),self.assertRaises(p.HelperFailed) as caught:self.call(1,stderr)
-            self.assertEqual(caught.exception.code,code)
+        output, command = self.call(
+            0, stdout='{"protocol": 2, "pending": false}\n', action='status'
+        )
+        self.assertEqual(command, ['/usr/bin/sudo', '-k', '-n', '--', str(self.helper), 'status'])
+        self.assertIn('pending', output)
+        for stderr, code in (
+            ('Proxy helper failed: nginx-tree-untrusted\n', 'nginx-tree-untrusted'),
+            ('Proxy helper failed: not-a-code\n', 'helper-failed'),
+            ('sudo: a password is required\n', 'repair-not-authorized'),
+        ):
+            with self.subTest(stderr=stderr), self.assertRaises(p.HelperFailed) as caught:
+                self.call(1, stderr)
+            self.assertEqual(caught.exception.code, code)
             with self.assertRaises(job_errors.JobError) as job:
-                with job_errors.failing_as('helper-apply-failed'):raise caught.exception
-            self.assertEqual(job.exception.code,code)
-        _,command=self.call(0,action='revoke',admin=True)
-        self.assertEqual(command,['/usr/bin/sudo','--',str(self.helper),'revoke'])
-        with self.assertRaises(m.InstallError):self.call(0,action='revoke')
-        with self.assertRaises(m.InstallError):self.call(0,action='shell',admin=True)
+                with job_errors.failing_as('helper-apply-failed'):
+                    raise caught.exception
+            self.assertEqual(job.exception.code, code)
+        _, command = self.call(0, action='revoke', admin=True)
+        self.assertEqual(command, ['/usr/bin/sudo', '--', str(self.helper), 'revoke'])
+        with self.assertRaises(m.InstallError):
+            self.call(0, action='revoke')
+        with self.assertRaises(m.InstallError):
+            self.call(0, action='shell', admin=True)
 
 
 class RecoveryTests(Workspace):
-    original='HOST=127.0.0.1\nSERVER_PASS=fixture\n'
-    updated=original+'PLUS_LOGIN_IP_SOURCE=trusted-proxy\nPLUS_TRUSTED_PROXY_IPS=127.0.0.1\nPLUS_TRUSTED_PROXY_TOKEN='+'a'*64+'\n'
+    original = 'HOST=127.0.0.1\nSERVER_PASS=fixture\n'
+    updated = (
+        original
+        + 'PLUS_LOGIN_IP_SOURCE=trusted-proxy\nPLUS_TRUSTED_PROXY_IPS=127.0.0.1\nPLUS_TRUSTED_PROXY_TOKEN='
+        + 'a' * 64
+        + '\n'
+    )
 
-    def prepare(self,env,journal=True):
-        (self.host/'.env').write_text(env)
-        backup=self.host/'.captcha-plus-proxy-backup-abc123';backup.mkdir()
-        (backup/'env').write_text(self.original)
+    def prepare(self, env, journal=True):
+        (self.host / '.env').write_text(env)
+        backup = self.host / '.captcha-plus-proxy-backup-abc123'
+        backup.mkdir()
+        (backup / 'env').write_text(self.original)
         if journal:
-            path=self.settings/p.JOURNAL
-            path.write_text(json.dumps({'backup':backup.name,'original':sha(self.original),'updated':sha(self.updated)}));path.chmod(0o600)
+            path = self.settings / p.JOURNAL
+            path.write_text(
+                json.dumps(
+                    {
+                        'backup': backup.name,
+                        'original': sha(self.original),
+                        'updated': sha(self.updated),
+                    }
+                )
+            )
+            path.chmod(0o600)
 
-    def recover(self,pending,state='current'):
-        with patch.object(p,'helper_state',return_value=state),\
-             patch.object(p,'helper_status',return_value={'protocol':2,'pending':pending}),\
-             patch.object(p,'fixed_sudo') as sudo,patch.object(m,'SystemdControl') as control:
-            outcome=p.recover_repair(self.settings,self.command)
-        return outcome,[c.args[1] for c in sudo.call_args_list],[c.args[0] for c in control.return_value.command.call_args_list]
+    def recover(self, pending, state='current'):
+        with patch.object(p, 'helper_state', return_value=state), patch.object(
+            p, 'helper_status', return_value={'protocol': 2, 'pending': pending}
+        ), patch.object(p, 'fixed_sudo') as sudo, patch.object(m, 'SystemdControl') as control:
+            outcome = p.recover_repair(self.settings, self.command)
+        return (
+            outcome,
+            [c.args[1] for c in sudo.call_args_list],
+            [c.args[0] for c in control.return_value.command.call_args_list],
+        )
 
     def test_pending_repair_with_updated_env_is_fully_undone(self):
         self.prepare(self.updated)
-        self.assertEqual(self.recover(True),('recovered',['rollback'],['stop','start']))
-        self.assertEqual((self.host/'.env').read_text(),self.original)
-        self.assertFalse((self.settings/p.JOURNAL).exists())
+        self.assertEqual(self.recover(True), ('recovered', ['rollback'], ['stop', 'start']))
+        self.assertEqual((self.host / '.env').read_text(), self.original)
+        self.assertFalse((self.settings / p.JOURNAL).exists())
 
     def test_committed_repair_is_kept(self):
         self.prepare(self.updated)
-        self.assertEqual(self.recover(False),('completed',[],['start']))
-        self.assertEqual((self.host/'.env').read_text(),self.updated)
+        self.assertEqual(self.recover(False), ('completed', [], ['start']))
+        self.assertEqual((self.host / '.env').read_text(), self.updated)
 
     def test_crash_before_env_change(self):
         self.prepare(self.original)
-        self.assertEqual(self.recover(True),('recovered',['rollback'],['start']))
-        self.assertEqual((self.host/'.env').read_text(),self.original)
+        self.assertEqual(self.recover(True), ('recovered', ['rollback'], ['start']))
+        self.assertEqual((self.host / '.env').read_text(), self.original)
 
     def test_env_edited_by_someone_else_needs_a_person(self):
-        self.prepare(self.original+'EXTRA=1\n')
-        with self.assertRaises(job_errors.JobError) as caught:self.recover(True)
-        self.assertEqual(caught.exception.code,'rollback-incomplete')
-        self.assertTrue((self.settings/p.JOURNAL).exists())
+        self.prepare(self.original + 'EXTRA=1\n')
+        with self.assertRaises(job_errors.JobError) as caught:
+            self.recover(True)
+        self.assertEqual(caught.exception.code, 'rollback-incomplete')
+        self.assertTrue((self.settings / p.JOURNAL).exists())
 
     def test_without_journal_only_the_helper_is_rolled_back(self):
-        self.prepare(self.original,journal=False)
-        self.assertEqual(self.recover(True),('recovered',['rollback'],['start']))
+        self.prepare(self.original, journal=False)
+        self.assertEqual(self.recover(True), ('recovered', ['rollback'], ['start']))
 
     def test_protocol_1_helper_cannot_recover(self):
         self.prepare(self.updated)
-        with self.assertRaises(job_errors.JobError) as caught:self.recover(True,'upgradable')
-        self.assertEqual(caught.exception.code,'helper-upgrade-required')
+        with self.assertRaises(job_errors.JobError) as caught:
+            self.recover(True, 'upgradable')
+        self.assertEqual(caught.exception.code, 'helper-upgrade-required')
 
     def test_repair_job_requires_protocol_2(self):
-        with patch.object(p,'helper_state',return_value='upgradable'),self.assertRaises(job_errors.JobError) as caught:
-            p.repair_job(self.settings,self.host,self.command,Mock())
-        self.assertEqual(caught.exception.code,'helper-upgrade-required')
+        with patch.object(p, 'helper_state', return_value='upgradable'), self.assertRaises(
+            job_errors.JobError
+        ) as caught:
+            p.repair_job(self.settings, self.host, self.command, Mock())
+        self.assertEqual(caught.exception.code, 'helper-upgrade-required')
 
 
 class EnvTests(unittest.TestCase):
     def test_remove_env_undoes_edit_env_without_touching_other_values(self):
-        original='HOST=127.0.0.1\n# keep\nSERVER_PASS=x\n'
-        values=dict(zip(p.KEYS,('trusted-proxy','127.0.0.1','a'*64)))
-        edited=repair_proxy.edit_env(original,values,parse)
-        removed=repair_proxy.remove_env(edited,p.KEYS,parse)
-        self.assertEqual(parse(removed),parse(original))
-        self.assertIn('# keep',removed)
-        self.assertNotIn('authenticated local proxy',removed)
+        original = 'HOST=127.0.0.1\n# keep\nSERVER_PASS=x\n'
+        values = dict(zip(p.KEYS, ('trusted-proxy', '127.0.0.1', 'a' * 64)))
+        edited = repair_proxy.edit_env(original, values, parse)
+        removed = repair_proxy.remove_env(edited, p.KEYS, parse)
+        self.assertEqual(parse(removed), parse(original))
+        self.assertIn('# keep', removed)
+        self.assertNotIn('authenticated local proxy', removed)
 
 
 class RevokeTests(Workspace):
     def setUp(self):
         super().setUp()
         self.helper.parent.mkdir(parents=True)
-        self.token='b'*64
-        plan=self.settings/'proxy-repair.json'
-        plan.write_text(json.dumps({'domain':'fixture.example','port':5577,'token':self.token}));plan.chmod(0o600)
-        self.args=Mock(host=str(self.host),systemd=self.unit)
+        self.token = 'b' * 64
+        plan = self.settings / 'proxy-repair.json'
+        plan.write_text(
+            json.dumps({'domain': 'fixture.example', 'port': 5577, 'token': self.token})
+        )
+        plan.chmod(0o600)
+        self.args = Mock(host=str(self.host), systemd=self.unit)
 
-    def revoke(self,env,state='upgradable'):
-        (self.host/'.env').write_text(env)
-        order=Mock()
-        with patch.object(m,'detect_host',return_value=self.host),patch.object(p,'settings_path',return_value=self.settings),\
-             patch.object(p,'parse_env',side_effect=parse),patch.object(p,'existing_rule',return_value=True),\
-             patch.object(p,'helper_state',return_value=state),patch.object(p,'install_helper_files',order.install),\
-             patch.object(p,'helper_call',order.helper),patch.object(m,'run',order.sudo):
-            changed=p.revoke(self.args)
-        return changed,order.mock_calls
+    def revoke(self, env, state='upgradable'):
+        (self.host / '.env').write_text(env)
+        order = Mock()
+        with patch.object(m, 'detect_host', return_value=self.host), patch.object(
+            p, 'settings_path', return_value=self.settings
+        ), patch.object(p, 'parse_env', side_effect=parse), patch.object(
+            p, 'existing_rule', return_value=True
+        ), patch.object(p, 'helper_state', return_value=state), patch.object(
+            p, 'install_helper_files', order.install
+        ), patch.object(p, 'helper_call', order.helper), patch.object(m, 'run', order.sudo):
+            changed = p.revoke(self.args)
+        return changed, order.mock_calls
 
     def test_rule_first_then_upgrade_then_admin_revoke_then_env(self):
-        env='HOST=127.0.0.1\nPLUS_LOGIN_IP_SOURCE=trusted-proxy\nPLUS_TRUSTED_PROXY_IPS=127.0.0.1\nPLUS_TRUSTED_PROXY_TOKEN='+self.token+'\n'
-        changed,calls=self.revoke(env)
+        env = (
+            'HOST=127.0.0.1\nPLUS_LOGIN_IP_SOURCE=trusted-proxy\nPLUS_TRUSTED_PROXY_IPS=127.0.0.1\nPLUS_TRUSTED_PROXY_TOKEN='
+            + self.token
+            + '\n'
+        )
+        changed, calls = self.revoke(env)
         self.assertTrue(changed)
-        self.assertEqual(calls,[call.sudo('sudo','rm','--',p.policy_for(self.helper)),call.install(self.helper),call.helper(self.helper,'revoke',admin=True)])
-        self.assertEqual(parse((self.host/'.env').read_text()),{'HOST':'127.0.0.1'})
-        self.assertFalse((self.settings/'proxy-repair.json').exists())
+        self.assertEqual(
+            calls,
+            [
+                call.sudo('sudo', 'rm', '--', p.policy_for(self.helper)),
+                call.install(self.helper),
+                call.helper(self.helper, 'revoke', admin=True),
+            ],
+        )
+        self.assertEqual(parse((self.host / '.env').read_text()), {'HOST': '127.0.0.1'})
+        self.assertFalse((self.settings / 'proxy-repair.json').exists())
 
     def test_trust_set_by_someone_else_is_kept(self):
-        env='HOST=127.0.0.1\nPLUS_LOGIN_IP_SOURCE=trusted-proxy\nPLUS_TRUSTED_PROXY_IPS=10.0.0.1\nPLUS_TRUSTED_PROXY_TOKEN='+'c'*64+'\n'
-        changed,calls=self.revoke(env,'current')
+        env = (
+            'HOST=127.0.0.1\nPLUS_LOGIN_IP_SOURCE=trusted-proxy\nPLUS_TRUSTED_PROXY_IPS=10.0.0.1\nPLUS_TRUSTED_PROXY_TOKEN='
+            + 'c' * 64
+            + '\n'
+        )
+        changed, calls = self.revoke(env, 'current')
         self.assertFalse(changed)
-        self.assertEqual((self.host/'.env').read_text(),env)
-        self.assertNotIn(call.install(self.helper),calls)
+        self.assertEqual((self.host / '.env').read_text(), env)
+        self.assertNotIn(call.install(self.helper), calls)
 
     def test_unknown_helper_is_left_for_a_person(self):
-        with self.assertRaises(m.InstallError):self.revoke('HOST=127.0.0.1\n','unknown')
-        self.assertTrue((self.settings/'proxy-repair.json').exists())
+        with self.assertRaises(m.InstallError):
+            self.revoke('HOST=127.0.0.1\n', 'unknown')
+        self.assertTrue((self.settings / 'proxy-repair.json').exists())
 
 
 class AgentRecoveryTests(Workspace):
     def setUp(self):
         super().setUp()
-        spec=importlib.util.spec_from_file_location('update_agent_under_test',SCRIPTS/'update-agent.py')
-        self.agent=importlib.util.module_from_spec(spec);spec.loader.exec_module(self.agent)
+        spec = importlib.util.spec_from_file_location(
+            'update_agent_under_test', SCRIPTS / 'update-agent.py'
+        )
+        self.agent = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.agent)
 
     def test_outcomes_map_to_console_status(self):
-        for outcome,expected in (('completed',('succeeded',None)),('recovered',('failed','interrupted'))):
-            with self.subTest(outcome=outcome),patch.object(p,'recover_repair',return_value=outcome):
-                self.assertEqual(self.agent.recover_interrupted_repair(self.settings,self.command),expected)
-        with patch.object(p,'recover_repair',side_effect=job_errors.JobError('site-edited')):
-            self.assertEqual(self.agent.recover_interrupted_repair(self.settings,self.command),('failed','site-edited'))
-        with patch.object(p,'recover_repair',side_effect=OSError('x')):
-            self.assertEqual(self.agent.recover_interrupted_repair(self.settings,self.command),('failed','rollback-incomplete'))
+        for outcome, expected in (
+            ('completed', ('succeeded', None)),
+            ('recovered', ('failed', 'interrupted')),
+        ):
+            with self.subTest(outcome=outcome), patch.object(
+                p, 'recover_repair', return_value=outcome
+            ):
+                self.assertEqual(
+                    self.agent.recover_interrupted_repair(self.settings, self.command), expected
+                )
+        with patch.object(p, 'recover_repair', side_effect=job_errors.JobError('site-edited')):
+            self.assertEqual(
+                self.agent.recover_interrupted_repair(self.settings, self.command),
+                ('failed', 'site-edited'),
+            )
+        with patch.object(p, 'recover_repair', side_effect=OSError('x')):
+            self.assertEqual(
+                self.agent.recover_interrupted_repair(self.settings, self.command),
+                ('failed', 'rollback-incomplete'),
+            )
 
     def test_upgrade_notice_only_for_an_earlier_helper(self):
-        (self.settings/'proxy-repair.json').write_text('{}')
-        self.assertIsNone(self.agent.repair_notice(self.settings,self.command))  # no helper directory
+        (self.settings / 'proxy-repair.json').write_text('{}')
+        self.assertIsNone(
+            self.agent.repair_notice(self.settings, self.command)
+        )  # no helper directory
         self.helper.parent.mkdir(parents=True)
-        for state,notice in (('upgradable','helper-upgrade-required'),('unknown','helper-upgrade-required'),('current',None)):
-            with self.subTest(state=state),patch.object(p,'helper_state',return_value=state):
-                self.assertEqual(self.agent.repair_notice(self.settings,self.command),notice)
+        for state, notice in (
+            ('upgradable', 'helper-upgrade-required'),
+            ('unknown', 'helper-upgrade-required'),
+            ('current', None),
+        ):
+            with self.subTest(state=state), patch.object(p, 'helper_state', return_value=state):
+                self.assertEqual(self.agent.repair_notice(self.settings, self.command), notice)
 
 
-if __name__=='__main__':
+if __name__ == '__main__':
     unittest.main()

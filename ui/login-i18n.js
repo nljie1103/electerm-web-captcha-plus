@@ -127,7 +127,7 @@ export const LOGIN_LANGS = [
 // language setting takes over and this is not consulted again.
 const STORE_KEY = 'electermWebLoginLang'
 
-function stored () {
+function stored() {
   try {
     return window.localStorage.getItem(STORE_KEY)
   } catch (e) {
@@ -138,14 +138,14 @@ function stored () {
 
 // The app's locale ids are zh_cn / zh_tw / en_us / ..., and until the config
 // lands there is nothing but the visitor's own choice and the browser.
-export function loginLang () {
+export function loginLang() {
   const { store } = window
   const set = store && store.config && store.config.language
   const lang = String(stored() || set || navigator.language || '')
   return /^zh/i.test(lang) ? 'zh' : 'en'
 }
 
-export function setLoginLang (lang) {
+export function setLoginLang(lang) {
   try {
     window.localStorage.setItem(STORE_KEY, lang)
   } catch (e) {
@@ -153,6 +153,6 @@ export function setLoginLang (lang) {
   }
 }
 
-export function loginText (lang) {
+export function loginText(lang) {
   return LANGS[lang] || LANGS[loginLang()] || en
 }

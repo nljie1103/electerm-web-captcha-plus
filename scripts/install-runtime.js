@@ -6,52 +6,63 @@ import { pipeline } from 'node:stream/promises'
 import { Readable, Transform } from 'node:stream'
 import { execFileSync } from 'node:child_process'
 import { findJava, runtimeDir, jar } from '../runtime/java.js'
-const expected = (await readFile(new URL('../runtime/SHA256SUMS', import.meta.url),'utf8')).split(/\s+/)[0]
+const expected = (await readFile(new URL('../runtime/SHA256SUMS', import.meta.url), 'utf8')).split(/\s+/)[0]
 if (createHash('sha256').update(await readFile(jar)).digest('hex') !== expected) throw new Error('Tianai JAR integrity check failed')
-if (findJava()) { console.log('Tianai: Java runtime ready'); process.exit(0) }
-const libc = process.platform==='linux' && !process.report.getReport().header.glibcVersionRuntime ? 'alpine-linux' : 'linux'
-const platform = process.platform==='linux'?libc:process.platform==='darwin'?'mac':process.platform==='win32'?'windows':'unsupported'
-const arch = {x64:'x64',arm64:'aarch64'}[process.arch]
-const checksums = {
-  'x64_linux':'18f44fab9065217f3ba61d0eef8a7b5f3c3713aa7293001b0d4ac10ede3850f0',
-  'aarch64_linux':'52bc58323d9266538a6361a3cf8365fc1186dd9510d7f33f623681c4aabb7e72',
-  'x64_alpine-linux':'72835f41a468ae949fc058f8ec6a73d303ca3e5ea165621e08aacb36bb537bba',
-  'aarch64_alpine-linux':'0236751150c82f1ef91be8cc32a36091a95e97650285fea848f2bb82311e5da7',
-  'x64_mac':'10cee6ba4cd83fd4613a3f0bb3ef9dddd68c68d5f3ccfcc7e456707c9e1eafe0',
-  'aarch64_mac':'848feb1906c7de79de4f8391636042193fbd46eff86e26299506c4656f62c260',
-  'x64_windows':'e15ee1e54a5a3b38027a09cedfa87bc3348d7dd3ce50866dd3d9671d7fffc6c1'
+if (findJava()) {
+  console.log('Tianai: Java runtime ready')
+  process.exit(0)
 }
-const hash=checksums[arch+'_'+platform]
-if(!hash) throw new Error('Tianai: this platform requires an installed Java 21+ runtime')
-const ext=platform==='windows'?'zip':'tar.gz'
-const name='OpenJDK21U-jre_'+arch+'_'+platform+'_hotspot_21.0.13.1_2.'+ext
-await mkdir(runtimeDir,{recursive:true,mode:0o700})
-const temp=await mkdtemp(join(runtimeDir,'install-'))
+const libc = process.platform === 'linux' && !process.report.getReport().header.glibcVersionRuntime ? 'alpine-linux' : 'linux'
+const platform = process.platform === 'linux' ? libc : process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'windows' : 'unsupported'
+const arch = { x64: 'x64', arm64: 'aarch64' }[process.arch]
+const checksums = {
+  'x64_linux': '18f44fab9065217f3ba61d0eef8a7b5f3c3713aa7293001b0d4ac10ede3850f0',
+  'aarch64_linux': '52bc58323d9266538a6361a3cf8365fc1186dd9510d7f33f623681c4aabb7e72',
+  'x64_alpine-linux': '72835f41a468ae949fc058f8ec6a73d303ca3e5ea165621e08aacb36bb537bba',
+  'aarch64_alpine-linux': '0236751150c82f1ef91be8cc32a36091a95e97650285fea848f2bb82311e5da7',
+  'x64_mac': '10cee6ba4cd83fd4613a3f0bb3ef9dddd68c68d5f3ccfcc7e456707c9e1eafe0',
+  'aarch64_mac': '848feb1906c7de79de4f8391636042193fbd46eff86e26299506c4656f62c260',
+  'x64_windows': 'e15ee1e54a5a3b38027a09cedfa87bc3348d7dd3ce50866dd3d9671d7fffc6c1'
+}
+const hash = checksums[arch + '_' + platform]
+if (!hash) throw new Error('Tianai: this platform requires an installed Java 21+ runtime')
+const ext = platform === 'windows' ? 'zip' : 'tar.gz'
+const name = 'OpenJDK21U-jre_' + arch + '_' + platform + '_hotspot_21.0.13.1_2.' + ext
+await mkdir(runtimeDir, { recursive: true, mode: 0o700 })
+const temp = await mkdtemp(join(runtimeDir, 'install-'))
 try {
-  const archive=join(temp,name)
-  const response=await fetch('https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/'+name,{signal:AbortSignal.timeout(180000)})
-  if(!response.ok||!response.body)throw new Error('Java download failed: '+response.status)
-  const digest=createHash('sha256')
-  let size=0
-  await pipeline(Readable.fromWeb(response.body),new Transform({transform(chunk,enc,cb){size+=chunk.length;if(size>100*1024*1024)return cb(new Error('Runtime archive exceeds limit'));digest.update(chunk);cb(null,chunk)}}),createWriteStream(archive,{mode:0o600}))
-  if(digest.digest('hex')!==hash)throw new Error('Java runtime checksum mismatch')
-  const extracted=join(temp,'extracted')
+  const archive = join(temp, name)
+  const response = await fetch('https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/' + name, { signal: AbortSignal.timeout(180000) })
+  if (!response.ok || !response.body) throw new Error('Java download failed: ' + response.status)
+  const digest = createHash('sha256')
+  let size = 0
+  await pipeline(Readable.fromWeb(response.body), new Transform({ transform(chunk, enc, cb) {
+    size += chunk.length
+    if (size > 100 * 1024 * 1024) return cb(new Error('Runtime archive exceeds limit'))
+    digest.update(chunk)
+    cb(null, chunk)
+  } }), createWriteStream(archive, { mode: 0o600 }))
+  if (digest.digest('hex') !== hash) throw new Error('Java runtime checksum mismatch')
+  const extracted = join(temp, 'extracted')
   await mkdir(extracted)
-  execFileSync('tar',['-xf',archive,'-C',extracted],{timeout:120000,stdio:'inherit'})
-  const dirs=(await readdir(extracted,{withFileTypes:true})).filter(d=>d.isDirectory())
-  if(dirs.length!==1)throw new Error('Unexpected Java archive layout')
+  execFileSync('tar', ['-xf', archive, '-C', extracted], { timeout: 120000, stdio: 'inherit' })
+  const dirs = (await readdir(extracted, { withFileTypes: true })).filter(d => d.isDirectory())
+  if (dirs.length !== 1) throw new Error('Unexpected Java archive layout')
   // Repair only the staged private JRE; leave system Java untouched.
-  const old=join(runtimeDir,'jre')
-  const backup=join(temp,'previous-jre')
-  let moved=false
-  try { await rename(old,backup); moved=true } catch(error) { if(error.code!=='ENOENT')throw error }
+  const old = join(runtimeDir, 'jre')
+  const backup = join(temp, 'previous-jre')
+  let moved = false
   try {
-    await rename(join(extracted,dirs[0].name),old)
-    if(!findJava())throw new Error('Downloaded Java runtime is not runnable (check OS libraries)')
-  } catch(error) {
-    await rm(old,{recursive:true,force:true})
-    if(moved)await rename(backup,old)
+    await rename(old, backup)
+    moved = true
+  } catch (error) { if (error.code !== 'ENOENT') throw error }
+  try {
+    await rename(join(extracted, dirs[0].name), old)
+    if (!findJava()) throw new Error('Downloaded Java runtime is not runnable (check OS libraries)')
+  } catch (error) {
+    await rm(old, { recursive: true, force: true })
+    if (moved) await rename(backup, old)
     throw error
   }
   console.log('Tianai: verified private Java runtime installed')
-} finally {await rm(temp,{recursive:true,force:true})}
+} finally { await rm(temp, { recursive: true, force: true }) }

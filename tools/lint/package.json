@@ -1,0 +1,12 @@
+{
+  "name": "electerm-web-captcha-plus-lint",
+  "private": true,
+  "type": "module",
+  "description": "Lint tooling for development and CI. Kept apart from the extension's package.json so host installations never download it.",
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@stylistic/eslint-plugin": "6.1.0",
+    "eslint": "10.16.0",
+    "globals": "17.15.0"
+  }
+}

@@ -27,7 +27,9 @@ test('character CAPTCHA challenges expire, bind peer and origin, and are consume
   const req = (body = {}, ip = '127.0.0.1', origin = 'http://localhost') => ({ body, socket: { remoteAddress: ip }, headers: { origin } })
   const generate = async () => {
     let c
-    await mfa.challenge(req(), { json (value) { c = value } })
+    await mfa.challenge(req(), { json(value) {
+      c = value
+    } })
     return c
   }
   const first = await generate()
@@ -47,12 +49,17 @@ test('character and ALTCHA must both pass; image validation runs before expensiv
   let calls = 0
   const mfa = createLoginMfa({ ENABLE_AUTH: '1', CAPTCHA_TYPE: 'altcha,image' }, {
     characterFactory: async () => ({ answer: 'ABCD2', publicData: { type: 'image', image: 'fixture' } }),
-    altchaProvider: { generate: async () => ({ signature: 'fixture' }), verify: async (c, p) => { calls++; return p?.payload === 'valid' } }
+    altchaProvider: { generate: async () => ({ signature: 'fixture' }), verify: async (c, p) => {
+      calls++
+      return p?.payload === 'valid'
+    } }
   })
   const req = body => ({ body, socket: { remoteAddress: '127.0.0.1' }, headers: { origin: 'http://localhost' } })
   const generate = async () => {
     let c
-    await mfa.challenge(req({}), { json (value) { c = value } })
+    await mfa.challenge(req({}), { json(value) {
+      c = value
+    } })
     assert.deepEqual(c.challenges.map(p => p.type), ['altcha', 'image'])
     return c
   }

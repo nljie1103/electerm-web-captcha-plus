@@ -1,0 +1,45 @@
+# Early warning for upstream changes: run the unit tests against the newest
+# official Electerm Web commit every week. Informational, not a release gate:
+# a failure means the upstream host changed and the extension needs review
+# (see docs/architecture.md).
+name: Upstream compatibility
+
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream
+  cancel-in-progress: true
+
+jobs:
+  latest-host:
+    name: Unit tests (latest upstream host)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - run: npm ci --include=dev
+      - name: Resolve the newest upstream commit
+        id: upstream
+        run: |
+          sha=$(git ls-remote https://github.com/electerm/electerm-web.git refs/heads/main | cut -f1)
+          [[ $sha =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Upstream electerm-web main: $sha" >> "$GITHUB_STEP_SUMMARY"
+      - name: Prepare official host
+        run: tools/ci/prepare-host.sh "$HOST_SHA" "$RUNNER_TEMP/host"
+        env:
+          HOST_SHA: ${{ steps.upstream.outputs.sha }}
+      - run: npm test
+        env:
+          ELECTERM_WEB_DIR: ${{ runner.temp }}/host

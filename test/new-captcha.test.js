@@ -22,7 +22,9 @@ test('hCaptcha posts expected sitekey and secret to official verification, fails
   assert.equal(await adapter.verify({ token: 'fixture', success: true }), false)
   assert.equal(await adapter.verify({ token: 'fixture' }, '192.0.2.1'), true)
   assert.equal(await adapter.verify({ token: 'fixture' }, '192.0.2.1'), false)
-  assert.equal(await createHCaptcha(config, async () => { throw Error('offline') }).verify({ token: 'fixture' }), false)
+  assert.equal(await createHCaptcha(config, async () => {
+    throw Error('offline')
+  }).verify({ token: 'fixture' }), false)
   assert.throws(() => createHCaptcha({ ...config, HCAPTCHA_SITE_KEY: '10000000-ffff-ffff-ffff-000000000001' }), /Invalid/)
   assert.throws(() => createHCaptcha({ ...config, HCAPTCHA_SECRET_KEY: '0x' + '0'.repeat(40) }), /Invalid/)
 })

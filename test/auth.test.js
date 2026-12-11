@@ -20,15 +20,15 @@ const { createBrowserAuth } = await import(pathToFileURL(join(host, 'src/app/lib
 
 const env = { ENABLE_AUTH: '1', HOST: '127.0.0.1', PORT: '5577', SERVER_PASS: '1', PUBLIC_ORIGIN: 'https://terminal.example' }
 
-async function fixture (t, options, overrides) {
+async function fixture(t, options, overrides) {
   const app = express()
   const server = createServer(app).listen(0, '127.0.0.1')
   await once(server, 'listening')
   const port = server.address().port
   const settings = { ...env, PORT: port, ...overrides }
   if (settings.ENABLE_TOTP === '1') {
-    settings.CAPTCHA_SETTINGS_DIR = await mkdtemp(join(tmpdir(),'ext-auth-totp-'))
-    t.after(()=>rm(settings.CAPTCHA_SETTINGS_DIR,{recursive:true,force:true}))
+    settings.CAPTCHA_SETTINGS_DIR = await mkdtemp(join(tmpdir(), 'ext-auth-totp-'))
+    t.after(() => rm(settings.CAPTCHA_SETTINGS_DIR, { recursive: true, force: true }))
   }
   const { login } = createExtension(settings, options)
   const auth = createBrowserAuth(settings, '/app', { loginExtension: login })
@@ -46,19 +46,19 @@ async function fixture (t, options, overrides) {
   })
   const origin = 'http://127.0.0.1:' + port
   const url = origin + '/app'
-  function post (path, body, headers = {}) {
+  function post(path, body, headers = {}) {
     return fetch(url + path, {
       method: 'POST',
-      headers: { origin: env.PUBLIC_ORIGIN, 'content-type': 'application/json', ...headers },
+      headers: { 'origin': env.PUBLIC_ORIGIN, 'content-type': 'application/json', ...headers },
       body: JSON.stringify(body)
     })
   }
-  async function socket (cookie, origin = env.PUBLIC_ORIGIN) {
+  async function socket(cookie, origin = env.PUBLIC_ORIGIN) {
     const ws = new WebSocket(url.replace('http:', 'ws:') + '/socket', { origin, headers: { cookie } })
     await once(ws, 'open')
     return ws
   }
-  async function status (cookie) {
+  async function status(cookie) {
     return (await fetch(url + '/private', { headers: { cookie } })).status
   }
   return { post, socket, status, origin }
@@ -92,7 +92,7 @@ for (const type of ['image', 'slider']) {
     }
   })
 
-  test(type + ' CAPTCHA is mandatory, origin checked, single-use and server validated', async t => {
+  test(type + ' CAPTCHA is mandatory, origin checked, single-use and server validated', async (t) => {
     const answer = type === 'image' ? 'ABCDE' : 123
     const f = await fixture(t, { captchaFactory: () => ({ answer, publicData: { type } }) }, { CAPTCHA_TYPE: type })
     assert.equal((await f.post('/login/challenge', {}, { origin: 'https://wrong.example' })).status, 403)
@@ -111,9 +111,11 @@ for (const type of ['image', 'slider']) {
   })
 }
 
-test('both factors are required and pending challenge cannot authenticate HTTP or WebSocket', async t => {
+test('both factors are required and pending challenge cannot authenticate HTTP or WebSocket', async (t) => {
   let emailCode
-  const f = await fixture(t, { sendEmail: async code => { emailCode = code } }, { ...totpEnv, ...emailEnv })
+  const f = await fixture(t, { sendEmail: async (code) => {
+    emailCode = code
+  } }, { ...totpEnv, ...emailEnv })
   assert.equal((await f.post('/login', { password: 'bad' })).status, 401)
   assert.equal(emailCode, undefined)
   const start = await f.post('/login', { password: '1' })
@@ -137,7 +139,7 @@ test('both factors are required and pending challenge cannot authenticate HTTP o
   assert.equal((await f.post('/login', credentials)).status, 401)
 })
 
-test('TOTP-only mode rejects reuse across different pending challenges', async t => {
+test('TOTP-only mode rejects reuse across different pending challenges', async (t) => {
   const f = await fixture(t, undefined, totpEnv)
   const a = await (await f.post('/login', { password: '1' })).json()
   const b = await (await f.post('/login', { password: '1' })).json()
@@ -146,8 +148,10 @@ test('TOTP-only mode rejects reuse across different pending challenges', async t
   assert.equal((await f.post('/login', { password: env.SERVER_PASS, challengeId: b.challengeId, totpCode: code })).status, 401)
 })
 
-test('email-only mode fails closed on SMTP errors and throttles resend', async t => {
-  const f = await fixture(t, { sendEmail: async () => { throw new Error('SMTP offline') } }, emailEnv)
+test('email-only mode fails closed on SMTP errors and throttles resend', async (t) => {
+  const f = await fixture(t, { sendEmail: async () => {
+    throw new Error('SMTP offline')
+  } }, emailEnv)
   const failed = await f.post('/login', { password: '1' })
   assert.equal(failed.status, 503)
   assert.equal(failed.headers.get('set-cookie'), null)
@@ -155,9 +159,11 @@ test('email-only mode fails closed on SMTP errors and throttles resend', async t
   assert.equal(await f.status(''), 401)
 })
 
-test('email-only mode accepts the issued code exactly once', async t => {
+test('email-only mode accepts the issued code exactly once', async (t) => {
   let emailCode
-  const f = await fixture(t, { sendEmail: async code => { emailCode = code } }, emailEnv)
+  const f = await fixture(t, { sendEmail: async (code) => {
+    emailCode = code
+  } }, emailEnv)
   const start = await f.post('/login', { password: '1' })
   const { challengeId } = await start.json()
   assert.equal(start.status, 202)
@@ -168,7 +174,7 @@ test('email-only mode accepts the issued code exactly once', async t => {
   assert.equal((await f.post('/login', { password: env.SERVER_PASS, challengeId, emailCode })).status, 401)
 })
 
-test('CAPTCHA and TOTP must both pass, even across different origins', async t => {
+test('CAPTCHA and TOTP must both pass, even across different origins', async (t) => {
   const f = await fixture(t, { captchaFactory: () => ({ answer: 'ABCDE', publicData: { type: 'image' } }) }, { ...totpEnv, CAPTCHA_TYPE: 'image' })
   assert.equal((await f.post('/login', { password: '1', totpCode: currentTotp() })).status, 401)
   const captcha = await (await f.post('/login/challenge', {})).json()
@@ -180,7 +186,7 @@ test('CAPTCHA and TOTP must both pass, even across different origins', async t =
   assert.equal((await f.post('/login', { password: env.SERVER_PASS, challengeId, totpCode: currentTotp() })).status, 200)
 })
 
-test('expired CAPTCHA and second-factor challenges are rejected', async t => {
+test('expired CAPTCHA and second-factor challenges are rejected', async (t) => {
   const f = await fixture(t, { captchaFactory: () => ({ answer: 'ABCDE', publicData: { type: 'image' } }) }, { ...totpEnv, CAPTCHA_TYPE: 'image' })
   let now = Date.now()
   t.mock.method(Date, 'now', () => now)
@@ -197,10 +203,10 @@ test('expired CAPTCHA and second-factor challenges are rejected', async t => {
 })
 
 for (const type of ['image', 'slider']) {
-  test(type + ' CAPTCHA integration uses actual open-source renderer and rejects replay', async t => {
+  test(type + ' CAPTCHA integration uses actual open-source renderer and rejects replay', async (t) => {
     let answer
     const f = await fixture(t, {
-      captchaFactory: async kind => {
+      captchaFactory: async (kind) => {
         const challenge = await makeCaptcha(kind)
         answer = challenge.answer
         return challenge
@@ -225,14 +231,16 @@ for (const type of ['image', 'slider']) {
   })
 }
 
-test('CAPTCHA renderer failure is fail-closed', async t => {
-  const f = await fixture(t, { captchaFactory: async () => { throw new Error('renderer unavailable') } }, { CAPTCHA_TYPE: 'image' })
+test('CAPTCHA renderer failure is fail-closed', async (t) => {
+  const f = await fixture(t, { captchaFactory: async () => {
+    throw new Error('renderer unavailable')
+  } }, { CAPTCHA_TYPE: 'image' })
   assert.equal((await f.post('/login/challenge', {})).status, 503)
   assert.equal((await f.post('/login', { password: '1' })).status, 401)
   assert.equal(await f.status(''), 401)
 })
 
-test('multi-provider browser flow is cookie-bound, retries one part, and consumes the receipt once', async t => {
+test('multi-provider browser flow is cookie-bound, retries one part, and consumes the receipt once', async (t) => {
   const f = await fixture(t, {
     characterFactory: async () => ({ answer: 'ABCD2', publicData: { type: 'image' } }),
     cloudProviders: { recaptcha: { publicConfig: { sitekey: 'fixture' }, verify: async proof => proof.token === 'valid-fixture-token' } }
@@ -266,21 +274,26 @@ test('multi-provider browser flow is cookie-bound, retries one part, and consume
   assert.equal((await f.post('/login', body, { cookie })).status, 401)
 })
 
-test('authenticated proxy whitelist never replaces host password and leaves other IPs subject to CAPTCHA and MFA',async t=>{
-  const token='c'.repeat(64)
-  const f=await fixture(t,{captchaFactory:()=>({answer:'ABCDE',publicData:{type:'image'}})},{
-    ...totpEnv,CAPTCHA_TYPE:'image',ENABLE_IP_WHITELIST:'1',IP_WHITELIST:'203.0.113.24',
-    PLUS_LOGIN_IP_SOURCE:'trusted-proxy',PLUS_TRUSTED_PROXY_IPS:'127.0.0.1',PLUS_TRUSTED_PROXY_TOKEN:token
+test('authenticated proxy whitelist never replaces host password and leaves other IPs subject to CAPTCHA and MFA', async (t) => {
+  const token = 'c'.repeat(64)
+  const f = await fixture(t, { captchaFactory: () => ({ answer: 'ABCDE', publicData: { type: 'image' } }) }, {
+    ...totpEnv,
+    CAPTCHA_TYPE: 'image',
+    ENABLE_IP_WHITELIST: '1',
+    IP_WHITELIST: '203.0.113.24',
+    PLUS_LOGIN_IP_SOURCE: 'trusted-proxy',
+    PLUS_TRUSTED_PROXY_IPS: '127.0.0.1',
+    PLUS_TRUSTED_PROXY_TOKEN: token
   })
-  const headers={'x-electerm-client-ip':'203.0.113.24','x-electerm-proxy-token':token}
-  const allowed=await(await f.post('/login/challenge',{},headers)).json()
-  assert.equal(allowed.ipWhitelisted,true)
-  assert.equal((await f.post('/login',{password:'wrong'},headers)).status,401)
-  const logged=await f.post('/login',{password:env.SERVER_PASS},headers)
-  assert.equal(logged.status,200)
+  const headers = { 'x-electerm-client-ip': '203.0.113.24', 'x-electerm-proxy-token': token }
+  const allowed = await (await f.post('/login/challenge', {}, headers)).json()
+  assert.equal(allowed.ipWhitelisted, true)
+  assert.equal((await f.post('/login', { password: 'wrong' }, headers)).status, 401)
+  const logged = await f.post('/login', { password: env.SERVER_PASS }, headers)
+  assert.equal(logged.status, 200)
   assert.ok(logged.headers.get('set-cookie'))
-  for(const other of [{'x-forwarded-for':'203.0.113.24'},{...headers,'x-electerm-client-ip':'198.51.100.2'},{...headers,'x-electerm-proxy-token':'d'.repeat(64)}]){
-    assert.equal((await(await f.post('/login/challenge',{},other)).json()).type,'image')
-    assert.equal((await f.post('/login',{password:env.SERVER_PASS},other)).status,401)
+  for (const other of [{ 'x-forwarded-for': '203.0.113.24' }, { ...headers, 'x-electerm-client-ip': '198.51.100.2' }, { ...headers, 'x-electerm-proxy-token': 'd'.repeat(64) }]) {
+    assert.equal((await (await f.post('/login/challenge', {}, other)).json()).type, 'image')
+    assert.equal((await f.post('/login', { password: env.SERVER_PASS }, other)).status, 401)
   }
 })

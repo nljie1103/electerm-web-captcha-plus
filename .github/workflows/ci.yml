@@ -49,8 +49,18 @@ jobs:
         run: git diff --check HEAD~1 HEAD 2>/dev/null || git diff --check "$(git hash-object -t tree /dev/null)" HEAD
       - name: Install and build
         run: npm ci --include=dev
+      - name: JavaScript lint (ESLint)
+        run: npm ci --prefix tools/lint && npm run lint
+      - name: Python lint and format (Ruff)
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src "$RUFF_IMAGE" check --no-cache .
+          docker run --rm -v "$PWD:/src:ro" -w /src "$RUFF_IMAGE" format --check --no-cache .
+        env:
+          RUFF_IMAGE: ghcr.io/astral-sh/ruff:0.17.7@sha256:4f73d03f5f22c169f1f2231c6e57f2122e2cd3d7079d2dcd373dd56ee8601e99
       - name: Production dependency audit
         run: npm audit --omit=dev --audit-level=high
+      - name: Production dependency licenses
+        run: python3 tools/check-licenses.py
 
   unit:
     name: Unit tests (host ${{ matrix.host }}, ${{ matrix.arch }})
@@ -144,6 +154,8 @@ jobs:
       - run: npm ci --include=dev
       - name: Verify bundled Tianai service checksum
         run: cd runtime && sha256sum -c SHA256SUMS
+      - name: Reproduce bundled Tianai service from source
+        run: services/tianai/build-jar.sh --check
       - run: npm run test:runtime
 
   integration:
