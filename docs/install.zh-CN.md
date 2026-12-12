@@ -7,7 +7,7 @@
 先备份现有宿主数据与密钥，确认信任 [bootstrap.sh](../bootstrap.sh)。在有交互终端且已安装 curl、Git、Python 3、Bash、tar 的服务器上执行：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.0/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.1/bootstrap.sh | bash
 ```
 
 唯一识别到官方 Compose 或源码宿主时直接使用：扩展已注册则升级，否则安装（含天爱 Java 与在线更新）。随后显示本次运行的一份完整计划，只确认一次。只有检测结果不唯一（多个部署、找不到唯一的 systemd 服务）时才需要选择；全新 Docker 部署需填写目录、端口和 HTTPS 域名，再显示一份计划并确认一次，确认前不创建任何文件，部署失败时删除本次创建的全部内容。查看状态、卸载或排除某项功能请使用下文的显式命令。全新部署默认只监听本机，随机管理员密码保存在权限 0600 的 .env 文件中；需要远程访问时配置 HTTPS 反向代理。脚本不会安装系统依赖，也不会以 root 运行构建。
@@ -15,7 +15,7 @@ curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus
 显式参数执行同样的单一计划流程。没有交互终端时，备份后加 `--yes` 接受计划，例如标准 Compose 安装：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.0/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml --yes
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.1/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml --yes
 ```
 
 ## 一份计划，一次确认
@@ -41,7 +41,7 @@ curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus
 ## 下载安装管理器
 
 ```bash
-git clone --branch v0.8.0 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
+git clone --branch v0.8.1 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
 cd electerm-web-captcha-plus
 ```
 
@@ -67,7 +67,7 @@ cd electerm-web-captcha-plus
 
 ```bash
 ./install.sh source status --host /opt/electerm-web
-./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.8.0
+./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.8.1
 ./install.sh source uninstall --host /opt/electerm-web --stopped
 ```
 
@@ -95,7 +95,7 @@ docker compose -f docker-compose.yml -f .captcha-plus-electerm-web/compose.overr
 
 ```bash
 ./install.sh docker status --compose-file /opt/electerm/docker-compose.yml
-./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.8.0
+./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.8.1
 ./install.sh docker uninstall --compose-file /opt/electerm/docker-compose.yml
 ```
 
@@ -150,7 +150,7 @@ chmod 600 /opt/electerm/.env
 
 如果通过网页升级，或者之前跳过了授权，在宿主补做一次授权（替换为实际域名）：
 
-    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.0/bootstrap.sh | bash -s -- source authorize-repair --domain login.example.com
+    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.1/bootstrap.sh | bash -s -- source authorize-repair --domain login.example.com
 
 独立宿主任务进程与在线更新共享独占任务队列。网页只能请求固定修复动作，不传入域名、命令或文件路径；已授权站点及 Nginx 路由固定在 root 所有的专用程序和计划文件中。仅允许该程序的 check/status/apply/rollback/commit 五种固定操作，不授予通用 sudo 权限。专用程序在 Nginx 以 root 解析任何配置之前，先确认运行中配置加载的每个文件和目录（include、模块与 Lua 代码）都归 root 所有且组和其他用户不可写，事后再确认 `nginx -T` 加载的正是这些文件；否则不做任何修改，并在控制台显示原因。内联 Lua 块、嵌入式 Perl 和通配目录的 include 无法这样校验，需手动修复。修复期间网页可能暂时断开，若会话失效需重新登录。宿主任务进程若在修复中途停止（崩溃、重启或断电），再次启动时会撤销该次修复：仅当站点与 .env 仍是本次修复写入的内容时才恢复，并在控制台提示已恢复。系统级修复器不随网页在线升级替换。
 
@@ -158,14 +158,14 @@ chmod 600 /opt/electerm/.env
 
 **撤销网页修复。** 按指定 systemd 服务卸载，或运行
 
-    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.0/bootstrap.sh | bash -s -- source revoke-repair
+    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.1/bootstrap.sh | bash -s -- source revoke-repair
 
 会先删除免密规则，再使用你自己的 sudo 恢复 Nginx 站点，删除私有 include、修复器、计划文件和备份；若 .env 中的代理配置仍是授权时的值，一并删除。修复后被修改过的站点保持原样，以便手动恢复。之后重新安装时会再次请求授权。
 
 也可以在宿主终端执行修复，而不经过控制台：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.0/bootstrap.sh | bash -s -- source repair-ip
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.1/bootstrap.sh | bash -s -- source repair-ip
 ```
 
 它与「立即修复」执行同一任务、使用同一 root 修复器，显示计划并确认一次后以你本人的 sudo 运行。主机尚无修复器时，先为推断出的站点安装（包含在同一计划中），但不授予免密规则，因此控制台的「立即修复」在运行 authorize-repair 之前仍不可用。仅当存在多个候选站点时才需加 `--domain login.example.com`。
@@ -175,7 +175,15 @@ curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus
 支持的 Nginx 运行方式：
 
 - **nginx.service 有主进程**（Debian/Ubuntu 软件包，或带 PID 文件的原生服务）：主进程必须是 root 的 Nginx master；重载使用 `systemctl reload nginx.service`。
-- **nginx.service 没有主进程**（`MainPID=0`，systemd 运行 init 脚本的服务即如此，例如宝塔/aaPanel 安装的 /etc/init.d/nginx）：master 必须是该服务自身控制组中唯一的 root Nginx master；核对其程序文件、编译时配置和启动时间后，直接向这个已核实的 master 发送重载信号，不以 root 执行任何 init 脚本。在 nginx.service 之外启动的 master（例如手动启动）会被拒绝并说明原因，执行一次 `sudo systemctl restart nginx` 即可恢复。
+- **nginx.service 没有主进程**（`MainPID=0`，systemd 运行 init 脚本的服务即如此，例如宝塔/aaPanel 安装的 /etc/init.d/nginx）：master 必须是该服务自身控制组中唯一的 root Nginx master；核对其程序文件、编译时配置和启动时间后，直接向这个已核实的 master 发送重载信号，不以 root 执行任何 init 脚本。
+- **由宝塔/aaPanel 面板重启的 Nginx**：面板用自己的 init 脚本重启 Nginx 时，新的 master 运行在 nginx.service 之外。网页修复照常可用，之后无需再执行 `systemctl restart nginx`：root 修复器只依据与启动方式无关的证据接受该 master，以下条件必须全部满足：
+    - 程序是面板固定路径 `/www/server/nginx/sbin/nginx`，它及其上级目录均归 root 所有；
+    - 程序编译时的前缀与主配置是面板的；
+    - master 是 root 守护进程，与系统处于同一挂载命名空间、PID 命名空间和根目录（不在容器或 chroot 中）；
+    - 它执行的正是该文件（设备号与 inode 相同），命令行没有其他前缀或配置；
+    - 系统中只有这一个此类 master。
+
+  不读取 PID 文件，不执行 init 脚本，运行中的配置仍须与已授权计划的站点和路由一致。不满足条件的服务外 master 会被拒绝并说明原因，例如复制的程序文件、其他命名空间中的 master，或不属于面板布局的 Nginx；执行一次 `sudo systemctl restart nginx` 即可恢复常规方式。
 - **宝塔/aaPanel 反向代理文件**：站点的 `location /` 位于 /www/server/panel/vhost/nginx/proxy/站点/*.conf，由站点的 server 块 include，即面板“反向代理”功能写入的方式。该 location 中的 `if` 块只能包含 `set`、`expires` 或 `add_header`。修改写入 location 所在的文件，备份与回滚方式相同。
 
 各种方式下，运行中的 master 都不得使用 `-p`，`-c` 只能指向程序编译时的配置文件。命令先识别路由并明确确认，再备份 .env 与 Nginx 配置，配置专用 IP 头和随机私有代理校验值，验证 Nginx 语法、重载 Nginx、重启指定 Electerm 服务，并从独立 loopback 地址实际通过 HTTPS 验证伪造头被覆盖。失败时尝试恢复配置。不会自动打开白名单或添加任何 IP，也不向网页进程授予系统权限。

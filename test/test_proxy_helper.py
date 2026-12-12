@@ -428,3 +428,59 @@ class MasterReloadTests(unittest.TestCase):
     def test_a_replaced_master_is_never_signalled(self):
         with self.assertRaises(self.helper.Failure):
             self.reload('unit', [{21}] * 3, start=999)
+
+
+class VerifyNginxFallbackTests(unittest.TestCase):
+    """nginx.service without a main PID or member: the BT/aaPanel master is identified by evidence."""
+
+    def setUp(self):
+        self.helper = load_helper()
+        self.plan = {'nginx': '/www/server/nginx/sbin/nginx'}
+        self.found = {
+            'start': 100,
+            'title': b'nginx: master process /www/server/nginx/sbin/nginx -c /www/server/nginx/conf/nginx.conf',
+        }
+        self.panel = []
+
+    def verify(self, main_pid):
+        def invoke(*args, output='stdout'):
+            if args[:2] == ('/usr/bin/systemctl', 'show'):
+                return f'MainPID={main_pid}\nControlGroup=\nExecStart=\n'.encode()
+            if args[1:] == ('-V',):
+                return b'nginx version: nginx/1.26.3\nconfigure arguments: --prefix=/www/server/nginx\n'
+            return b''
+
+        def panel_master(binary, prefix, conf):
+            self.panel.append((binary, prefix, conf))
+            return 30, self.found, 'panel'
+
+        def select(pid, members):
+            raise pc.ConfigError('no master in the unit', 'nginx-unavailable')
+
+        with patch.object(self.helper, 'invoke', invoke), patch.object(
+            self.helper, 'select_master', select
+        ), patch.object(self.helper, 'panel_master', panel_master), patch.object(
+            self.helper, 'runs_file', lambda pid, binary: True
+        ), patch.object(self.helper, 'process', lambda pid: {'start': 100}), patch.object(
+            self.helper.Path, 'resolve', lambda path: Path(self.plan['nginx'])
+        ):
+            return self.helper.verify_nginx(self.plan)
+
+    def test_master_outside_the_unit_is_identified_by_panel_evidence(self):
+        self.assertEqual(self.verify(0), (30, self.found, 'panel'))
+        self.assertEqual(
+            self.panel,
+            [
+                (
+                    '/www/server/nginx/sbin/nginx',
+                    '/www/server/nginx/',
+                    '/www/server/nginx/conf/nginx.conf',
+                )
+            ],
+        )
+
+    def test_a_named_main_process_is_never_replaced_by_a_search(self):
+        with self.assertRaises(self.helper.Failure) as caught:
+            self.verify(55)
+        self.assertEqual(caught.exception.code, 'nginx-unavailable')
+        self.assertEqual(self.panel, [])

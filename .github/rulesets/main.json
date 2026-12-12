@@ -136,6 +136,14 @@
             "integration_id": 15368
           },
           {
+            "context": "Integration nginx-repair-panel-sudo-rs (amd64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration nginx-repair-panel-sudo-rs (arm64)",
+            "integration_id": 15368
+          },
+          {
             "context": "Integration docker-compose (amd64)",
             "integration_id": 15368
           },

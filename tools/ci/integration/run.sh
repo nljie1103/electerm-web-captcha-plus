@@ -6,8 +6,9 @@
 # Container scenarios boot a privileged, throwaway container whose PID 1 is
 # systemd, so sudoers rules, units and Nginx changes never touch the machine
 # running the tests: Debian 12 (sudo.ws, Nginx 1.22) by default, Ubuntu 26.04
-# (sudo-rs, Nginx 1.28) for the *-sudo-rs variants, and the BT/aaPanel Nginx
-# layout (Nginx 1.26 built with the panel's prefix) for *-panel. They need HOST_DIR: a
+# (sudo-rs, Nginx 1.28) for the *-sudo-rs variants, the BT/aaPanel Nginx
+# layout (Nginx 1.26 built with the panel's prefix) for *-panel, and that
+# layout on Ubuntu 26.04 with sudo-rs for *-panel-sudo-rs. They need HOST_DIR: a
 # prepared and built official Electerm Web checkout
 # (tools/ci/prepare-host.sh <sha> <dir> --build).
 # docker-compose uses the local Docker engine with a uniquely named project
@@ -17,7 +18,7 @@ set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 repo=$(cd -- "$here/../../.." && pwd -P)
 scenario=${1:?usage: run.sh <scenario>|all}
-SCENARIOS='source-lifecycle nginx-repair helper-upgrade terminal-migration authorization-reuse nginx-repair-sudo-rs authorization-reuse-sudo-rs nginx-repair-panel docker-compose'
+SCENARIOS='source-lifecycle nginx-repair helper-upgrade terminal-migration authorization-reuse nginx-repair-sudo-rs authorization-reuse-sudo-rs nginx-repair-panel nginx-repair-panel-sudo-rs docker-compose'
 containers=()
 
 cleanup() {
@@ -27,10 +28,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# in_container <script> [debian-12|ubuntu-26.04|panel]
+# in_container <script> [debian-12|ubuntu-26.04|panel|panel-ubuntu-26.04]
 in_container() {
   local system=${2:-debian-12} layout=system
-  [ "$system" = panel ] && layout=panel
+  case $system in panel*) layout=panel;; esac
   local name="captcha-plus-it-$1-$system-$$" image="captcha-plus-integration:$system" dockerfile="$here/Dockerfile"
   [ "$system" = debian-12 ] || dockerfile="$here/Dockerfile.$system"
   : "${HOST_DIR:?set HOST_DIR to a prepared and built Electerm Web checkout}"
@@ -58,6 +59,7 @@ CI_ADMIN_PASSWORD=$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head
 run_one() {
   case $1 in
     docker-compose) bash "$here/docker-compose.sh" "$repo" ;;
+    *-panel-sudo-rs) in_container "${1%-panel-sudo-rs}" panel-ubuntu-26.04 ;;
     *-sudo-rs) in_container "${1%-sudo-rs}" ubuntu-26.04 ;;
     *-panel) in_container "${1%-panel}" panel ;;
     source-lifecycle|nginx-repair|helper-upgrade|terminal-migration|authorization-reuse) in_container "$1" ;;

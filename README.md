@@ -7,7 +7,7 @@
 面向自托管 Electerm Web 的部署管理员，
 在保留官方终端与登录界面的同时，按需增加验证码、二次验证和访问防护。
 
-[![Version](https://img.shields.io/badge/version-v0.8.0-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.8.0)
+[![Version](https://img.shields.io/badge/version-v0.8.1-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.8.1)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -59,7 +59,7 @@
 
 已验证的宿主基线为 Electerm Web 6.3.6（`0ea3040`）。原生设置菜单要求包含 [官方 PR #43](https://github.com/electerm/electerm-web/pull/43)（`f9bca38` 或兼容后续版本）；旧版兼容宿主可直接访问安全控制台。本地字符与旧版滑块需要可用的 canvas 二进制及字体。
 
-正式发布版本以 GitHub Release 为准。每个版本发布前均在 GitHub Actions 的 AMD64 与 ARM64 上实际执行：源码安装、升级、回滚与卸载，官方 Docker 6.3.6 镜像的 Compose 安装与升级，以及在 Debian 12（sudo）、Ubuntu 26.04（sudo-rs）和宝塔/aaPanel 目录布局的 Nginx 上的反向代理 IP 修复。宝塔面板本身与真实商业账号仍需自行验收。
+正式发布版本以 GitHub Release 为准。每个版本发布前均在 GitHub Actions 的 AMD64 与 ARM64 上实际执行：源码安装、升级、回滚与卸载，官方 Docker 6.3.6 镜像的 Compose 安装与升级，以及在 Debian 12（sudo）、Ubuntu 26.04（sudo-rs）、宝塔/aaPanel 目录布局的 Nginx 及其在 Ubuntu 26.04（sudo-rs）上的组合中的反向代理 IP 修复（含面板在服务之外重启 Nginx 的情形）。宝塔面板本身与真实商业账号仍需自行验收。
 
 ---
 
@@ -72,7 +72,7 @@
 确认信任本项目的 [安装脚本](bootstrap.sh) 后，在服务器终端复制以下一条命令（需要 curl）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.0/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.1/bootstrap.sh | bash
 ```
 
 自动下载固定版本、检测常见宿主路径和官方 Compose 项目；唯一匹配时直接安装或升级，存在歧义时才显示部署选择。执行前先只读检测，显示一份完整计划（备份、重启、天爱、在线更新、授权、网页修复），**只确认一次**；确认前不做任何更改：

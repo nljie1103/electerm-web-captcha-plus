@@ -39,7 +39,7 @@ try:
     import proxy_config
     from proxy_config import (DOMAIN_RE,TOKEN_RE,PRIVATE_DIR,ConfigError,include_closure,verify_dump,nginx_paths,
                               locate_route,config_layout,private_header,include_line,root_owned,require,
-                              process,unit_processes,select_master,master_options)
+                              process,unit_processes,select_master,master_options,panel_master,runs_file)
     if proxy_config.PROTOCOL!=PROTOCOL:raise ImportError('protocol')
 except ImportError:
     # Files from different releases: refuse until the administrator re-authorizes.
@@ -97,25 +97,32 @@ def include_path(p):
     return PRIVATE_DIR/(p['identity']+'.conf')
 
 def verify_nginx(p):
-    """(pid, process, 'main' or 'unit') of the verified master of nginx.service.
+    """(pid, process, 'main', 'unit' or 'panel') of the verified master of nginx.service.
 
     Only the known active service; no arbitrary service names. A native unit
-    names its master as MainPID; a unit generated from an init script (the
+    names its master as MainPID; a unit that runs an init script (the
     BT/aaPanel arrangement) has none, and its master is the only root Nginx
-    master in the unit's control group. Either way the master must run the
-    planned binary with its compiled prefix and configuration.
+    master in the unit's control group. When the panel restarted Nginx
+    itself, that master runs outside the unit and is identified by the
+    evidence proxy_config.panel_master checks instead. Either way the
+    master must run the planned binary, the very file, with its compiled
+    prefix and configuration.
     """
     with fail_as('nginx-unavailable'):
         invoke('/usr/bin/systemctl','is-active','--quiet','nginx.service')
         show=dict(line.split('=',1) for line in invoke('/usr/bin/systemctl','show','nginx.service','-p','MainPID','-p','ControlGroup','-p','ExecStart').decode().splitlines() if '=' in line)
         pid=show.get('MainPID','')
         require(pid.isdecimal(),'Unexpected main PID')
+        prefix,conf=nginx_paths(invoke(p['nginx'],'-V',output='stderr').decode('utf-8','surrogateescape'))
         members=set() if int(pid)>0 else unit_processes(show.get('ControlGroup',''))
-        master,found,how=select_master(int(pid),members)
+        try:
+            master,found,how=select_master(int(pid),members)
+        except ConfigError:
+            if int(pid)!=0:raise
+            master,found,how=panel_master(p['nginx'],prefix,conf)
         if how=='main':
             require(not re.search(r'(?<!\S)-(?:c|p)(?:\s|[^\s;])',show.get('ExecStart','')),'Custom Nginx start options')
-        require(Path('/proc/'+str(master)+'/exe').resolve()==Path(p['nginx']),'Active Nginx binary mismatch')
-        prefix,conf=nginx_paths(invoke(p['nginx'],'-V',output='stderr').decode('utf-8','surrogateescape'))
+        require(Path('/proc/'+str(master)+'/exe').resolve()==Path(p['nginx']) and runs_file(master,p['nginx']),'Active Nginx binary mismatch')
         master_options(found['title'],prefix,conf)
         again=process(master)
         require(again is not None and again['start']==found['start'],'Nginx master changed during inspection')

@@ -1,0 +1,51 @@
+# Disposable Ubuntu 26.04 host with sudo-rs as the system sudo and the
+# BT/aaPanel Nginx layout of Dockerfile.panel: Nginx built from source with
+# the panel's prefix (/www/server/nginx), run by an init script through a
+# unit without a main PID, sites and reverse-proxy files in the panel's
+# directories. The combination the production panel host runs (Ubuntu 26.04,
+# sudo-rs, BT Nginx), reproduced; it is not the panel itself (its installer
+# is not run here). Never a deployment image. Built only by run.sh.
+FROM node:24-bookworm@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624 AS node
+
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+ARG NGINX_VERSION=1.26.3
+ARG NGINX_SHA256=69ee2b237744036e61d24b836668aad3040dda461fe6f570f1787eab570c75aa
+# Same Nginx release as Dockerfile.panel. Ubuntu 26.04 ships GCC 15, which this
+# release predates: C17 mode and one demoted warning let it build unchanged.
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      systemd systemd-sysv dbus sudo sudo-rs openssl ca-certificates curl git python3 \
+      gcc make libc6-dev libcrypt-dev libpcre2-dev zlib1g-dev libssl-dev \
+ && cd /tmp \
+ && curl -fsSLO "https://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz" \
+ && echo "${NGINX_SHA256}  nginx-${NGINX_VERSION}.tar.gz" | sha256sum -c - \
+ && tar xzf "nginx-${NGINX_VERSION}.tar.gz" \
+ && cd "nginx-${NGINX_VERSION}" \
+ && ./configure --user=www --group=www --prefix=/www/server/nginx --with-cc-opt='-std=gnu17 -Wno-error=unterminated-string-initialization' \
+      --with-http_ssl_module --with-http_v2_module --with-http_stub_status_module \
+      --with-http_gzip_static_module --with-http_realip_module >/dev/null \
+ && make -j"$(nproc)" >/dev/null && make install >/dev/null \
+ && cd / && rm -rf /tmp/nginx-* \
+ && rm -rf /var/lib/apt/lists/* \
+ && ln -s /www/server/nginx/sbin/nginx /usr/bin/nginx \
+ && useradd --system --no-create-home --shell /usr/sbin/nologin www \
+ && mkdir -p /www/wwwlogs /www/server/phpmyadmin /www/server/panel/vhost/nginx/proxy /www/server/panel/vhost/cert \
+ && systemctl mask getty.target console-getty.service systemd-firstboot.service \
+ && useradd --create-home --shell /bin/bash deployer \
+ && sudo --version | grep -q '^sudo-rs '
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+COPY panel/nginx.conf panel/proxy.conf /www/server/nginx/conf/
+COPY panel/nginx.init /etc/init.d/nginx
+COPY panel/nginx.service /etc/systemd/system/nginx.service
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+ && chmod 0644 /www/server/nginx/conf/nginx.conf /www/server/nginx/conf/proxy.conf \
+ && chmod 0755 /etc/init.d/nginx \
+ && /www/server/nginx/sbin/nginx -t \
+ && systemctl enable nginx.service \
+ && node --version && npm --version
+
+ENV container=docker
+STOPSIGNAL SIGRTMIN+3
+CMD ["/lib/systemd/systemd"]

@@ -48,8 +48,50 @@ def nginx_master():
         )
         master, _, how = proxy_config.select_master(int(pid), members)
     except proxy_config.ConfigError as exc:
-        raise common.InstallError(str(exc)) from None
+        if int(pid) != 0:
+            raise common.InstallError(str(exc)) from None
+        return panel_candidate(exc)
     return master, how
+
+
+def read_exe(pid):
+    """/proc/<pid>/exe of a root process, read with the administrator's sudo (None if gone)."""
+    try:
+        return common.run(
+            'sudo', 'readlink', '-e', '--', '/proc/' + str(pid) + '/exe', capture=True
+        ).strip()
+    except subprocess.CalledProcessError:
+        return None
+
+
+def panel_candidate(reason, proc=Path('/proc')):
+    """(pid, 'panel') of a BT/aaPanel master the panel restarted outside nginx.service.
+
+    What the deployment user can see: one root Nginx master daemon (parent
+    PID 1) whose executable is the panel's binary. The root helper repeats
+    the whole identification as root (the very file, namespaces, compiled
+    configuration, ownership) before it acts; this only finds the site.
+    """
+    masters = []
+    for entry in proc.iterdir():
+        if not entry.name.isdecimal():
+            continue
+        found = proxy_config.process(int(entry.name), proc)
+        if (
+            found
+            and found['root']
+            and found['ppid'] == 1
+            and found['title'].startswith(proxy_config.MASTER_TITLE)
+            and read_exe(entry.name) == str(proxy_config.PANEL_BINARY)
+        ):
+            masters.append(int(entry.name))
+    if len(masters) != 1:
+        raise common.InstallError(
+            str(reason)
+            if not masters
+            else 'nginx.service holds no Nginx master and more than one BT/aaPanel master is running'
+        ) from None
+    return masters[0], 'panel'
 
 
 def nginx_binary():
@@ -60,14 +102,11 @@ def nginx_binary():
     the administrator's sudo, exactly as the root helper later checks it.
     """
     pid, _ = nginx_master()
-    try:
-        binary = common.run(
-            'sudo', 'readlink', '-e', '--', '/proc/' + str(pid) + '/exe', capture=True
-        ).strip()
-    except subprocess.CalledProcessError:
-        raise common.InstallError(
-            'cannot identify the running Nginx binary; reload Nginx after a package upgrade'
-        ) from None
+    binary = read_exe(pid)
+    common.require(
+        binary is not None,
+        'cannot identify the running Nginx binary; reload Nginx after a package upgrade',
+    )
     common.require(
         binary.startswith('/') and '\n' not in binary, 'cannot identify the running Nginx binary'
     )

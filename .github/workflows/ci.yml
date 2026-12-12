@@ -169,7 +169,8 @@ jobs:
       matrix:
         arch: [amd64, arm64]
         scenario: [source-lifecycle, nginx-repair, helper-upgrade, terminal-migration, authorization-reuse,
-                   nginx-repair-sudo-rs, authorization-reuse-sudo-rs, nginx-repair-panel, docker-compose]
+                   nginx-repair-sudo-rs, authorization-reuse-sudo-rs, nginx-repair-panel, nginx-repair-panel-sudo-rs,
+                   docker-compose]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

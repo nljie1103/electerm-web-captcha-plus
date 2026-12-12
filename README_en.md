@@ -7,7 +7,7 @@
 Add CAPTCHA, multi-factor authentication and access controls
 to a self-hosted Electerm Web without replacing its terminal or patching its authentication source.
 
-[![Version](https://img.shields.io/badge/version-v0.8.0-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.8.0)
+[![Version](https://img.shields.io/badge/version-v0.8.1-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.8.1)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -56,7 +56,7 @@ See the [provider credential guide](docs/providers.md) for commercial services.
 
 Tested host baseline: Electerm Web 6.3.6 (`0ea3040`). Native Settings navigation requires [PR #43](https://github.com/electerm/electerm-web/pull/43) (`f9bca38` or compatible later build); older compatible hosts retain direct URL access. Character images and legacy sliders require working canvas binaries and fonts.
 
-Stable versions are published through GitHub Releases. Before every release, GitHub Actions actually runs, on AMD64 and ARM64: source install, upgrade, rollback and uninstall; Compose install and upgrade of the official Docker 6.3.6 image; and reverse-proxy IP repair on Debian 12 (sudo), Ubuntu 26.04 (sudo-rs) and Nginx in the BT/aaPanel directory layout. The BT panel itself and commercial accounts still require your own acceptance.
+Stable versions are published through GitHub Releases. Before every release, GitHub Actions actually runs, on AMD64 and ARM64: source install, upgrade, rollback and uninstall; Compose install and upgrade of the official Docker 6.3.6 image; and reverse-proxy IP repair on Debian 12 (sudo), Ubuntu 26.04 (sudo-rs), Nginx in the BT/aaPanel directory layout, and that layout on Ubuntu 26.04 with sudo-rs (including Nginx restarted by the panel outside its service). The BT panel itself and commercial accounts still require your own acceptance.
 
 ---
 
@@ -69,7 +69,7 @@ Stable versions are published through GitHub Releases. Before every release, Git
 After reviewing and trusting the [bootstrap script](bootstrap.sh), paste this single command in your server terminal (curl required):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.0/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.1/bootstrap.sh | bash
 ```
 
 The script fetches a pinned version and discovers compatible source hosts and official Compose projects. A unique match is installed or upgraded directly; the menu appears only when detection is ambiguous. The installer first inspects read-only, then shows one complete plan (backups, restarts, Tianai, online update, permissions, web repair) and asks **once**; nothing changes before you confirm.

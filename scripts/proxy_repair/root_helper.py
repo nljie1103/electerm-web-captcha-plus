@@ -30,10 +30,12 @@ RELEASED_HELPERS = {
     'helper': {
         'a501961b9a4494b34c2ade13766aa623c5a554028716c8cac76c0d1247119950': 1,  # v0.6.6, v0.6.7
         '8f296bdb229b2bec8d9148a63764db90163d4020008906cf4070033fba46e212': 2,  # v0.7.0-v0.7.9
+        '706bc634aade2e278a4e9aef4c3ab9212db6f60eeab23d5d218a9b622ab4c4bb': 2,  # v0.8.0
     },
     'proxy_config.py': {
         'bf7a1eb30bc8fa40b1332ed9c1864538a2da66c50601c5ac32c4e68c90cc594e': 1,  # v0.6.6, v0.6.7
         '34d53a16f7c13a8d0256e420bb3ce95e265265978e5ca02fd8d4a6e917458cf3': 2,  # v0.7.0-v0.7.9
+        '9fcaae00ee371dbc0e3408ccb0eddabd1fd96a492b86fc651c5cba348fc1e9af': 2,  # v0.8.0
     },
 }
 USABLE = ('current', 'compatible')
