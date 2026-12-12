@@ -18,6 +18,7 @@
 npm ci --include=dev
 npm run build
 npm ci --prefix tools/lint && npm run lint      # ESLint；`npm run lint -- --fix` 自动整理格式
+npm ci --prefix tools/test                      # 仅测试使用的依赖（Playwright、SMTP 测试服务器）
 ruff check . && ruff format --check .           # Ruff 0.17.7（或使用 AGENTS.md 中的固定镜像）
 npm test                     # 需要 ELECTERM_WEB_DIR 指向已构建的兼容宿主
 npm run test:installer
@@ -51,7 +52,7 @@ tools/ci/integration/run.sh all   # 一次性容器中的真实 systemd/sudo/Ngi
 
 ## Development setup
 
-You need Node.js 24+, npm and Python 3.11+ (the installer itself supports the server's Python 3.8+); the browser tests also need Chromium and OpenSSL, the Tianai runtime test Java 21+, and the integration tests Docker with privileged containers. The commands are the same as in the Chinese section above; lint tooling installs separately with `npm ci --prefix tools/lint`. Run destructive systemd, sudoers, Nginx or Docker tests only in the disposable integration containers or in CI, never on a server you care about.
+You need Node.js 24+, npm and Python 3.11+ (the installer itself supports the server's Python 3.8+); the browser tests also need Chromium and OpenSSL, the Tianai runtime test Java 21+, and the integration tests Docker with privileged containers. The commands are the same as in the Chinese section above; lint tooling installs separately with `npm ci --prefix tools/lint` and the test-only packages (Playwright, the SMTP test server) with `npm ci --prefix tools/test`, so host installations never download either. Run destructive systemd, sudoers, Nginx or Docker tests only in the disposable integration containers or in CI, never on a server you care about.
 
 ## Code requirements
 

@@ -1,7 +1,9 @@
 import { execFileSync } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { SMTPServer } from 'smtp-server'
+import { requireTool } from './tools.js'
+
+const { SMTPServer } = requireTool('smtp-server')
 
 export async function openMailbox(dir, { allowTest = false } = {}) {
   const key = join(dir, 'smtp.key')
