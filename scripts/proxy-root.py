@@ -16,10 +16,12 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 PROTOCOL=2
 OPERATIONS=('check','status','apply','rollback','commit','revoke')
@@ -36,7 +38,8 @@ def failed(code):
 try:
     import proxy_config
     from proxy_config import (DOMAIN_RE,TOKEN_RE,PRIVATE_DIR,ConfigError,include_closure,verify_dump,nginx_paths,
-                              locate_route,config_layout,private_header,include_line,root_owned,require)
+                              locate_route,config_layout,private_header,include_line,root_owned,require,
+                              process,unit_processes,select_master,master_options)
     if proxy_config.PROTOCOL!=PROTOCOL:raise ImportError('protocol')
 except ImportError:
     # Files from different releases: refuse until the administrator re-authorizes.
@@ -94,13 +97,53 @@ def include_path(p):
     return PRIVATE_DIR/(p['identity']+'.conf')
 
 def verify_nginx(p):
-    # Only the known active service; no arbitrary service names.
+    """(pid, process, 'main' or 'unit') of the verified master of nginx.service.
+
+    Only the known active service; no arbitrary service names. A native unit
+    names its master as MainPID; a unit generated from an init script (the
+    BT/aaPanel arrangement) has none, and its master is the only root Nginx
+    master in the unit's control group. Either way the master must run the
+    planned binary with its compiled prefix and configuration.
+    """
     with fail_as('nginx-unavailable'):
         invoke('/usr/bin/systemctl','is-active','--quiet','nginx.service')
-        unit=invoke('/usr/bin/systemctl','show','nginx.service','-p','ExecStart','--value').decode()
-        require(not re.search(r'(?<!\S)-(?:c|p)(?:\s|[^\s;])',unit),'Custom Nginx start options')
-        pid=invoke('/usr/bin/systemctl','show','nginx.service','-p','MainPID','--value').decode().strip()
-        require(pid.isdecimal() and int(pid)>0 and Path('/proc/'+pid+'/exe').resolve()==Path(p['nginx']),'Active Nginx binary mismatch')
+        show=dict(line.split('=',1) for line in invoke('/usr/bin/systemctl','show','nginx.service','-p','MainPID','-p','ControlGroup','-p','ExecStart').decode().splitlines() if '=' in line)
+        pid=show.get('MainPID','')
+        require(pid.isdecimal(),'Unexpected main PID')
+        members=set() if int(pid)>0 else unit_processes(show.get('ControlGroup',''))
+        master,found,how=select_master(int(pid),members)
+        if how=='main':
+            require(not re.search(r'(?<!\S)-(?:c|p)(?:\s|[^\s;])',show.get('ExecStart','')),'Custom Nginx start options')
+        require(Path('/proc/'+str(master)+'/exe').resolve()==Path(p['nginx']),'Active Nginx binary mismatch')
+        prefix,conf=nginx_paths(invoke(p['nginx'],'-V',output='stderr').decode('utf-8','surrogateescape'))
+        master_options(found['title'],prefix,conf)
+        again=process(master)
+        require(again is not None and again['start']==found['start'],'Nginx master changed during inspection')
+        return master,found,how
+
+def workers(master):
+    pids=set()
+    for entry in Path('/proc').iterdir():
+        if entry.name.isdecimal():
+            found=process(entry.name)
+            if found and found['ppid']==master:pids.add(int(entry.name))
+    return pids
+
+def signal_reload(master,found):
+    """Reload a master systemd does not name, as `nginx -s reload` would.
+
+    Sends SIGHUP to the verified master only (no init script runs), then
+    waits for the new worker processes Nginx starts once it has loaded the
+    new configuration; without them the reload is treated as failed.
+    """
+    before=workers(master)
+    again=process(master)
+    require(again is not None and again['start']==found['start'],'Nginx master changed')
+    os.kill(master,signal.SIGHUP)
+    for _ in range(150):
+        time.sleep(0.1)
+        if workers(master)-before:return
+    raise Failure('nginx-unavailable')
 
 def nginx_tree(p):
     """The verified include closure, read before Nginx itself parses anything."""
@@ -122,7 +165,9 @@ def reload_nginx(p):
     with fail_as('nginx-test-failed'):
         invoke(p['nginx'],'-t')
     with fail_as('nginx-unavailable'):
-        invoke('/usr/bin/systemctl','reload','nginx.service')
+        master,found,how=verify_nginx(p)
+        if how=='main':invoke('/usr/bin/systemctl','reload','nginx.service')
+        else:signal_reload(master,found)
 
 def prepare_dir():
     with fail_as('nginx-tree-untrusted'):
@@ -181,13 +226,14 @@ def apply(p):
             require(selected==config,'Authorized site changed')
         return
     with fail_as('nginx-site-changed'):
-        name,_=locate_route(files,p['domain'],p['port'])
+        # The location may be in a file the vhost includes (BT/aaPanel
+        # proxy/<site>/*.conf); the offset is within that file's text.
+        name,offset=locate_route(files,p['domain'],p['port'])
         _,selected=config_layout(files,name)
         require(selected==config,'Authorized site changed')
         old=config.read_bytes()
         text=old.decode('utf-8','surrogateescape')
         require(text==files[name],'Site changed during inspection')
-        _,offset=locate_route({str(config):text},p['domain'],p['port'])
     updated=(text[:offset]+include_line(inc)+text[offset:]).encode('utf-8','surrogateescape')
     st=config.stat()
     backup='backup-'+secrets.token_hex(12)

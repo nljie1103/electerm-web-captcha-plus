@@ -7,7 +7,7 @@
 Add CAPTCHA, multi-factor authentication and access controls
 to a self-hosted Electerm Web without replacing its terminal or patching its authentication source.
 
-[![Version](https://img.shields.io/badge/version-v0.7.9-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.7.9)
+[![Version](https://img.shields.io/badge/version-v0.8.0-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.8.0)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -69,18 +69,18 @@ Stable versions are published through GitHub Releases. Before every release, Git
 After reviewing and trusting the [bootstrap script](bootstrap.sh), paste this single command in your server terminal (curl required):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.9/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.0/bootstrap.sh | bash
 ```
 
-The script fetches a pinned version, discovers compatible source hosts and official Compose projects, and opens the action menu directly when there is a unique match.
+The script fetches a pinned version and discovers compatible source hosts and official Compose projects. A unique match is installed or upgraded directly; the menu appears only when detection is ambiguous. The installer first inspects read-only, then shows one complete plan (backups, restarts, Tianai, online update, permissions, web repair) and asks **once**; nothing changes before you confirm.
 
 | Option | Purpose |
 |:---|:---|
-| 1 | Existing official Docker Compose: install, upgrade, status, uninstall |
-| 2 | Existing source host: install, upgrade, status, uninstall |
+| 1 | Existing official Docker Compose: install or upgrade |
+| 2 | Existing source host: install or upgrade |
 | 3 | New Docker deployment: official image, independent data volume, generated administrator password |
 
-New deployments bind to `127.0.0.1:8082` by default and store the generated password in a private `.env` file. Use an HTTPS reverse proxy for remote access. Existing services require backup and restart confirmation; the installer does not elevate the build process, install OS dependencies or overwrite custom configuration; systemd management may request sudo authorization.
+New deployments bind to `127.0.0.1:8082` by default and store the generated password in a private `.env` file. Use an HTTPS reverse proxy for remote access. Status and uninstall use the explicit commands; the installer does not elevate the build process, install OS dependencies or overwrite custom configuration; systemd management may request sudo authorization.
 
 Existing Compose deployments require persistent `/home/electerm/data` and matching DB_PATH. Include the generated override in subsequent manual Compose operations. Standalone docker run and complex configurations require manual integration. For noninteractive deployments, pass explicit arguments as described in the [installation guide](docs/install.md).
 
@@ -104,7 +104,7 @@ The installer preserves custom config.js. Register the actual extension entry in
 
 Sign in to the official host and choose **Settings → Login Security**. The independent console opens in a new tab using the existing host session, without a second account. Older hosts use `/captcha-settings/` directly, prefixed by BASE_PATH when set.
 
-The **Online update** section checks stable releases. The installer configures an independent host updater, requesting explicit one-time authorization for source service stop/start when needed; compatible data access is required for direct upgrades; see the [installation guide](docs/install.md#online-updates). On local Nginx source hosts the installer also infers the HTTPS hostname and site, so one confirmation authorizes web-based reverse-proxy IP repair. Hosts authorized by v0.6.6 or v0.6.7 confirm once more in the terminal to upgrade the privileged helper; `source revoke-repair` removes it completely.
+The **Online update** section checks stable releases. The installer configures an independent host updater, listing source service stop/start authorization in the same plan when it is needed; compatible data access is required for direct upgrades; see the [installation guide](docs/install.md#online-updates). On local Nginx source hosts (including BT/aaPanel init-script services and reverse-proxy files) the installer also infers the HTTPS hostname and site and authorizes web-based reverse-proxy IP repair in the same plan. Hosts authorized by v0.6.6 or v0.6.7 upgrade the privileged helper with one terminal upgrade (one confirmation); `source revoke-repair` removes it completely.
 
 The console is available even before CAPTCHA is enabled. Saved policy changes apply to new logins immediately without restarting; existing sessions remain valid, while old challenges, receipts and pending MFA are invalidated.
 

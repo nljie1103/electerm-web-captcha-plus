@@ -2,6 +2,7 @@
 
 Installed beside the root helper, so it must stay self-contained.
 """
+import fnmatch
 import glob
 import os
 from pathlib import Path
@@ -109,18 +110,58 @@ def locate_route(files,domain,port):
             if domain not in names:continue
             # The public route must actually be the TLS vhost, not a port-80 redirect.
             if not any(len(d['args'])>=3 and re.fullmatch(r'(?:.*:)?443',d['args'][1]) and 'ssl' in d['args'][2:] for d in directives(server,'listen')):continue
-            for location in directives(server,'location'):
+            for source,location in server_locations(files,server):
                 if location['args'] not in (['location','/'],['location','^~','/']):continue
                 passes=directives(location,'proxy_pass')
                 if len(passes)!=1 or passes[0]['args'][1:] not in ([f'http://127.0.0.1:{port}'],[f'http://127.0.0.1:{port}/']):continue
-                require(not any(n['children'] is not None for n in location['children']),'Nested proxy locations require manual review','nginx-site-changed')
+                # BT/aaPanel proxy locations carry cache-control if blocks; any
+                # other nested block could change which headers reach the host.
+                require(all(n['children'] is None or (n['args'][0]=='if' and all(c['children'] is None and c['args'][0] in SAFE_IF for c in n['children'])) for n in location['children']),
+                        'Nested proxy locations require manual review','nginx-site-changed')
                 require(not directives(location,'include'),'Proxy location includes require manual review','nginx-site-changed')
                 headers=directives(location,'proxy_set_header')
                 require(bool(headers),'Proxy location inherits headers; configure manually to preserve inheritance','nginx-site-changed')
                 require(not any(len(n['args'])>1 and n['args'][1].lower() in ('x-electerm-client-ip','x-electerm-proxy-token') for n in headers),'Existing proxy proof headers require manual review','nginx-site-changed')
-                candidates.append((path,passes[0]['end']))
+                candidates.append((source or path,passes[0]['end']))
+    # One included proxy file may serve several server blocks of the same site.
+    candidates=list(dict.fromkeys(candidates))
     require(len(candidates)==1,'Cannot uniquely identify a direct Nginx location / for this domain and loopback port','nginx-site-changed')
     return candidates[0]
+
+# Directives a BT/aaPanel proxy location's if blocks may contain: none of them
+# changes proxy headers or where the request goes.
+SAFE_IF=('set','expires','add_header')
+
+
+def included(files,pattern):
+    """Names in a verified dump that one include pattern loaded, in dump order.
+
+    Relative patterns are relative to the main configuration's directory, as
+    in Nginx; wildcards are allowed only in the last component.
+    """
+    main=next(iter(files))
+    if not pattern.startswith('/'):pattern=main.rsplit('/',1)[0]+'/'+pattern
+    base,_,leaf=pattern.rpartition('/')
+    if not GLOB_CHARS.search(pattern):return [pattern] if pattern in files else []
+    if GLOB_CHARS.search(base):return []
+    return [name for name in files if name.rpartition('/')[0]==base and fnmatch.fnmatchcase(name.rpartition('/')[2],leaf)]
+
+
+def server_locations(files,server):
+    """(file or None, location) of every location of a server block.
+
+    Besides its own locations (file None: the file of the server block), the
+    top-level locations of files included directly in the block count too:
+    the BT/aaPanel reverse-proxy feature writes the site's location / to
+    proxy/<site>/*.conf and includes that directory from the vhost.
+    """
+    found=[(None,location) for location in directives(server,'location')]
+    for include in directives(server,'include'):
+        if len(include['args'])!=2:continue
+        for name in included(files,include['args'][1]):
+            found.extend((name,node) for node in tree(files[name]) if node['args'][0]=='location')
+    return found
+
 
 def private_header(token):
     require(TOKEN_RE.fullmatch(token),'Invalid private proxy proof')
@@ -263,3 +304,70 @@ def verify_dump(dump,files):
         else:
             raise ConfigError('Nginx loaded configuration that was not verified','nginx-tree-untrusted')
     require(seen==set(files),'Nginx did not load the verified configuration','nginx-tree-untrusted')
+
+
+# The running Nginx master ---------------------------------------------------
+# systemd tracks a native nginx.service by its main PID. A unit it generates
+# from an init script (the BT/aaPanel /etc/init.d/nginx, "LSB: starts the
+# nginx web server") has no main PID: its master is then identified as the
+# only root Nginx master in the unit's control group, which systemd itself
+# maintains. A master outside that group was started outside systemd and
+# nothing trustworthy ties it to nginx.service, so it is refused.
+
+UNIT_CGROUP=re.compile(r'/(?:[A-Za-z0-9_.@-]+/)*nginx\.service\Z')
+MASTER_TITLE=b'nginx: master process '
+
+
+def process(pid,proc=Path('/proc')):
+    """Root ownership, parent, start time and title of a process; None once it is gone."""
+    base=Path(proc)/str(pid)
+    try:
+        status=(base/'status').read_text()
+        raw=(base/'stat').read_text()
+        title=(base/'cmdline').read_bytes().split(b'\0',1)[0]
+    except OSError:return None
+    uids=re.search(r'^Uid:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*$',status,re.M)
+    fields=raw[raw.rindex(')')+2:].split()
+    return {'root':bool(uids) and set(uids.groups())=={'0'},'ppid':int(fields[1]),'start':int(fields[19]),'title':title}
+
+
+def unit_processes(cgroup,root=Path('/sys/fs/cgroup')):
+    """PIDs systemd accounts to nginx.service (cgroup v2, else the v1 systemd hierarchy)."""
+    # A unit with no process left has no control group (ControlGroup is empty).
+    if cgroup=='':return set()
+    require(UNIT_CGROUP.fullmatch(cgroup) is not None and '/../' not in cgroup+'/','Unexpected nginx.service control group','nginx-unavailable')
+    for base in (Path(root),Path(root)/'systemd'):
+        try:return {int(v) for v in (base/cgroup.lstrip('/')/'cgroup.procs').read_text().split()}
+        except (OSError,ValueError):continue
+    return set()
+
+
+def select_master(main_pid,members,proc=Path('/proc')):
+    """(pid, process, 'main' or 'unit') of the Nginx master running nginx.service."""
+    def master(pid):
+        found=process(pid,proc)
+        return found if found and found['root'] and found['title'].startswith(MASTER_TITLE) else None
+    if main_pid>0:
+        found=master(main_pid)
+        require(found is not None,'nginx.service main process is not a root Nginx master','nginx-unavailable')
+        return main_pid,found,'main'
+    masters=[(pid,found) for pid,found in ((pid,master(pid)) for pid in sorted(members)) if found]
+    require(masters,'nginx.service reports no main process and its control group holds no Nginx master; '
+            'Nginx appears to have been started outside systemd (restart it once with: sudo systemctl restart nginx)','nginx-unavailable')
+    require(len(masters)==1,'nginx.service runs more than one Nginx master','nginx-unavailable')
+    return masters[0][0],masters[0][1],'unit'
+
+
+def master_options(title,prefix,conf):
+    """The running master uses the compiled prefix and configuration (no -p; -c only to that file)."""
+    words=title[len(MASTER_TITLE):].decode('utf-8','surrogateescape').split()
+    index=1
+    while index<len(words):
+        word=words[index]
+        require(not word.startswith('-p'),'Nginx runs with a custom prefix','nginx-unavailable')
+        if word.startswith('-c'):
+            value=word[2:] or (words[index+1] if index+1<len(words) else '')
+            if not word[2:]:index+=1
+            path=value if value.startswith('/') else prefix+value
+            require(os.path.normpath(path)==os.path.normpath(conf),'Nginx runs a configuration other than its compiled one','nginx-unavailable')
+        index+=1

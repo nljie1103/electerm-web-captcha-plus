@@ -9,7 +9,7 @@ from unittest.mock import mock_open, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import proxy_config  # noqa: E402
-from manager import common, host_env
+from manager import common, consent, host_env
 from proxy_repair import env_file, nginx_route, repair_plan, root_helper, terminal_setup
 
 
@@ -119,40 +119,74 @@ class NginxBinaryTests(unittest.TestCase):
 
         def run(*args, capture=False, **kwargs):
             calls.append(args)
-            return (
-                '4242\n' if args[:2] == ('systemctl', 'show') else '/www/server/nginx/sbin/nginx\n'
-            )
+            if args[:2] == ('systemctl', 'show'):
+                return 'MainPID=4242\nControlGroup=/system.slice/nginx.service\n'
+            return '/www/server/nginx/sbin/nginx\n'
 
         with patch.object(
             root_helper.subprocess, 'run', return_value=SimpleNamespace(returncode=0)
         ), patch.object(common, 'run', side_effect=run), patch.object(
-            proxy_config, 'root_owned'
-        ) as owned:
+            proxy_config, 'select_master', return_value=(4242, {}, 'main')
+        ) as select, patch.object(proxy_config, 'root_owned') as owned:
             self.assertEqual(nginx_route.nginx_binary(), Path('/www/server/nginx/sbin/nginx'))
+        select.assert_called_once_with(4242, set())
         self.assertIn(('sudo', 'readlink', '-e', '--', '/proc/4242/exe'), calls)
         owned.assert_called_once_with(Path('/www/server/nginx/sbin/nginx'))
 
-    def test_inactive_or_replaced_binary_is_explained(self):
+    def test_generated_unit_without_main_pid_uses_its_control_group(self):
+        # The BT/aaPanel arrangement: nginx.service runs, but MainPID is 0.
+        def run(*args, capture=False, **kwargs):
+            if args[:2] == ('systemctl', 'show'):
+                return 'MainPID=0\nControlGroup=/system.slice/nginx.service\n'
+            return '/www/server/nginx/sbin/nginx\n'
+
+        with patch.object(
+            root_helper.subprocess, 'run', return_value=SimpleNamespace(returncode=0)
+        ), patch.object(common, 'run', side_effect=run), patch.object(
+            proxy_config, 'unit_processes', return_value={7, 8}
+        ) as members, patch.object(
+            proxy_config, 'select_master', return_value=(7, {}, 'unit')
+        ) as select, patch.object(proxy_config, 'root_owned'):
+            self.assertEqual(nginx_route.nginx_master(), (7, 'unit'))
+            self.assertEqual(nginx_route.nginx_binary(), Path('/www/server/nginx/sbin/nginx'))
+        members.assert_called_with('/system.slice/nginx.service')
+        select.assert_called_with(0, {7, 8})
+
+    def test_inactive_unmanaged_or_replaced_binary_is_explained(self):
         with patch.object(
             root_helper.subprocess, 'run', return_value=SimpleNamespace(returncode=3)
         ):
             with self.assertRaisesRegex(common.InstallError, 'no active nginx.service'):
                 nginx_route.nginx_binary()
 
-        def run(*args, capture=False, **kwargs):
-            if args[0] == 'sudo':
-                raise subprocess.CalledProcessError(1, args)
-            return '4242\n'
+        def show(*args, capture=False, **kwargs):
+            return 'MainPID=0\nControlGroup=/system.slice/nginx.service\n'
 
         with patch.object(
             root_helper.subprocess, 'run', return_value=SimpleNamespace(returncode=0)
-        ), patch.object(common, 'run', side_effect=run):
+        ), patch.object(common, 'run', side_effect=show), patch.object(
+            proxy_config, 'unit_processes', return_value=set()
+        ):
+            with self.assertRaisesRegex(common.InstallError, 'started outside systemd'):
+                nginx_route.nginx_binary()
+
+        def run(*args, capture=False, **kwargs):
+            if args[0] == 'sudo':
+                raise subprocess.CalledProcessError(1, args)
+            return 'MainPID=4242\n'
+
+        with patch.object(
+            root_helper.subprocess, 'run', return_value=SimpleNamespace(returncode=0)
+        ), patch.object(common, 'run', side_effect=run), patch.object(
+            proxy_config, 'select_master', return_value=(4242, {}, 'main')
+        ):
             with self.assertRaisesRegex(common.InstallError, 'reload Nginx'):
                 nginx_route.nginx_binary()
 
 
 class ConfigureTests(unittest.TestCase):
     def setUp(self):
+        consent.reset()
         self.settings = Path('/nonexistent-settings')
         self.args = SimpleNamespace(host='/srv/electerm-web', systemd='electerm-web.service')
         self.env = {'HOST': '127.0.0.1', 'PUBLIC_ORIGIN': 'https://electerm.example'}
@@ -187,8 +221,8 @@ class ConfigureTests(unittest.TestCase):
 
     def test_one_confirmation_shows_the_inferred_plan_and_grants(self):
         installs, shown = self.configure(['y\n'])
-        self.assertIn('electerm.example  (PUBLIC_ORIGIN)', shown)
-        self.assertIn('/etc/nginx/sites-enabled/site0  (system)', shown)
+        self.assertIn('electerm.example (PUBLIC_ORIGIN) → 127.0.0.1:5577', shown)
+        self.assertIn('/etc/nginx/sites-enabled/site0 (system)', shown)
         self.assertEqual(shown.count('(y/N)'), 1)
         self.assertTrue(any('install' in call and '0440' in call for call in installs))
 

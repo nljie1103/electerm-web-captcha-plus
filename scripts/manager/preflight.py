@@ -1,0 +1,171 @@
+"""Read-only inspection of a deployment, written into the run's execution plan.
+
+Nothing here changes the host. Each function adds what it found and what the
+run would do to a consent.Plan; install.py shows that plan once and runs it
+only after the administrator accepts it.
+"""
+
+import json
+import os
+from pathlib import Path
+
+from . import common, deploy, host_env
+
+SAFETY = (
+    '先暂存并构建新版本，切换前备份当前扩展与宿主注册；服务未通过健康检查则自动回滚 / '
+    'the new release is staged and built first; the current extension and host registration are '
+    'backed up before the switch; a failed health check rolls back automatically'
+)
+
+
+def target_version(args):
+    """The release this run installs: --version, else this checkout's own version."""
+    if args.version:
+        return args.version
+    return 'v' + json.loads((common.ROOT / 'package.json').read_text())['version']
+
+
+def tianai_state(destination, wanted):
+    runtime = destination / '.runtime'
+    if (runtime / 'tianai-enabled').is_file() or (runtime / 'jre').exists():
+        return 'preserve'
+    return 'install' if wanted else 'none'
+
+
+def source_unit(args, host):
+    """The host's systemd service: --systemd, --stopped, or the only matching unit."""
+    if args.systemd or args.stopped:
+        return args.systemd
+    from quick_install import systemd_candidates
+
+    units = systemd_candidates(host)
+    common.require(len(units) == 1, 'Specify --systemd UNIT (or stop the host and pass --stopped)')
+    return units[0]
+
+
+def destination_for(args, host):
+    if args.extension_dir:
+        return Path(os.path.abspath(Path(args.extension_dir).expanduser()))
+    return host.parent / 'electerm-web-captcha-plus-installed'
+
+
+def installed_version(destination):
+    return deploy.version(destination) if deploy.managed(destination) else None
+
+
+def source(args, plan):
+    """Plan the extension part of a source run; returns (host, destination, installed)."""
+    host = host_env.detect_host(args.host)
+    args.host = str(host)
+    args.systemd = source_unit(args, host)
+    destination = destination_for(args, host)
+    installed = installed_version(destination)
+    unit = args.systemd
+    plan.note(
+        'detected',
+        f'源码部署 / Source deployment: {host}'
+        + (f' · systemd {unit}' if unit else ' · 已停止 / stopped (--stopped)'),
+    )
+    if args.action == 'uninstall':
+        common.require(installed, 'No installer-managed extension to unregister.')
+        plan.note('detected', f'扩展 / Extension: v{installed} · {destination}')
+        plan.need(
+            'extension',
+            {'host': str(host), 'destination': str(destination), 'unit': unit, 'version': None},
+            'remove',
+            '从宿主注销 CAPTCHA Plus；扩展代码与安全配置数据库保留 / '
+            'unregister CAPTCHA Plus from the host; its code and security database are kept',
+        )
+        if unit:
+            plan.note(
+                'restart',
+                f'{unit}: 停止一次，注销后启动 / stopped once, started after unregistering',
+            )
+        return host, destination, installed
+    common.require(args.action != 'upgrade' or installed, 'Install first.')
+    common.require(
+        not destination.exists() or installed,
+        'Installation directory exists and is not managed.',
+    )
+    host_env.check_source_auth(host, args.auth_configured)
+    version = target_version(args)
+    plan.note(
+        'detected',
+        '扩展 / Extension: '
+        + (f'v{installed}' if installed else '未安装 / not installed')
+        + f' → {version}',
+    )
+    plan.need(
+        'extension',
+        {'host': str(host), 'destination': str(destination), 'unit': unit, 'version': version},
+        'upgrade' if installed else 'install',
+        f'CAPTCHA Plus {version} → {destination}',
+    )
+    plan.note(
+        'preserve',
+        "宿主程序、.env、数据目录与扩展的安全配置 / the host, its .env and data, and the extension's security settings",
+    )
+    describe_tianai(plan, tianai_state(destination, args.tianai))
+    if unit:
+        plan.note(
+            'restart', f'{unit}: 停止一次，切换后启动 / stopped once, started after the switch'
+        )
+    plan.note('safety', SAFETY)
+    plan.note(
+        'safety',
+        f'保留 {deploy.keep_backups(getattr(args, "keep_backups", None))} 个已验证的扩展备份 / '
+        f'keeps {deploy.keep_backups(getattr(args, "keep_backups", None))} verified extension backups',
+    )
+    return host, destination, installed
+
+
+def describe_tianai(plan, state):
+    if state == 'preserve':
+        plan.note('preserve', '天爱 Java 运行时 / the existing Tianai Java runtime')
+    elif state == 'install':
+        plan.note(
+            'install',
+            '天爱 Java 运行时（扩展私有，可用系统 Java 时直接使用） / Tianai Java runtime (private to the extension; a usable system Java is used as is)',
+        )
+
+
+def docker(args, plan):
+    """Plan the extension part of a Docker Compose run; returns (compose file, service, installed)."""
+    from . import docker_install
+
+    path, _, name, _ = docker_install.compose_base(args)
+    destination = path.parent / ('.captcha-plus-' + name) / 'extension'
+    installed = installed_version(destination)
+    plan.note('detected', f'Docker Compose: {path} · service {name}')
+    if args.action == 'uninstall':
+        common.require(installed, 'No installer-managed extension to remove.')
+        plan.need(
+            'extension',
+            {'compose': str(path), 'service': name, 'version': None},
+            'remove',
+            f'从服务 {name} 移除 CAPTCHA Plus 挂载；扩展数据保留 / remove the CAPTCHA Plus mount from {name}; its data is kept',
+        )
+        plan.note('restart', f'{name}: 重建容器一次 / container recreated once')
+        return path, name, installed
+    common.require(args.action != 'upgrade' or installed, 'Install first.')
+    version = target_version(args)
+    plan.note(
+        'detected',
+        '扩展 / Extension: '
+        + (f'v{installed}' if installed else '未安装 / not installed')
+        + f' → {version}',
+    )
+    plan.need(
+        'extension',
+        {'compose': str(path), 'service': name, 'version': version},
+        'upgrade' if installed else 'install',
+        f'CAPTCHA Plus {version} → {destination}',
+    )
+    plan.note('preserve', f"{path} 与服务数据卷 / the Compose file and the service's data volume")
+    describe_tianai(plan, tianai_state(destination, args.tianai))
+    plan.note(
+        'restart',
+        f'{name}: 以覆盖文件重建容器一次 / container recreated once with the override file',
+    )
+    plan.note('safety', SAFETY)
+    return path, name, installed

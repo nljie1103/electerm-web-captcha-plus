@@ -3,26 +3,46 @@
 For a built Electerm Web with the official login extension API. Linux/macOS with Bash, Python 3, Git and tar are required. Source mode requires Node.js 24+ and npm; Docker mode uses Node inside the official image and requires Docker Engine, a compatible Compose v2+ CLI and Docker permissions. The installer does not install OS packages or elevate the build process. Managing systemd services may request sudo authorization.
 
 ```bash
-git clone --branch v0.7.9 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
+git clone --branch v0.8.0 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
 cd electerm-web-captcha-plus
 ```
 
 Without `--version`, the installer uses its repository's committed HEAD, not uncommitted changes. For upgrades, select an exact release tag.
+
+## One plan, one confirmation
+
+Every install, upgrade, uninstall and repair command runs the same way:
+
+1. **Inspect (read-only).** The installer finds the deployment, the extension version, the systemd service, the Tianai runtime, the online update worker and its permission, the repair helper and its rule, and the Nginx site (standard or BT/aaPanel). Reading root-owned state may ask for your sudo password; that is authentication for inspection, not consent to change anything.
+2. **Show one plan.** One list names what is kept, what existing permissions are reused, what is installed or upgraded, any new permission, any migration, which services restart, and how backup, verification and rollback work. Capabilities that are not available on this host are listed with the reason.
+3. **Confirm once.** `Apply everything above? … (y/N)`: only `y` (or `yes`) applies the plan. Any other answer, closed input or no terminal changes nothing. A plan that changes nothing is shown without a question; `status` never asks.
+4. **Apply, verify, report.** Each step checks that the host still matches the plan it was confirmed for; if anything changed (a different site, helper or service), the run stops before changing more and asks you to run it again. A result list (`== 结果 / Result ==`) ends the run.
+
+| Command | Confirmations |
+| --- | --- |
+| New source or Docker install, terminal upgrade (including Tianai, online update permission, web repair authorization, helper upgrade, terminal-repair migration) | 1 |
+| `authorize-repair`, `repair-ip`, `revoke-repair`, uninstall | 1 |
+| `status` | 0 |
+| Online update from the console | none in the terminal |
+
+Permissions are never granted silently: a new permission appears under *New permissions* in the plan, and existing ones under *Existing permissions reused*. A new stop/start permission is installed just before the installation's own restart, which then proves it, so the host restarts once. If the installation fails, that new permission is removed again.
+
+Advanced options leave a capability out: omit `--online-update` (no online update), add `--no-web-repair` (no web repair), omit `--tianai` (no Tianai on a new install). `--yes` accepts the displayed plan without the question, for administrators scripting the installer; it never applies to online updates, which run without a terminal and change nothing that needs consent.
 
 ## One-command setup
 
 Back up existing host data and keys first. Review and trust [bootstrap.sh](../bootstrap.sh). Run in an interactive terminal with curl, Git, Python 3, Bash and tar:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.9/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.0/bootstrap.sh | bash
 ```
 
-A uniquely detected compatible source host or official Compose project opens its action menu directly; registered extensions default to upgrade. Backup/restart confirmations default to Yes (back up first); entering n or closing input cancels. New installations default to Tianai Java, while upgrades inherit existing runtime files and skip setup when healthy. Ambiguous or missing paths require selection or input. Choose other to return to the deployment menu. A new deployment binds to localhost by default and stores a generated administrator password in a mode-0600 .env file. Use an HTTPS proxy for remote access. If discovery is ambiguous, enter the actual path. No OS dependency installation is performed.
+A uniquely detected compatible source host or official Compose project is used directly: a registered extension is upgraded, otherwise it is installed (with Tianai Java and online update). The installer then shows the run's single plan and asks once. You choose only when detection is ambiguous (several deployments, no unique systemd service) or for a new Docker deployment, whose directory, port and HTTPS origin you enter before its single plan; nothing is created before you confirm, and a failed new deployment removes everything it created. For status, uninstall or to leave a capability out, use the explicit commands below. A new deployment binds to localhost by default and stores a generated administrator password in a mode-0600 .env file. Use an HTTPS proxy for remote access. No OS dependency installation is performed.
 
-For noninteractive installation, pass explicit arguments after backup:
+Explicit arguments run the same single-plan flow. Without a terminal, add `--yes` to accept the plan, after backup:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.9/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.0/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml --yes
 ```
 
 ## Existing source host
@@ -35,7 +55,7 @@ Stop your host, then:
 ./install.sh source install --host /opt/electerm-web --stopped
 ```
 
-The interactive installer matches systemd WorkingDirectory and ExecStart against the selected host. Unique matches are used automatically; unknown wrappers or multiple matches require manual selection. After the unprivileged build, stop/start reuse sudo authorization where policy permits; expired authorization may prompt again. Alternatively, specify the actual unit name instead of --stopped:
+The installer matches systemd WorkingDirectory and ExecStart against the selected host. A unique match is used automatically; unknown wrappers or multiple matches require --systemd (or --stopped). After the unprivileged build, the service is stopped and started once; sudo may ask for your password if no passwordless stop/start permission exists. Alternatively, specify the actual unit name instead of --stopped:
 
 ```bash
 ./install.sh source install --host /opt/electerm-web --systemd electerm-web.service
@@ -45,7 +65,7 @@ The default installation directory is electerm-web-captcha-plus-installed beside
 
 ```bash
 ./install.sh source status --host /opt/electerm-web
-./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.7.9
+./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.8.0
 ./install.sh source uninstall --host /opt/electerm-web --stopped
 ```
 
@@ -73,7 +93,7 @@ Otherwise a recreated container will not load the extension. Do not use the over
 
 ```bash
 ./install.sh docker status --compose-file /opt/electerm/docker-compose.yml
-./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.7.9
+./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.8.0
 ./install.sh docker uninstall --compose-file /opt/electerm/docker-compose.yml
 ```
 
@@ -102,7 +122,7 @@ Run `npm run test:installer` for installer regression tests (Docker subprocesses
 
 ## Online updates
 
-The Online update section checks GitHub stable releases only (no drafts or pre-releases). Interactive install and upgrade attempt to register an independent systemd updater at boot, reusing the identical active service. Explicit installation commands can add --online-update. If a standard source systemd service lacks noninteractive stop/start authorization, the installer requests explicit one-time consent for exactly those two commands, validates the sudoers rule and performs a fresh noninteractive service stop/start without cached credentials (sudo-rs or classic sudo); it reuses existing installer-owned authorization and requires a fresh updater heartbeat. No other privileges are granted. Existing grants are recognized from the sudoers listing on both sudo.ws and sudo-rs (Ubuntu 26.04), so later installs and upgrades do not ask again. Docker requires an already authorized host user with access to the private settings mount; no Docker rights are granted. If requirements are missing, the extension installation still succeeds and terminal upgrades remain available. Without a connected host updater, copy the pinned host installation command. Direct updates are opt-in and use a separate host-side process; the web application cannot supply arbitrary commands, host paths or Docker arguments.
+The Online update section checks GitHub stable releases only (no drafts or pre-releases). Interactive install and upgrade attempt to register an independent systemd updater at boot, reusing the identical active service. Explicit installation commands can add --online-update. If a standard source systemd service lacks noninteractive stop/start authorization, the run's plan lists exactly those two commands under New permissions; after your one confirmation the installer validates the sudoers rule with visudo and proves it with the installation's own stop/start, using fresh noninteractive sudo without cached credentials (sudo-rs or classic sudo); it reuses existing installer-owned authorization and requires a fresh updater heartbeat. No other privileges are granted. Existing grants are recognized from the sudoers listing on both sudo.ws and sudo-rs (Ubuntu 26.04), so later installs and upgrades do not ask again. Docker requires an already authorized host user with access to the private settings mount; no Docker rights are granted. If requirements are missing, the extension installation still succeeds and terminal upgrades remain available. Without a connected host updater, copy the pinned host installation command. Direct updates are opt-in and use a separate host-side process; the web application cannot supply arbitrary commands, host paths or Docker arguments.
 
 Use a separate trusted release checkout that will not be replaced during upgrades. Back up all host data. For a source deployment, adapt the following to the actual host:
 
@@ -124,28 +144,36 @@ Commercial CAPTCHA tests run in an opaque-origin sandbox, with only a fixed test
 
 ## Reverse proxy IP repair
 
-For an unverified client IP, a supported local Nginx/systemd source host can be authorized once during an interactive install or upgrade. The installer reads the running Nginx, infers the hostname from a canonical PUBLIC_ORIGIN or the only HTTPS site that proxies to this service, and shows the hostname, site file, backend and grant scope for a single confirmation (default No). It asks you to choose only when several sites match. A host repaired earlier by terminal repair-ip (before v0.7.1) is offered a migration instead, also with one confirmation: the same proxy proof and .env stay in place, and the fixed helper takes them over, so they can later be revoked cleanly. Then use Access protection → Reverse proxy IP repair → Repair now, with the current administrator password and backup, direct visitor connection and restart confirmation. Progress and results appear in the console; no terminal commands are needed for normal repairs.
+For an unverified client IP, a supported local Nginx/systemd source host can be authorized during an interactive install or upgrade. The installer reads the running Nginx, infers the hostname from a canonical PUBLIC_ORIGIN or the only HTTPS site that proxies to this service, and lists the hostname, site file, backend and grant scope in the run's single plan. It asks you to choose only when several sites match. A host repaired earlier by terminal repair-ip (before v0.7.1) gets a migration in the same plan instead: the same proxy proof and .env stay in place, and the fixed helper takes them over, so they can later be revoked cleanly. A later terminal upgrade reuses a working helper and rule; helper files from an earlier protocol-2 release are brought up to the current release in the same plan, with the same operations and permission scope. Then use Access protection → Reverse proxy IP repair → Repair now, with the current administrator password and backup, direct visitor connection and restart confirmation. Progress and results appear in the console; no terminal commands are needed for normal repairs.
 
 If you upgraded online or skipped authorization, provision it once on the host (substitute your hostname):
 
-    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.9/bootstrap.sh | bash -s -- source authorize-repair --domain login.example.com
+    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.0/bootstrap.sh | bash -s -- source authorize-repair --domain login.example.com
 
 The host worker shares the exclusive update queue. The browser can submit only a fixed repair action; the domain, Nginx binary and site are pinned in a root-owned helper and plan. Authorization permits only the helper's five exact operations (check, status, apply, rollback, commit), not general sudo commands. Before Nginx parses anything as root, the helper verifies that every file and directory the running configuration loads (includes, modules and Lua code) is root-owned and not writable by group or others, and afterwards that `nginx -T` loaded exactly those files; otherwise it changes nothing and the console shows the reason. Inline Lua blocks, embedded Perl and wildcard include directories cannot be verified this way and need manual repair. A restart may interrupt the session; sign in again for the result. If the host worker stops in the middle of a repair (crash, reboot or power loss), it undoes that repair when it starts again: the site and .env are restored only if they still hold exactly what the repair wrote, and the console reports the recovery. Web updates never replace the privileged helper.
 
-**Upgrading from v0.6.6 or v0.6.7.** The helper changed in v0.7.0. Until it is re-authorized, the console shows "Host re-authorization required" and web repair is unavailable; repairs already applied keep working. Run the authorize-repair command above once in the host terminal, or the normal one-command upgrade, and confirm once. The installer replaces the helper and its sudo rule only when the installed files exactly match a released version; a modified helper is left for administrator review.
+**Upgrading from v0.6.6 or v0.6.7.** The helper changed in v0.7.0. Until it is re-authorized, the console shows "Host re-authorization required" and web repair is unavailable; repairs already applied keep working. Run the authorize-repair command above once in the host terminal, or the normal one-command upgrade, and confirm its plan once. The installer replaces the helper and its sudo rule only when the installed files exactly match a released version; a modified helper is left for administrator review.
 
 **Removing web repair.** Uninstalling with the designated systemd service, or running
 
-    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.9/bootstrap.sh | bash -s -- source revoke-repair
+    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.0/bootstrap.sh | bash -s -- source revoke-repair
 
 removes the passwordless rule first, then, with your own sudo, restores the Nginx site, deletes the private include, helper, plan and backups, and removes the proxy keys from .env if they still hold the authorized values. A site edited since the repair is left unchanged for manual recovery. A later install asks for authorization again.
 
 To run a repair from the host terminal instead of the console, use:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.9/bootstrap.sh | bash -s -- source repair-ip
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.0/bootstrap.sh | bash -s -- source repair-ip
 ```
 
-It runs the same job as Repair now, through the same root helper, with your own sudo. On a host without a helper it first installs one for the inferred site (one confirmation) but grants no passwordless rule, so the console's Repair now stays unavailable until authorize-repair. Add `--domain login.example.com` only when several sites match.
+It runs the same job as Repair now, through the same root helper, with your own sudo, after showing its plan and asking once. On a host without a helper it first installs one for the inferred site (in the same plan) but grants no passwordless rule, so the console's Repair now stays unavailable until authorize-repair. Add `--domain login.example.com` only when several sites match.
 
-The administrator must confirm that Nginx directly receives visitor connections, that the unique TLS vhost proxies its root location to the local Electerm listener, and that configuration can be backed up and the service restarted. The helper supports nginx.service and recognized system /etc/nginx or BT/aaPanel /www/server/nginx/conf and /www/server/panel/vhost/nginx layouts, HOST=127.0.0.1, no BASE_PATH, and explicit local proxy headers. It creates an independent private proxy proof, verifies the actual HTTPS forwarding path, and attempts rollback on failure. It never automatically adds an IP or enables the whitelist and never grants web-side system permissions. CDN/multi-hop, Docker, other unrecognized config paths and complex real-IP/header inheritance require manual review. Never whitelist a shared proxy address. Legacy manual trusted-proxy mode still requires one overwritten X-Forwarded-For value from an exact configured peer. When PLUS_TRUSTED_PROXY_TOKEN is set, a single private X-Electerm-Proxy-Token and X-Electerm-Client-IP are required instead; keep the token private.
+The administrator must confirm that Nginx directly receives visitor connections, that the unique TLS vhost proxies its root location to the local Electerm listener, and that configuration can be backed up and the service restarted. The helper supports nginx.service and recognized system /etc/nginx or BT/aaPanel /www/server/nginx/conf and /www/server/panel/vhost/nginx layouts, HOST=127.0.0.1, no BASE_PATH, and explicit local proxy headers.
+
+Supported Nginx arrangements:
+
+- **nginx.service with a main process** (Debian/Ubuntu packages, or a native unit with a PID file): the main process must be a root Nginx master; reloads use `systemctl reload nginx.service`.
+- **nginx.service without a main process** (`MainPID=0`, as systemd shows a unit that runs an init script, such as the one BT/aaPanel installs as /etc/init.d/nginx): the master must be the only root Nginx master in the unit's own control group. Its executable, compiled configuration and start time are verified, and it is reloaded by signalling that verified master directly; no init script is run as root. A master started outside nginx.service (for example by hand) is refused with that reason; restart it once with `sudo systemctl restart nginx`.
+- **BT/aaPanel reverse-proxy files**: a site whose `location /` lives in /www/server/panel/vhost/nginx/proxy/SITE/*.conf, included from the site's server block, as the panel's reverse-proxy feature writes it. Within that location, `if` blocks are accepted only when they contain nothing but `set`, `expires` or `add_header`. The change is written to the file that holds the location, with the same backup and rollback.
+
+In every case the running master must not use `-p`, and may use `-c` only with the binary's compiled configuration file. It creates an independent private proxy proof, verifies the actual HTTPS forwarding path, and attempts rollback on failure. It never automatically adds an IP or enables the whitelist and never grants web-side system permissions. CDN/multi-hop, Docker, other unrecognized config paths and complex real-IP/header inheritance require manual review. Never whitelist a shared proxy address. Legacy manual trusted-proxy mode still requires one overwritten X-Forwarded-For value from an exact configured peer. When PLUS_TRUSTED_PROXY_TOKEN is set, a single private X-Electerm-Proxy-Token and X-Electerm-Client-IP are required instead; keep the token private.

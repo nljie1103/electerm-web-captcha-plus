@@ -1,0 +1,58 @@
+#!/bin/bash
+# Disposable stand-in for the panel's /etc/init.d/nginx (integration tests
+# only): starts the master with the main configuration, stops and reloads it
+# by its PID file, as BT/aaPanel's script does.
+### BEGIN INIT INFO
+# Provides:          nginx
+# Required-Start:    $all
+# Required-Stop:     $all
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: starts the nginx web server
+# Description:       starts nginx using start-stop-daemon
+### END INIT INFO
+NGINX_BIN=/www/server/nginx/sbin/nginx
+CONFIGFILE=/www/server/nginx/conf/nginx.conf
+PIDFILE=/www/server/nginx/logs/nginx.pid
+
+running() {
+  [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null
+}
+
+case "$1" in
+start)
+  if running; then
+    echo "nginx (pid $(cat "$PIDFILE")) already running."
+    exit 0
+  fi
+  echo -n 'Starting nginx... '
+  $NGINX_BIN -c $CONFIGFILE || { echo failed; exit 1; }
+  echo "done"
+  ;;
+stop)
+  echo -n 'Stopping nginx... '
+  if running; then
+    kill -QUIT "$(cat "$PIDFILE")"
+    for _ in $(seq 50); do running || break; sleep 0.1; done
+  fi
+  rm -f "$PIDFILE"
+  echo "done"
+  ;;
+reload)
+  running || { echo 'nginx is not running.'; exit 1; }
+  $NGINX_BIN -t -q -c $CONFIGFILE || exit 1
+  kill -HUP "$(cat "$PIDFILE")"
+  echo 'reload service nginx done'
+  ;;
+status)
+  if running; then echo "nginx (pid $(cat "$PIDFILE")) already running."; else echo 'nginx is stopped'; exit 3; fi
+  ;;
+restart)
+  "$0" stop
+  "$0" start
+  ;;
+*)
+  echo "Usage: $0 {start|stop|reload|restart|status}"
+  exit 1
+  ;;
+esac

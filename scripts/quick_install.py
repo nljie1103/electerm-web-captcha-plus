@@ -8,8 +8,9 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
-from manager import common, deploy, docker_install, host_compat, host_env
+from manager import common, consent, deploy, docker_install, host_compat, host_env, preflight
 
 COMPOSE_NAMES = ('compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml')
 OFFICIAL_TAG = '6.3.6'
@@ -23,11 +24,6 @@ def ask(tty, prompt, default=None):
     if not line:
         raise common.InstallError('Input closed; no automatic confirmation.')
     return line.strip() or default or ''
-
-
-def confirm(tty, prompt):
-    if ask(tty, prompt + ' (Y/n)', 'Y').lower() not in ('y', 'yes'):
-        raise common.InstallError('Cancelled.')
 
 
 def query_systemd(*args):
@@ -276,48 +272,107 @@ def create_new(tty):
             and not any(c.isspace() or c in '#$' for c in origin),
             'Use an exact HTTPS origin without a path or trailing slash.',
         )
-    tty.write(
-        f'Official image: zxdong262/electerm-web:{OFFICIAL_TAG}\n'
-        f'Local address: http://127.0.0.1:{port}\n'
-        'A random administrator password will be stored in a private .env file.\n'
+    version = preflight.target_version(SimpleNamespace(version=None))
+    plan = consent.Plan('新部署计划 / Execution plan: new Docker deployment')
+    plan.note(
+        'install',
+        f'{target}/compose.yml 与私有 .env（随机管理员密码） / compose.yml and a private .env with a random administrator password',
     )
-    confirm(tty, '创建并启动新服务？ / Create and start this service?')
-    tianai = ask(tty, '安装天爱 Java？ / Prepare Tianai Java? (Y/n)', 'Y').lower() in ('y', 'yes')
+    plan.note(
+        'install',
+        f'官方镜像 zxdong262/electerm-web:{OFFICIAL_TAG}，仅监听 http://127.0.0.1:{port} / '
+        f'official image, listening only on http://127.0.0.1:{port}'
+        + (f' · PUBLIC_ORIGIN {origin}' if origin else ''),
+    )
+    plan.need(
+        'new-docker', {'target': str(target), 'port': port}, 'install', f'CAPTCHA Plus {version}'
+    )
+    plan.note(
+        'install', '天爱 Java 运行时（扩展私有） / Tianai Java runtime, private to the extension'
+    )
+    plan.note(
+        'install',
+        '在线更新服务（以你的用户运行；用你的 sudo 安装 systemd 单元） / online update worker running as you; its systemd unit is installed with your sudo',
+    )
+    plan.note('restart', '新容器创建并启动一次 / the new container is created and started once')
+    plan.note(
+        'safety',
+        '任一步失败将删除本次创建的目录、容器与数据卷 / any failure removes the directory, containers and volume this run created',
+    )
+    if not consent.accept(plan, tty=tty):
+        return
     target.mkdir(parents=True, mode=0o700, exist_ok=False)
     config = target / 'compose.yml'
     # A new project must not accidentally reuse a stopped project's named volume.
     project = 'electerm-captcha-' + secrets.token_hex(6)
-    config.write_text(
-        'name: ' + project + '\n' + (common.ROOT / 'examples/docker-compose.yml').read_text()
-    )
     envfile = target / '.env'
-    fd = os.open(envfile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, 'w') as f:
-        f.write('SERVER_PASS=' + secrets.token_urlsafe(32) + '\n')
-        f.write('PUBLIC_ORIGIN=' + origin + '\n')
-        f.write('ELECTERM_WEB_PORT=' + port + '\n')
-        f.write('ELECTERM_WEB_TAG=' + OFFICIAL_TAG + '\n')
-    # Caller shell variables must not override new deployment credentials.
-    for key in (
-        'SERVER_PASS',
-        'PUBLIC_ORIGIN',
-        'ELECTERM_WEB_PORT',
-        'ELECTERM_WEB_TAG',
-        'COMPOSE_PROJECT_NAME',
-        'COMPOSE_FILE',
-        'COMPOSE_ENV_FILES',
-        'COMPOSE_DISABLE_ENV_FILE',
-    ):
-        os.environ.pop(key, None)
-    args = ['docker', 'install', '--compose-file', config]
-    if tianai:
-        args += ['--tianai']
-    args += ['--online-update']
-    common.run('bash', common.ROOT / 'install.sh', *args)
+    try:
+        config.write_text(
+            'name: ' + project + '\n' + (common.ROOT / 'examples/docker-compose.yml').read_text()
+        )
+        fd = os.open(envfile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'w') as f:
+            f.write('SERVER_PASS=' + secrets.token_urlsafe(32) + '\n')
+            f.write('PUBLIC_ORIGIN=' + origin + '\n')
+            f.write('ELECTERM_WEB_PORT=' + port + '\n')
+            f.write('ELECTERM_WEB_TAG=' + OFFICIAL_TAG + '\n')
+        # Caller shell variables must not override new deployment credentials.
+        for key in (
+            'SERVER_PASS',
+            'PUBLIC_ORIGIN',
+            'ELECTERM_WEB_PORT',
+            'ELECTERM_WEB_TAG',
+            'COMPOSE_PROJECT_NAME',
+            'COMPOSE_FILE',
+            'COMPOSE_ENV_FILES',
+            'COMPOSE_DISABLE_ENV_FILE',
+        ):
+            os.environ.pop(key, None)
+        # The plan above was confirmed; install.py shows its own detail and runs it.
+        common.run(
+            'bash',
+            common.ROOT / 'install.sh',
+            'docker',
+            'install',
+            '--compose-file',
+            config,
+            '--tianai',
+            '--online-update',
+            '--yes',
+        )
+    except BaseException:
+        remove_new(target, config, project)
+        raise
     tty.write(
         f'\n部署成功 / Deployed: {origin or f"http://127.0.0.1:{port}"}\n'
         f'管理员密码保存在 / Administrator password saved in: {envfile}\n'
         'Use a trusted HTTPS reverse proxy for remote access.\n'
+    )
+
+
+def remove_new(target, config, project):
+    """Undo a failed new deployment: everything in it was created by this run."""
+    if config.is_file():
+        subprocess.run(
+            [
+                'docker',
+                'compose',
+                '-f',
+                str(config),
+                '-p',
+                project,
+                'down',
+                '--volumes',
+                '--remove-orphans',
+            ],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    shutil.rmtree(target, ignore_errors=True)
+    print(
+        '新部署失败，已删除本次创建的目录、容器与数据卷 / New deployment failed; the directory, containers and volume it created were removed.',
+        file=sys.stderr,
     )
 
 
@@ -409,37 +464,26 @@ def choose_unit(tty, host):
 
 
 def wizard(tty):
+    """Find the deployment, pick install or upgrade, and hand over to install.py.
+
+    Questions are asked only where detection is ambiguous. install.py then
+    shows the run's whole plan (backups, restarts, Tianai, online update,
+    permissions, web repair) and asks for its single confirmation.
+    """
     sources = source_candidates()
     composes = compose_candidates()
     tty.write(
         '\nElecterm Web CAPTCHA Plus · 一键安装 / Quick setup\n'
-        '现有宿主必须已备份，保留主机恢复权限；仅服务管理可能需要系统授权。\n'
-        'Back up existing data. Only service management may require system authorization.\n'
-        '安装及升级默认启用在线更新服务，若需要一次性停启授权将单独确认。\n'
-        'Install and upgrade enable the host updater; any required service authorization is confirmed separately.\n'
+        '先只读检测，再显示一份完整计划，确认一次后执行；确认前不做任何更改。\n'
+        'Inspects first, then shows one complete plan and asks once; nothing changes before you confirm.\n'
     )
     mode = (
-        '1'
+        'docker'
         if len(composes) == 1 and not sources
-        else '2'
+        else 'source'
         if len(sources) == 1 and not composes
         else None
     )
-    if mode:
-        tty.write(
-            '已识别源码部署 / Detected source deployment\n'
-            if mode == '2'
-            else '已识别 Compose 部署 / Detected Compose deployment\n'
-        )
-        registered = (
-            source_registered(sources[0]) if mode == '2' else compose_registered(composes[0])
-        )
-        default = 'upgrade' if registered else 'install'
-        action = ask(tty, '操作 / Action (install/upgrade/status/uninstall/other/exit)', default)
-        if action == 'exit':
-            return
-        if action == 'other':
-            mode = None
     if not mode:
         tty.write(
             '  1. 已有 Docker Compose / Existing Compose\n'
@@ -448,58 +492,39 @@ def wizard(tty):
             '  0. 退出 / Exit\n'
         )
         default = '1' if composes and not sources else '2' if sources and not composes else None
-        mode = ask(tty, '选择 / Select', default)
-        if mode == '0':
+        choice = ask(tty, '选择 / Select', default)
+        if choice == '0':
             return
-        if mode == '3':
+        if choice == '3':
             return create_new(tty)
-        common.require(mode in ('1', '2'), 'Choose 1, 2, 3 or 0.')
-        action = ask(tty, '操作 / Action (install/upgrade/status/uninstall)', 'install')
-    common.require(action in ('install', 'upgrade', 'status', 'uninstall'), 'Invalid action.')
-    if mode == '1':
+        common.require(choice in ('1', '2'), 'Choose 1, 2, 3 or 0.')
+        mode = 'docker' if choice == '1' else 'source'
+    if mode == 'docker':
         path = choose_path(tty, composes, 'Compose file')
-        registered = compose_registered(path) if action == 'install' else action == 'upgrade'
+        action = 'upgrade' if compose_registered(path) else 'install'
         args = ['docker', action, '--compose-file', str(path)]
         project = compose_project(path)
         if project:
             args += ['--project-name', project]
-        if action != 'status':
-            confirm(
-                tty,
-                '确认已备份，允许重建选定容器？ / Backed up and allow selected service recreation?',
-            )
+        tty.write(f'Docker Compose: {path}\n')
     else:
         host = choose_path(tty, sources, 'Electerm Web directory')
-        registered = source_registered(host) if action == 'install' else action == 'upgrade'
+        action = 'upgrade' if source_registered(host) else 'install'
         args = ['source', action, '--host', str(host)]
+        tty.write(f'源码部署 / Source deployment: {host}\n')
         data = source_data_path(host)
         if data:
             tty.write(f'数据目录（.env） / Configured data directory: {data}\n')
-        if action != 'status':
-            unit = choose_unit(tty, host)
-            if unit:
-                args += ['--systemd', unit]
-                confirm(
-                    tty,
-                    '确认已备份，允许停止并重启该服务 '
-                    + unit
-                    + '？ / Backed up and allow service restart?',
-                )
-            else:
-                confirm(tty, '确认已备份且宿主已经停止？ / Backed up and host is stopped?')
-                args += ['--stopped']
-    if action in ('install', 'upgrade'):
-        if action == 'install' and not registered:
-            if ask(tty, '安装天爱 Java？ / Prepare Tianai Java? (Y/n)', 'Y').lower() in (
-                'y',
-                'yes',
-            ):
-                args += ['--tianai']
-        else:
-            tty.write(
-                '自动继承已安装的天爱环境 / Preserve existing Tianai runtime automatically.\n'
-            )
-        args += ['--online-update']
+        unit = choose_unit(tty, host)
+        args += ['--systemd', unit] if unit else ['--stopped']
+    if action == 'install':
+        args += ['--tianai']
+    args += ['--online-update']
+    tty.write(
+        ('将升级 / Upgrading' if action == 'upgrade' else '将安装 / Installing')
+        + '。状态、卸载或排除某项功能请使用 / For status, uninstall or to leave a capability out: '
+        + f'install.sh {args[0]} status|uninstall|{action} --help\n'
+    )
     common.run('bash', common.ROOT / 'install.sh', *args)
 
 

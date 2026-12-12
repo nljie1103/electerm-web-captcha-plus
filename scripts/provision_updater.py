@@ -12,7 +12,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from manager import common, deploy, docker_install, host_env, systemd
+from manager import common, consent, deploy, docker_install, host_env, systemd
 from quick_install import unit_matches_host
 
 MARK = '# Managed by Electerm Web CAPTCHA Plus online updater'
@@ -185,62 +185,101 @@ def verify_service_authorization(ctl):
             common.run(ctl.sudo, '--', ctl.binary, 'start', ctl.unit)
 
 
-def authorize_service(args, info, ctl, user):
+def rule_path(user, unit):
+    name = 'zz-captcha-plus-' + hashlib.sha256((user + '\0' + unit).encode()).hexdigest()[:16]
+    return Path('/etc/sudoers.d') / name
+
+
+def grant_state(ctl, user):
+    """'present' (stop/start already passwordless), 'unverified' (our rule file
+    exists but sudo does not list it) or 'missing'. Read-only."""
     if all(ctl.no_password(action) for action in ('stop', 'start')):
-        return
-    validate_service_for_grant(info)
-    name = 'zz-captcha-plus-' + hashlib.sha256((user + '\0' + ctl.unit).encode()).hexdigest()[:16]
-    target = Path('/etc/sudoers.d') / name
-    content = permission_rule(user, ctl.binary, ctl.unit)
-    # A previous grant is already consented; never silently replace a rule.
+        return 'present'
+    target = rule_path(user, ctl.unit)
     if target.exists() or target.is_symlink():
+        # A previous grant is already consented; never silently replace a rule.
         common.require(
             not target.is_symlink() and target.stat().st_uid == 0,
             'Existing authorization file must be reviewed manually',
         )
         common.require(
-            common.run('sudo', 'cat', target, capture=True) == content,
+            common.run('sudo', 'cat', target, capture=True)
+            == permission_rule(user, ctl.binary, ctl.unit),
             'Existing authorization file differs; preserve it',
         )
-        verify_service_authorization(ctl)
-        print('Online update: reused and verified existing service authorization')
-        return
-    if not getattr(args, 'authorize_online_update', False):
-        try:
-            with open('/dev/tty', encoding='utf8') as reader, open(
-                '/dev/tty', 'w', encoding='utf8'
-            ) as tty:
-                tty.write(
-                    '在线更新需要一次性授权：仅允许 '
-                    + user
-                    + ' 无密码停止/启动 '
-                    + ctl.unit
-                    + '，不授予其他命令。\n'
-                    '授权后将实际停启服务验证权限。 / Authorize and verify ONLY stop/start of this service? (y/N) [N]: '
-                )
-                tty.flush()
-                approved = reader.readline().strip().lower() in ('y', 'yes')
-        except OSError:
-            approved = False
-        common.require(approved, 'Host update authorization was not granted')
+        return 'unverified'
+    return 'missing'
+
+
+def describe_grant(plan, unit, user):
+    plan.need(
+        'updater-grant',
+        {'unit': unit, 'user': user},
+        'grant',
+        f'sudo：仅允许 {user} 无密码执行 systemctl stop/start {unit}（网页在线更新），不授予其他命令 / '
+        f'{user} may run only "systemctl stop|start {unit}" without a password, for online updates; nothing else',
+    )
+
+
+def install_rule(ctl, user):
+    """Install the consented stop/start rule (visudo-checked); verification is the caller's."""
+    target = rule_path(user, ctl.unit)
     visudo = shutil.which('visudo') or '/usr/sbin/visudo'
     common.require(Path(visudo).is_file(), 'visudo is required')
     with tempfile.TemporaryDirectory(prefix='captcha-plus-auth-') as work:
-        candidate = Path(work) / name
-        candidate.write_text(content)
+        candidate = Path(work) / target.name
+        candidate.write_text(permission_rule(user, ctl.binary, ctl.unit))
         candidate.chmod(0o440)
         common.run('sudo', visudo, '-cf', candidate)
         common.run('sudo', 'install', '-o', 'root', '-g', 'root', '-m', '0440', candidate, target)
     try:
         common.run('sudo', visudo, '-c')
+    except BaseException:
+        remove_rule(user, ctl.unit)
+        raise
+    return target
+
+
+def remove_rule(user, unit):
+    subprocess.run(['sudo', 'rm', '-f', '--', str(rule_path(user, unit))], check=False)
+
+
+def authorize_service(args, info, ctl, user):
+    state = grant_state(ctl, user)
+    if state == 'present':
+        if systemd.proven(ctl.unit):
+            print("Online update: service authorization verified by this run's restart")
+        return
+    validate_service_for_grant(info)
+    if state == 'unverified':
+        verify_service_authorization(ctl)
+        print('Online update: reused and verified existing service authorization')
+        return
+    common.require(
+        getattr(args, 'authorize_online_update', False)
+        or consent.approved(
+            'updater-grant',
+            {'unit': ctl.unit, 'user': user},
+            lambda plan: describe_grant(plan, ctl.unit, user),
+        ),
+        'Host update authorization was not granted',
+    )
+    install_rule(ctl, user)
+    try:
         verify_service_authorization(ctl)
     except BaseException:
-        subprocess.run(['sudo', 'rm', '--', str(target)], check=False)
+        remove_rule(user, ctl.unit)
         raise
     print('Online update: authorized and verified only stop/start of', ctl.unit)
 
 
-def source_plan(args):
+def service_facts(args, settings_required=True):
+    """Read-only facts of a source host's service: (host, destination, info, user, ctl, settings).
+
+    settings is the private settings directory; before the first start of a
+    new installation it does not exist yet, so settings_required=False
+    returns its path unchecked.
+    """
     common.require(args.systemd, 'Automatic updater needs a systemd-managed source host')
     host = host_env.detect_host(args.host)
     destination = (
@@ -272,7 +311,64 @@ def source_plan(args):
     # dotenv variables are added after process start and may not appear in /proc.
     code = """const fs=require('node:fs'),u=require('node:util');let e={};if(fs.existsSync(process.argv[1]))e=u.parseEnv(fs.readFileSync(process.argv[1],'utf8'));console.log(JSON.stringify({DB_PATH:e.DB_PATH,CAPTCHA_SETTINGS_DIR:e.CAPTCHA_SETTINGS_DIR}));"""
     dotenv = json.loads(common.run('node', '-e', code, host / '.env', capture=True))
-    directory = private_settings(settings_path({**dotenv, **env}, host))
+    directory = settings_path({**dotenv, **env}, host)
+    if settings_required:
+        directory = private_settings(directory)
+    return host, destination, info, user, ctl, directory
+
+
+def assess(args, plan):
+    """Plan the online update worker and, for a source host, its service permission.
+
+    Read-only. Returns what execution needs ({'state', 'ctl', 'user',
+    'settings'}), or None when online update is not available here (the
+    reason goes into the plan).
+    """
+    try:
+        if args.mode == 'source':
+            host, _, info, user, ctl, settings = service_facts(args, settings_required=False)
+            name = unit_name('source', host, args.systemd)
+        else:
+            path, _, service, _ = docker_install.compose_base(args)
+            name = unit_name('docker', path, service)
+            user, ctl, info, settings = pwd.getpwuid(os.getuid()).pw_name, None, None, None
+    except (common.InstallError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        plan.note('unavailable', '在线更新 / Online update: ' + str(exc))
+        return None
+    exists = (Path('/etc/systemd/system') / name).exists()
+    plan.note(
+        'upgrade' if exists else 'install',
+        f'在线更新服务 {name}（以 {user} 运行） / online update worker {name}, running as {user}',
+    )
+    found = {'state': None, 'ctl': ctl, 'user': user, 'settings': settings}
+    if ctl is None:
+        return found
+    found['state'] = grant_state(ctl, user)
+    if found['state'] == 'present':
+        plan.note(
+            'reuse', f'{user} 无密码 stop/start {ctl.unit} / passwordless stop/start of {ctl.unit}'
+        )
+    elif found['state'] == 'unverified':
+        plan.note(
+            'reuse',
+            f'已有的 stop/start 授权文件（将停启一次验证） / the existing stop/start rule for {ctl.unit}, verified by one more stop and start',
+        )
+        plan.note(
+            'restart', f'{ctl.unit}: 再停启一次以验证授权 / once more, to verify that permission'
+        )
+    else:
+        validate_service_for_grant(info)
+        describe_grant(plan, ctl.unit, user)
+        plan.note(
+            'safety',
+            '新 sudo 规则先经 visudo 校验，再由上面的服务重启实际验证；验证失败即删除 / '
+            'the new sudo rule is checked by visudo and proven by the restart above; it is removed if that fails',
+        )
+    return found
+
+
+def source_plan(args):
+    host, destination, info, user, ctl, directory = service_facts(args)
     authorize_service(args, info, ctl, user)
     command = [
         '--settings-dir',

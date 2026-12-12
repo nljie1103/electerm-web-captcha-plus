@@ -2,7 +2,8 @@
 # Real systemd + sudo + Nginx: a host authorized by v0.7.0 keeps its grants
 # across ordinary updates. An unattended upgrade (as the online updater runs
 # it) needs no terminal and leaves the root helper alone; the worker keeps
-# offering repair; an interactive rerun of the installer asks nothing.
+# offering repair; a terminal upgrade asks once, reuses both permissions and
+# brings the helper up to this release.
 # Run on Debian 12 (sudo.ws) and Ubuntu 26.04 (sudo-rs).
 set -euo pipefail
 . /it/lib.sh
@@ -20,7 +21,7 @@ step 'v0.7.0 installs; one confirmation per grant'
 old=$HOME/captcha-plus-v0.7.0
 git -C "$EXT_SRC" rev-parse -q --verify 'refs/tags/v0.7.0^{commit}' >/dev/null || fail 'tag v0.7.0 missing from the checkout'
 git clone -q --branch v0.7.0 "$EXT_SRC" "$old" 2>/dev/null
-log=$(with_tty y,y bash "$old/install.sh" source install --host "$HOST_DIR" --systemd electerm-web.service --online-update 2>&1) || { echo "$log"; fail 'v0.7.0 install failed'; }
+log=$(with_tty_legacy y,y bash "$old/install.sh" source install --host "$HOST_DIR" --systemd electerm-web.service --online-update 2>&1) || { echo "$log"; fail 'v0.7.0 install failed'; }
 grep -q 'Web proxy repair: authorized' <<<"$log" || { echo "$log"; fail 'v0.7.0 did not authorize repair'; }
 helper=$(echo /usr/local/lib/captcha-plus-proxy/*/helper)
 installed=$(digest "$helper")$(digest "$(dirname "$helper")/proxy_config.py")
@@ -43,9 +44,20 @@ result=$(wait_repair)
 [ "${result%% *}" = succeeded ] || { worker_journal; fail "repair after upgrade: $result"; }
 pass 'repair works after an unattended upgrade without re-authorization'
 
-step 'Interactive rerun of the installer asks nothing'
-log=$(with_tty '' bash "$EXT_SRC/install.sh" source upgrade --host "$HOST_DIR" --systemd electerm-web.service --online-update 2>&1) || { echo "$log"; fail 'interactive upgrade failed'; }
-[ "$(grep -c '(y/N)' <<<"$log")" = 0 ] || { echo "$log"; fail 'existing grants were requested again'; }
-grep -q 'Web proxy repair: existing fixed authorization reused and verified' <<<"$log" || { echo "$log"; fail 'repair authorization not reused'; }
+step 'Terminal upgrade: one confirmation, both permissions reused, helper brought current'
+log=$(with_tty y bash "$EXT_SRC/install.sh" source upgrade --host "$HOST_DIR" --systemd electerm-web.service --online-update 2>&1) || { echo "$log"; fail 'interactive upgrade failed'; }
+expect_confirmations 1 "$log" 'terminal upgrade from v0.7.0'
+! grep -q 'New permissions' <<<"$log" || { echo "$log"; fail 'existing grants were requested again'; }
+grep -q 'passwordless stop/start of electerm-web.service' <<<"$log" || { echo "$log"; fail 'service permission not shown as reused'; }
+grep -q "replaced with this release's files; same operations and permission scope" <<<"$log" || { echo "$log"; fail 'helper upgrade not in the plan'; }
+[ "$(digest "$helper")" = "$(digest "$EXT_SRC/scripts/proxy-root.py")" ] || fail 'helper not brought up to this release'
+sudo -K
+[ "$(sudo -n "$helper" status)" = '{"protocol": 2, "pending": false}' ] || fail 'helper rule not reused'
 expect_status 204 "https://$domain/captcha-settings/proxy-check" "${probe[@]}" --interface 127.0.0.2
-pass 'both grants reused and verified'
+pass 'both permissions reused; nothing re-entered'
+
+step 'A second terminal upgrade reuses everything as is'
+log=$(with_tty y bash "$EXT_SRC/install.sh" source upgrade --host "$HOST_DIR" --systemd electerm-web.service --online-update 2>&1) || { echo "$log"; fail 'second upgrade failed'; }
+expect_confirmations 1 "$log" 'second terminal upgrade'
+grep -q 'Web proxy repair: existing fixed authorization reused and verified' <<<"$log" || { echo "$log"; fail 'repair authorization not reused'; }
+pass 'repair reused and verified'

@@ -257,7 +257,8 @@ class HelperTests(TreeCase):
             patch.object(self.helper, 'HOME', self.home),
             patch.object(self.helper, 'PRIVATE_DIR', self.private),
             patch.object(self.helper, 'invoke', invoke),
-            patch.object(self.helper, 'verify_nginx', lambda p: None),
+            # A native nginx.service master (MainPID); reload goes through systemctl.
+            patch.object(self.helper, 'verify_nginx', lambda p: (1, {'start': 0}, 'main')),
             patch.object(self.helper, 'root_owned', pc.root_owned),
             patch.object(pc, 'SYSTEM_CONFIG', self.conf_dir),
             patch('os.fchown'),
@@ -386,3 +387,44 @@ class ReleasedHelperTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class MasterReloadTests(unittest.TestCase):
+    """A master without a systemd main PID is reloaded by signal, not by an init script."""
+
+    def setUp(self):
+        self.helper = load_helper()
+        self.plan = {'nginx': '/www/server/nginx/sbin/nginx'}
+        self.found = {'start': 100, 'title': b'nginx: master process /www/server/nginx/sbin/nginx'}
+
+    def reload(self, how, children, start=100):
+        calls, kills = [], []
+        generations = iter(children)
+        with patch.object(self.helper, 'nginx_tree', lambda p: None), patch.object(
+            self.helper, 'invoke', lambda *a, **k: calls.append(a) or b''
+        ), patch.object(self.helper, 'verify_nginx', lambda p: (20, self.found, how)), patch.object(
+            self.helper, 'workers', lambda master: next(generations)
+        ), patch.object(self.helper, 'process', lambda pid: {'start': start}), patch.object(
+            self.helper.os, 'kill', lambda pid, sig: kills.append((pid, sig))
+        ), patch.object(self.helper.time, 'sleep', lambda s: None):
+            self.helper.reload_nginx(self.plan)
+        return calls, kills
+
+    def test_native_unit_reloads_through_systemctl(self):
+        calls, kills = self.reload('main', [])
+        self.assertIn(('/usr/bin/systemctl', 'reload', 'nginx.service'), calls)
+        self.assertEqual(kills, [])
+
+    def test_generated_unit_master_gets_sighup_and_new_workers(self):
+        calls, kills = self.reload('unit', [{21, 22}, {21, 22}, {21, 22, 23}])
+        self.assertEqual(kills, [(20, self.helper.signal.SIGHUP)])
+        self.assertNotIn(('/usr/bin/systemctl', 'reload', 'nginx.service'), calls)
+
+    def test_reload_without_new_workers_fails(self):
+        with self.assertRaises(self.helper.Failure) as caught:
+            self.reload('unit', [{21}] * 200)
+        self.assertEqual(caught.exception.code, 'nginx-unavailable')
+
+    def test_a_replaced_master_is_never_signalled(self):
+        with self.assertRaises(self.helper.Failure):
+            self.reload('unit', [{21}] * 3, start=999)

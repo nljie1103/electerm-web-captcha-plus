@@ -42,7 +42,7 @@ class QuickInstallTests(unittest.TestCase):
         ), patch.object(q, 'systemd_candidates', return_value=[]), patch.object(
             q, 'source_registered', return_value=False
         ), patch.object(q.common, 'run') as run:
-            q.wizard(Terminal('\n\ny\nn\n'))
+            q.wizard(Terminal('\n'))
             run.assert_called_once_with(
                 'bash',
                 q.common.ROOT / 'install.sh',
@@ -51,6 +51,7 @@ class QuickInstallTests(unittest.TestCase):
                 '--host',
                 str(path),
                 '--stopped',
+                '--tianai',
                 '--online-update',
             )
 
@@ -61,7 +62,7 @@ class QuickInstallTests(unittest.TestCase):
         ), patch.object(q, 'compose_project', return_value='existing-project'), patch.object(
             q, 'compose_registered', return_value=True
         ), patch.object(q.common, 'run') as run:
-            q.wizard(Terminal('upgrade\ny\ny\n'))
+            q.wizard(Terminal(''))
             run.assert_called_once_with(
                 'bash',
                 q.common.ROOT / 'install.sh',
@@ -74,13 +75,10 @@ class QuickInstallTests(unittest.TestCase):
                 '--online-update',
             )
 
-    def test_cancel_and_eof(self):
-        path = Path('/fixture/compose.yml')
-        for answers in ('install\nn\n', 'install\n'):
+    def test_closed_input_or_invalid_choice_runs_nothing(self):
+        for answers in ('', '9\n'):
             with patch.object(q, 'source_candidates', return_value=[]), patch.object(
-                q, 'compose_candidates', return_value=[path]
-            ), patch.object(q, 'compose_project', return_value=None), patch.object(
-                q, 'compose_registered', return_value=False
+                q, 'compose_candidates', return_value=[]
             ), patch.object(q.common, 'run') as run:
                 with self.assertRaises(q.common.InstallError):
                     q.wizard(Terminal(answers))
@@ -88,7 +86,7 @@ class QuickInstallTests(unittest.TestCase):
 
     def test_unique_source_and_unit_no_path_questions(self):
         host = Path('/fixture/electerm-web')
-        tty = Terminal('\ny\nn\n')
+        tty = Terminal('')
         with patch.object(q, 'source_candidates', return_value=[host]), patch.object(
             q, 'compose_candidates', return_value=[]
         ), patch.object(q, 'systemd_candidates', return_value=['custom.service']), patch.object(
@@ -104,14 +102,18 @@ class QuickInstallTests(unittest.TestCase):
                 str(host),
                 '--systemd',
                 'custom.service',
+                '--tianai',
                 '--online-update',
             )
+        # Detection was unambiguous: install.py's plan is the only question.
+        self.assertNotIn('(Y/n)', tty.writer.getvalue())
+        self.assertNotIn('(y/N)', tty.writer.getvalue())
         self.assertNotIn('number or path', tty.writer.getvalue())
         self.assertNotIn('unit or number', tty.writer.getvalue())
 
     def test_registered_defaults_upgrade(self):
         host = Path('/fixture/electerm-web')
-        tty = Terminal('\n\n')
+        tty = Terminal('')
         with patch.object(q, 'source_candidates', return_value=[host]), patch.object(
             q, 'compose_candidates', return_value=[]
         ), patch.object(q, 'systemd_candidates', return_value=['custom.service']), patch.object(
@@ -121,8 +123,8 @@ class QuickInstallTests(unittest.TestCase):
             self.assertIn('upgrade', run.call_args.args)
             self.assertIn('--online-update', run.call_args.args)
             self.assertNotIn('--tianai', run.call_args.args)
-        self.assertNotIn('Prepare Tianai Java?', tty.writer.getvalue())
-        self.assertIn('(Y/n) [Y]', tty.writer.getvalue())
+        self.assertNotIn('Tianai', tty.writer.getvalue())
+        self.assertNotIn('(Y/n)', tty.writer.getvalue())
 
     def test_ambiguous_or_missing_paths(self):
         paths = [Path('/one'), Path('/two')]
@@ -166,14 +168,14 @@ class QuickInstallTests(unittest.TestCase):
             self.assertEqual(q.systemd_candidates(host), ['a.service', 'b.service'])
             self.assertEqual(q.choose_unit(Terminal('2\n'), host), 'b.service')
 
-    def test_auto_mode_other_allows_new_or_exit(self):
+    def test_source_and_compose_found_asks_which(self):
         with patch.object(q, 'source_candidates', return_value=[Path('/fixture')]), patch.object(
-            q, 'compose_candidates', return_value=[]
-        ), patch.object(q, 'source_registered', return_value=False), patch.object(
-            q.common, 'run'
-        ) as run:
-            q.wizard(Terminal('other\n0\n'))
+            q, 'compose_candidates', return_value=[Path('/fixture/compose.yml')]
+        ), patch.object(q.common, 'run') as run:
+            tty = Terminal('0\n')
+            q.wizard(tty)
             run.assert_not_called()
+        self.assertIn('Existing source host', tty.writer.getvalue())
 
     def test_registered_compose_defaults_upgrade(self):
         path = Path('/fixture/compose.yml')
@@ -182,7 +184,7 @@ class QuickInstallTests(unittest.TestCase):
         ), patch.object(q, 'compose_registered', return_value=True), patch.object(
             q, 'compose_project', return_value='existing-project'
         ), patch.object(q.common, 'run') as run:
-            q.wizard(Terminal('\n\n'))
+            q.wizard(Terminal(''))
             self.assertIn('upgrade', run.call_args.args)
 
     def test_data_path_does_not_print_other_env_values(self):
@@ -203,8 +205,12 @@ class QuickInstallTests(unittest.TestCase):
             with patch.object(q.shutil, 'which', return_value='/usr/bin/docker'), patch.object(
                 q.common, 'run'
             ) as run, patch.dict(os.environ, {'SERVER_PASS': 'fixture-overridden'}):
-                q.create_new(Terminal(str(dest) + '\n8090\n\ny\n\n'))
+                tty = Terminal(str(dest) + '\n8090\n\ny\n')
+                q.create_new(tty)
                 self.assertNotIn('SERVER_PASS', os.environ)
+            self.assertEqual(tty.writer.getvalue().count('(y/N)'), 1)
+            self.assertIn('--yes', run.call_args.args)
+            self.assertIn('--tianai', run.call_args.args)
             env = (dest / '.env').read_text()
             self.assertNotIn('fixture-overridden', env)
             self.assertIn('ELECTERM_WEB_TAG=6.3.6', env)
@@ -215,6 +221,32 @@ class QuickInstallTests(unittest.TestCase):
             )
             self.assertGreater(len(env.splitlines()[0].split('=', 1)[1]), 32)
             self.assertEqual(run.call_count, 2)
+
+    def test_fresh_deployment_declined_creates_nothing(self):
+        with tempfile.TemporaryDirectory() as root:
+            dest = Path(root) / 'new'
+            for answer in ('n\n', ''):
+                with patch.object(q.shutil, 'which', return_value='/usr/bin/docker'), patch.object(
+                    q.common, 'run'
+                ) as run:
+                    q.create_new(Terminal(str(dest) + '\n8090\n\n' + answer))
+                self.assertFalse(dest.exists())
+                self.assertEqual(run.call_count, 1)
+
+    def test_failed_fresh_deployment_is_removed(self):
+        def install(*args, **kwargs):
+            if 'install.sh' in str(args[1]):
+                raise q.subprocess.CalledProcessError(1, 'install.sh')
+
+        with tempfile.TemporaryDirectory() as root:
+            dest = Path(root) / 'new'
+            with patch.object(q.shutil, 'which', return_value='/usr/bin/docker'), patch.object(
+                q.common, 'run', side_effect=install
+            ), patch.object(q.subprocess, 'run') as down, patch('sys.stderr', io.StringIO()):
+                with self.assertRaises(q.subprocess.CalledProcessError):
+                    q.create_new(Terminal(str(dest) + '\n8090\n\ny\n'))
+            self.assertFalse(dest.exists())
+            self.assertIn('--volumes', down.call_args.args[0])
 
     def test_refuses_overwrite(self):
         with tempfile.TemporaryDirectory() as root, patch.object(

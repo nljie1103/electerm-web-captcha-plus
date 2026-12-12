@@ -15,6 +15,43 @@ class RepairSkipped(Exception):
     """The administrator chose not to authorize web repair now."""
 
 
+def nginx_master():
+    """(pid, how) of the running nginx.service master, as the root helper selects it.
+
+    A native unit names its master as MainPID; a unit systemd generates from
+    an init script (BT/aaPanel) has none, and its master is the only root
+    Nginx master in the unit's control group (proxy_config.select_master).
+    """
+    if subprocess.run(['systemctl', 'is-active', '--quiet', 'nginx.service']).returncode:
+        raise common.InstallError('no active nginx.service')
+    show = dict(
+        line.split('=', 1)
+        for line in common.run(
+            'systemctl',
+            'show',
+            'nginx.service',
+            '-p',
+            'MainPID',
+            '-p',
+            'ControlGroup',
+            capture=True,
+        ).splitlines()
+        if '=' in line
+    )
+    pid = show.get('MainPID', '').strip()
+    common.require(pid.isdecimal(), 'nginx.service reports no main process ID')
+    try:
+        members = (
+            set()
+            if int(pid) > 0
+            else proxy_config.unit_processes(show.get('ControlGroup', '').strip())
+        )
+        master, _, how = proxy_config.select_master(int(pid), members)
+    except proxy_config.ConfigError as exc:
+        raise common.InstallError(str(exc)) from None
+    return master, how
+
+
 def nginx_binary():
     """Binary of the running nginx.service master.
 
@@ -22,15 +59,10 @@ def nginx_binary():
     (Path.resolve would silently return the link itself), so it is read with
     the administrator's sudo, exactly as the root helper later checks it.
     """
-    if subprocess.run(['systemctl', 'is-active', '--quiet', 'nginx.service']).returncode:
-        raise common.InstallError('no active nginx.service')
-    pid = common.run(
-        'systemctl', 'show', 'nginx.service', '-p', 'MainPID', '--value', capture=True
-    ).strip()
-    common.require(pid.isdecimal() and int(pid) > 0, 'nginx.service has no main process')
+    pid, _ = nginx_master()
     try:
         binary = common.run(
-            'sudo', 'readlink', '-e', '--', '/proc/' + pid + '/exe', capture=True
+            'sudo', 'readlink', '-e', '--', '/proc/' + str(pid) + '/exe', capture=True
         ).strip()
     except subprocess.CalledProcessError:
         raise common.InstallError(
@@ -84,13 +116,17 @@ def tls_proxy_hostnames(files, port):
                 for d in proxy_config.directives(server, 'listen')
             ):
                 continue
+            try:
+                locations = proxy_config.server_locations(files, server)
+            except ValueError:
+                continue
             if not any(
                 location['args'] in (['location', '/'], ['location', '^~', '/'])
                 and any(
                     p['args'][1:] in backend
                     for p in proxy_config.directives(location, 'proxy_pass')
                 )
-                for location in proxy_config.directives(server, 'location')
+                for _, location in locations
             ):
                 continue
             hosts.update(

@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Real Docker Compose deployment of the official image: install, upgrades
-# with retention, uninstall. The uniquely named project is removed at exit.
+# with retention, uninstall, each with one confirmation on a pseudo-terminal
+# (one upgrade accepts its plan with --yes and no terminal). The uniquely
+# named project is removed at exit.
 set -euo pipefail
 repo=${1:?usage: docker-compose.sh <repository>}
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 . "$here/lib.sh"
+export ANSWER_PY=$here/answer.py
 work=$(mktemp -d)
 project="captcha-plus-it-$$"
 compose="$work/docker-compose.yml"
@@ -25,13 +28,22 @@ docker compose -f "$compose" up -d --quiet-pull >/dev/null
 wait_status 200 "http://127.0.0.1:$port/" 180
 
 step 'Install into the running container'
-bash "$repo/install.sh" docker install --compose-file "$compose" >"$work/install.log" 2>&1 || { cat "$work/install.log"; fail 'install failed'; }
+status=0
+log=$(setsid -w bash "$repo/install.sh" docker install --compose-file "$compose" 2>&1 </dev/null) || status=$?
+[ "$status" = 1 ] && grep -q 'No terminal to confirm on; nothing was changed' <<<"$log" || { echo "$log"; fail 'install without a terminal did not stop'; }
+[ ! -e "$work/.captcha-plus-electerm-web" ] || fail 'install without a terminal created files'
+pass 'no terminal: nothing changed'
+with_tty y bash "$repo/install.sh" docker install --compose-file "$compose" >"$work/install.log" 2>&1 || { cat "$work/install.log"; fail 'install failed'; }
+expect_confirmations 1 "$(cat "$work/install.log")" 'docker install'
 wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
 
 step 'Upgrades keep two known-good backups'
-for round in 1 2 3; do
-  bash "$repo/install.sh" docker upgrade --compose-file "$compose" >"$work/upgrade-$round.log" 2>&1 || { cat "$work/upgrade-$round.log"; fail "upgrade $round failed"; }
+for round in 1 2; do
+  with_tty y bash "$repo/install.sh" docker upgrade --compose-file "$compose" >"$work/upgrade-$round.log" 2>&1 || { cat "$work/upgrade-$round.log"; fail "upgrade $round failed"; }
+  expect_confirmations 1 "$(cat "$work/upgrade-$round.log")" "docker upgrade $round"
 done
+setsid -w bash "$repo/install.sh" docker upgrade --compose-file "$compose" --yes >"$work/upgrade-3.log" 2>&1 </dev/null || { cat "$work/upgrade-3.log"; fail 'upgrade 3 (--yes) failed'; }
+grep -q 'Accepted with --yes' "$work/upgrade-3.log" || { cat "$work/upgrade-3.log"; fail 'plan not shown for --yes'; }
 wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
 # Installer state lives beside the Compose file, named after the service.
 backups=$(find "$work/.captcha-plus-electerm-web" -maxdepth 1 -name 'extension-backup-*' | wc -l)
@@ -39,7 +51,8 @@ backups=$(find "$work/.captcha-plus-electerm-web" -maxdepth 1 -name 'extension-b
 pass 'three upgrades, two backups kept'
 
 step 'Uninstall restores the official service'
-bash "$repo/install.sh" docker uninstall --compose-file "$compose" >"$work/uninstall.log" 2>&1 || { cat "$work/uninstall.log"; fail 'uninstall failed'; }
+with_tty y bash "$repo/install.sh" docker uninstall --compose-file "$compose" >"$work/uninstall.log" 2>&1 || { cat "$work/uninstall.log"; fail 'uninstall failed'; }
+expect_confirmations 1 "$(cat "$work/uninstall.log")" 'docker uninstall'
 wait_status 200 "http://127.0.0.1:$port/" 180
 expect_status 404 "http://127.0.0.1:$port/captcha-settings/"
 pass 'extension removed; official service running'
