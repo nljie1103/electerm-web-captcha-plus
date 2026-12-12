@@ -66,7 +66,7 @@ def main():
     try:
         if args.action == 'revoke-repair':
             common.require(args.mode == 'source', 'Web repair exists only for source deployments')
-            from proxy_web import revoke
+            from proxy_repair import web_job
             from quick_install import systemd_candidates
 
             args.host = str(host_env.detect_host(args.host))
@@ -74,7 +74,7 @@ def main():
                 units = systemd_candidates(Path(args.host))
                 common.require(len(units) == 1, 'Specify --systemd for the exact source service')
                 args.systemd = units[0]
-            if revoke(args):
+            if web_job.revoke(args):
                 control = systemd.SystemdControl(args.systemd)
                 control.command('stop')
                 control.command('start')
@@ -86,7 +86,7 @@ def main():
         if args.action == 'authorize-repair':
             common.require(args.mode == 'source', 'Web repair exists only for source deployments')
             from provision_updater import provision
-            from proxy_web import configure
+            from proxy_repair import terminal_setup
             from quick_install import systemd_candidates
 
             args.host = str(host_env.detect_host(args.host))
@@ -105,14 +105,16 @@ def main():
                 'Upgrade the installed extension to v0.6.6 or later first',
             )
             settings = provision(args)
-            common.require(configure(args, settings, args.domain), 'Web repair not authorized')
+            common.require(
+                terminal_setup.configure(args, settings, args.domain), 'Web repair not authorized'
+            )
             return 0
         if args.action == 'repair-ip':
             common.require(
                 args.mode == 'source',
                 'Automatic proxy repair currently supports source deployment only',
             )
-            from proxy_web import terminal_repair
+            from proxy_repair import terminal_setup
             from quick_install import systemd_candidates
 
             args.host = str(host_env.detect_host(args.host))
@@ -120,7 +122,7 @@ def main():
                 units = systemd_candidates(Path(args.host))
                 common.require(len(units) == 1, 'Specify --systemd for the exact source service')
                 args.systemd = units[0]
-            terminal_repair(args)
+            terminal_setup.terminal_repair(args)
             return 0
         (source_install.source if args.mode == 'source' else docker_install.docker)(args)
         if args.action == 'uninstall':
@@ -135,9 +137,9 @@ def main():
                 )
             if args.mode == 'source':
                 try:
-                    from proxy_web import revoke
+                    from proxy_repair import web_job
 
-                    revoke(args)
+                    web_job.revoke(args)
                 except (
                     common.InstallError,
                     OSError,
@@ -163,9 +165,9 @@ def main():
             else:
                 if args.mode == 'source':
                     try:
-                        from proxy_web import configure
+                        from proxy_repair import terminal_setup
 
-                        configure(args, settings, args.domain)
+                        terminal_setup.configure(args, settings, args.domain)
                     except (
                         common.InstallError,
                         OSError,

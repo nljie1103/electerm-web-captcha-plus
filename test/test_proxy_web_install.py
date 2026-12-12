@@ -6,22 +6,23 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-import proxy_web as p
+import job_errors
 from manager import common, systemd
+from proxy_repair import env_file, repair_plan, root_helper, sudo_rule, web_job
 
 
 class WebRepairTests(unittest.TestCase):
     def test_sudo_rule_exact_scope(self):
-        helper = p.helper_for(Path('/home/fixture/electerm-web'), 'fixture.service')
-        rule = p.rule('fixture', helper)
+        helper = root_helper.helper_for(Path('/home/fixture/electerm-web'), 'fixture.service')
+        rule = sudo_rule.rule('fixture', helper)
         self.assertNotIn('*', rule)
         self.assertNotIn('ALL=(ALL)', rule)
-        for action in p.ACTIONS:
+        for action in root_helper.ACTIONS:
             self.assertIn(str(helper) + ' ' + action, rule)
         with self.assertRaises(common.InstallError):
-            p.rule('fixture', Path('/tmp/helper'))
+            sudo_rule.rule('fixture', Path('/tmp/helper'))
         with self.assertRaises(common.InstallError):
-            p.rule('bad user', helper)
+            sudo_rule.rule('bad user', helper)
 
     def test_repair_worker_success_and_rollback_on_probe_failure(self):
         for fail in (False, True):
@@ -47,17 +48,19 @@ class WebRepairTests(unittest.TestCase):
                         if '=' in line and not line.startswith('#')
                     )
 
-                with patch.object(p, 'helper_state', return_value='current'), patch.object(
-                    p, 'live_env', return_value=(path, original, parse(original), 5577)
-                ), patch.object(p, 'parse_env', side_effect=parse), patch.object(
-                    p, 'helper_call'
+                with patch.object(
+                    root_helper, 'helper_state', return_value='current'
+                ), patch.object(
+                    repair_plan, 'live_env', return_value=(path, original, parse(original), 5577)
+                ), patch.object(env_file, 'parse_env', side_effect=parse), patch.object(
+                    root_helper, 'helper_call'
                 ) as sudo, patch.object(systemd, 'SystemdControl') as control, patch.object(
                     systemd, 'check_source_http'
                 ), patch.object(common, 'run', return_value='404' if fail else '204'):
                     progress = Mock()
                     if fail:
-                        with self.assertRaises(p.JobError) as failure:
-                            p.repair_job(settings, host, command, progress)
+                        with self.assertRaises(job_errors.JobError) as failure:
+                            web_job.repair_job(settings, host, command, progress)
                         self.assertEqual(failure.exception.code, 'proxy-proof-failed')
                         self.assertEqual(path.read_text(), original)
                         self.assertEqual(
@@ -68,13 +71,13 @@ class WebRepairTests(unittest.TestCase):
                             ['stop', 'start', 'stop', 'start'],
                         )
                     else:
-                        p.repair_job(settings, host, command, progress)
+                        web_job.repair_job(settings, host, command, progress)
                         self.assertEqual(parse(path.read_text())['PLUS_TRUSTED_PROXY_TOKEN'], token)
                         self.assertEqual(
                             [c.args[1] for c in sudo.call_args_list], ['check', 'apply', 'commit']
                         )
                     self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-                    self.assertFalse((settings / p.JOURNAL).exists())
+                    self.assertFalse((settings / web_job.JOURNAL).exists())
                     backups = list(host.glob('.captcha-plus-proxy-backup-*/env'))
                     self.assertEqual(len(backups), 1)
                     self.assertEqual(backups[0].read_text(), original)

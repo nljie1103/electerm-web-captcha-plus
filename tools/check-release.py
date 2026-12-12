@@ -117,11 +117,11 @@ def required_check_names():
 def released_helper_problems(require_tags):
     """Every root helper file a tagged release installed must be recognized.
 
-    scripts/proxy_web.py RELEASED_HELPERS decides whether an installed helper
+    scripts/proxy_repair/root_helper.py RELEASED_HELPERS decides whether an installed helper
     keeps working, is upgraded with consent, or needs a person; a released
     file missing there would strand every host that installed it.
     """
-    tree = ast.parse((ROOT / 'scripts/proxy_web.py').read_text())
+    tree = ast.parse((ROOT / 'scripts/proxy_repair/root_helper.py').read_text())
     released = next(
         ast.literal_eval(node.value)
         for node in tree.body

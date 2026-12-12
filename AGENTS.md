@@ -50,13 +50,15 @@ single source.
 - `docs/architecture.md` describes the module boundaries; update it with any
   change to them. Archived historical tools stay in `tools/legacy/` and are
   never run.
-- Host-side Python packages (`scripts/manager/`) import sibling modules, not
-  their names (`common.run(...)`), so a test patches one place for every
+- Host-side Python packages (`scripts/manager/`, `scripts/proxy_repair/`)
+  import modules, not their names (`common.run(...)`,
+  `proxy_config.root_owned(...)`), so a test patches one place for every
   caller. Entry scripts keep their paths and command lines (`install.sh`,
   `scripts/install.py`, `scripts/quick_install.py`, `scripts/update-agent.py`
-  and the root helper files), and names that a running update agent imports
-  lazily from the new release keep working, because installed systemd units
-  and agents of older releases call them across an upgrade.
+  and the root helper files). Names that a running update agent of an
+  earlier release imports lazily from the files an online update installed
+  keep working (`scripts/proxy_web.py`), because such an agent runs until it
+  restarts itself.
 
 ## Commits, versions and releases
 
@@ -210,7 +212,8 @@ Never bypass a failed or missing check to publish.
   copied to hosts once with consent and never replaced by web updates.
   Changing either file changes what hosts run:
   - Record the digests of every released helper file in `RELEASED_HELPERS`
-    (`scripts/proxy_web.py`); `tools/check-release.py` fails otherwise.
+    (`scripts/proxy_repair/root_helper.py`); `tools/check-release.py` fails
+    otherwise.
   - A compatible change keeps `PROTOCOL`; hosts keep using their installed
     files until an administrator upgrades in the terminal.
   - A security fix or an interface change increments `PROTOCOL` in both
