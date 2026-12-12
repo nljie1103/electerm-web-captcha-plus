@@ -1,0 +1,54 @@
+// Server-side validation of managed security settings (see schema.js).
+import { parseCaptchaTypes } from '../captcha/types.js'
+import { parseMfaMode, parseTianaiMode, parseTianaiTypes } from '../captcha/tianai-policy.js'
+import { parseWhitelist } from './ip-whitelist.js'
+import { securityFields } from './schema.js'
+
+const flag = message => (value) => {
+  if (!['0', '1'].includes(value)) throw new TypeError(message)
+}
+const loginGuardLimit = (key, value) => {
+  const [min, max] = securityFields[key].range
+  if (!/^[0-9]{1,5}$/.test(value) || +value < min || +value > max) throw new TypeError('Invalid login protection limit')
+}
+const port = (value) => {
+  if (!/^[0-9]{1,5}$/.test(value) || +value < 1 || +value > 65535) throw new TypeError('Invalid port')
+}
+
+// Field-specific rules; every other field only has the generic limits below.
+const rules = {
+  ENABLE_LOGIN_IP_BAN: flag('Invalid login protection flag'),
+  ENABLE_LOGIN_GLOBAL_PAUSE: flag('Invalid login protection flag'),
+  ...Object.fromEntries(Object.keys(securityFields)
+    .filter(key => securityFields[key].range)
+    .map(key => [key, value => loginGuardLimit(key, value)])),
+  ENABLE_IP_WHITELIST: flag('Invalid flag'),
+  IP_WHITELIST: parseWhitelist,
+  CAPTCHA_TYPE: parseCaptchaTypes,
+  TIANAI_TYPE: parseTianaiTypes,
+  TIANAI_MODE: parseTianaiMode,
+  MFA_MODE: parseMfaMode,
+  ENABLE_EMAIL_2FA: flag('Invalid flag'),
+  ENABLE_TOTP: flag('Invalid flag'),
+  SMTP_PORT: port,
+  TENCENT_REGION: (value) => {
+    if (!['cn', 'intl'].includes(value)) throw new TypeError('Invalid Tencent region')
+  }
+}
+
+// Validate one login-protection field; other keys are ignored.
+export function validateLoginGuardField(key, value) {
+  if (securityFields[key]?.group === 'guard') rules[key](value)
+}
+
+// Validate a partial or complete set of managed settings. Throws TypeError
+// (or the provider parser's error) on the first invalid field.
+export function validateSettings(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Invalid settings')
+  for (const [key, v] of Object.entries(value)) {
+    if (!Object.hasOwn(securityFields, key) || typeof v !== 'string' || v.length > 4096 || /[\0\n\r]/.test(v)) {
+      throw new TypeError('Invalid settings field')
+    }
+    rules[key]?.(v)
+  }
+}

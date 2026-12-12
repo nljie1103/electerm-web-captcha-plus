@@ -9,7 +9,7 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 ```text
 浏览器                      Electerm Web 宿主（Node.js）              服务器
 ──────                      ────────────────────────────              ──────
-登录表单 (form.js) ──────▶  登录钩子 ──▶ index.js ─▶ login-mfa.js
+登录表单 (form.js) ──────▶  登录钩子 ──▶ index.js ─▶ login/engine.js
                                                    ├─ captcha/*        ─▶ 厂商接口
                                                    └─ runtime/*        ─▶ 天爱 JAR（回环地址）
 控制台 (settings/native.js) ▶ appExtend ─▶ settings/routes.js
@@ -21,9 +21,9 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 | 层级 | 路径 | 职责 |
 |:---|:---|:---|
 | 扩展入口 | `index.js` | 实现宿主的 `login`（`challenge`、`beforePassword`、`verify`、`clientFile`）、`settings` 与 `appExtend` 接口；持有当前策略，保存后原子替换。 |
-| 登录引擎 | `login-mfa.js`、`login-captcha.js`、`smtp.js` | 一次性验证码挑战与回执、邮箱 OTP、带防重放的 TOTP、恢复码及按客户端限流，状态只保存在进程内存。 |
+| 登录引擎 | `login/` | `engine.js` 组合 `captcha.js`（一次性验证码挑战与回执、按客户端的签发限流）与 `second-factor.js`（邮箱 OTP、带防重放的 TOTP、恢复码）；`legacy-captcha.js` 生成本地字符与滑块验证码，`smtp.js` 负责发信。状态只保存在进程内存。 |
 | 验证码适配 | `captcha/` | 每种验证码一个适配器（`image`、`altcha`、`tianai`、`tencent`、`geetest`、`turnstile`、`hcaptcha`、`recaptcha`），全部由服务端核验。 |
-| 设置服务 | `settings/routes.js`、`store.js`、`login-guard.js`、`ip-whitelist.js`、`updates.js`、`update-queue.js` | `/captcha-settings` 下需认证的管理接口、加密配置存储、登录防护（IP 封禁、全局暂停）、可信 IP 来源与白名单、版本检查及更新请求队列。 |
+| 设置服务 | `settings/routes.js`、`settings/routes/`、`schema.js`、`validation.js`、`field-status.js`、`managed-settings.js`、`store.js`、`login-guard.js`、`ip-whitelist.js`、`updates.js`、`update-queue.js` | `/captcha-settings` 下需认证的管理接口（每组路由一个模块，共用 `routes/context.js`）、配置模式与校验、控制台可获知的字段状态、加密配置存储、登录防护（IP 封禁、全局暂停）、可信 IP 来源与白名单、版本检查及更新请求队列。 |
 | 控制台界面 | `settings/*.jsx`、`settings/*.css` | React 与 Ant Design 安全控制台，由 esbuild 构建为 `settings/native.js`；厂商 SDK 测试在独立沙箱页面（`isolated-test`）中运行。 |
 | 登录界面 | `form.jsx`、`ui/` | 登录表单组件，打包为 `form.js`，通过宿主的 `clientFile` 提供。 |
 | 天爱运行 | `runtime/`、`services/tianai/`、`assets/tianai/` | 在回环地址、随机端口上以独立令牌启动经过校验的内置 JAR，空闲时退出；SDK 从固定的本地资源提供。 |
@@ -50,7 +50,7 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 
 ## 配置字段
 
-字段值按优先级依次来自：控制台保存的值、宿主环境变量、内置默认值。仅宿主字段（如 `SERVER_PASS`、`TIANAI_URL`、`TIANAI_TOKEN`）不能在浏览器中编辑，密钥字段不会出现在常规响应中。新增字段时，需同时更新 `settings/store.js` 中的校验、`settings/routes.js` 中的默认值、相应的凭据与查看规则、`.env.example` 和文档，并为每处补充测试。
+每个受管字段只在 `settings/schema.js` 中声明一次：默认值、数值范围、是否为密钥以及所属分组或厂商。存储、接口、凭据状态与查看规则以及控制台的字段标签都从这里派生字段列表；服务端校验规则位于 `settings/validation.js`。字段值按优先级依次来自：控制台保存的值、宿主环境变量、模式中的默认值。仅宿主字段（如 `SERVER_PASS`、`TIANAI_URL`、`TIANAI_TOKEN`）不能在浏览器中编辑，密钥字段不会出现在常规响应中。新增字段时在模式中声明，需要时补充校验规则，并写入 `.env.example`；`.env.example` 或控制台标签与模式不一致时 `test/schema.test.js` 会失败。
 
 ## 特权模型
 

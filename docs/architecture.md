@@ -12,7 +12,7 @@ boundaries, the main flows, where data lives and the privilege model.
 ```text
 Browser                    Electerm Web host (Node.js)              Server
 ───────                    ───────────────────────────              ──────
-login form (form.js) ───▶  login hooks ──▶ index.js ─▶ login-mfa.js
+login form (form.js) ───▶  login hooks ──▶ index.js ─▶ login/engine.js
                                                      ├─ captcha/*        ─▶ vendor APIs
                                                      └─ runtime/*        ─▶ Tianai JAR (loopback)
 console (settings/native.js) ▶ appExtend ─▶ settings/routes.js
@@ -24,9 +24,9 @@ console (settings/native.js) ▶ appExtend ─▶ settings/routes.js
 | Layer | Path | Responsibility |
 |:---|:---|:---|
 | Extension entry | `index.js` | Implements the host's `login` (`challenge`, `beforePassword`, `verify`, `clientFile`), `settings` and `appExtend` contracts; owns the active policy and swaps it atomically after a save. |
-| Login engine | `login-mfa.js`, `login-captcha.js`, `smtp.js` | One-time CAPTCHA challenges and receipts, email OTP, TOTP with replay protection, recovery codes, per-client rate limits. All state is in process memory. |
+| Login engine | `login/` | `engine.js` composes `captcha.js` (one-time CAPTCHA challenges and receipts, per-client issuance limits) and `second-factor.js` (email OTP, TOTP with replay protection, recovery codes); `legacy-captcha.js` renders the local image and slider challenges and `smtp.js` sends mail. All state is in process memory. |
 | Providers | `captcha/` | One adapter per CAPTCHA type (`image`, `altcha`, `tianai`, `tencent`, `geetest`, `turnstile`, `hcaptcha`, `recaptcha`), each verifying on the server. |
-| Settings server | `settings/routes.js`, `store.js`, `login-guard.js`, `ip-whitelist.js`, `updates.js`, `update-queue.js` | Authenticated management API under `/captcha-settings`, the encrypted settings store, login guard (IP ban, global pause), trusted IP source and whitelist, release checks and the update request queue. |
+| Settings server | `settings/routes.js`, `settings/routes/`, `schema.js`, `validation.js`, `field-status.js`, `managed-settings.js`, `store.js`, `login-guard.js`, `ip-whitelist.js`, `updates.js`, `update-queue.js` | Authenticated management API under `/captcha-settings` (one module per route group sharing `routes/context.js`), the settings schema and its validation, what the console may learn about each field, the encrypted settings store, login guard (IP ban, global pause), trusted IP source and whitelist, release checks and the update request queue. |
 | Console UI | `settings/*.jsx`, `settings/*.css` | React and Ant Design security console, built by esbuild into `settings/native.js`; vendor SDK tests run in a separate sandboxed page (`isolated-test`). |
 | Login UI | `form.jsx`, `ui/` | Login form components, bundled into `form.js` and served through the host's `clientFile`. |
 | Tianai runtime | `runtime/`, `services/tianai/`, `assets/tianai/` | Starts the checksum-verified bundled JAR on loopback with an ephemeral port and a per-process token, stops it when idle; the SDK is served from fixed local assets. |
@@ -63,14 +63,18 @@ console (settings/native.js) ▶ appExtend ─▶ settings/routes.js
 
 ## Settings fields
 
-A field has three possible sources, in order of precedence: the value saved
-in the console, the host environment, and the built-in default. Fields that
-are host-only (such as `SERVER_PASS`, `TIANAI_URL`, `TIANAI_TOKEN`) are
-never editable in the browser, and secret fields are never sent back in
-ordinary responses. Adding a field means updating its validation in
-`settings/store.js`, its default in `settings/routes.js`, its credential and
-reveal rules where applicable, `.env.example` and the documentation, with
-tests for each.
+Every managed field is declared once in `settings/schema.js`: its default,
+numeric range, whether it is secret, and its group or provider. The store,
+the routes, the credential status and reveal rules, and the console's field
+labels all derive their lists from it; `settings/validation.js` holds the
+server-side rules. A field has three possible sources, in order of
+precedence: the value saved in the console, the host environment, and the
+schema default. Host-only fields (such as `SERVER_PASS`, `TIANAI_URL`,
+`TIANAI_TOKEN`) are never editable in the browser, and secret fields are
+never sent back in ordinary responses. Adding a field means declaring it in
+the schema, adding a validation rule if it needs one, and documenting it in
+`.env.example`; `test/schema.test.js` fails when `.env.example` or the
+console labels disagree with the schema.
 
 ## Privilege model
 

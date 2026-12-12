@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
-import { createMailer, smtpOptions } from '../smtp.js'
+import { createMailer, smtpOptions } from '../login/smtp.js'
 
 export const mailFields = Object.freeze(['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM', 'AUTH_EMAIL'])
 const enabled = value => ['1', 'true'].includes(value)

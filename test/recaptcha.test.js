@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createRecaptcha } from '../captcha/recaptcha.js'
-import { createLoginMfa } from '../login-mfa.js'
+import { createLoginMfa } from '../login/engine.js'
 import { parseCaptchaTypes } from '../captcha/types.js'
 
 const config = {

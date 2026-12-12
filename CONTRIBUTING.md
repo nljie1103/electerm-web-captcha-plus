@@ -32,7 +32,7 @@ tools/ci/integration/run.sh all   # 一次性容器中的真实 systemd/sudo/Ngi
 
 - 每个修复与功能都配回归测试，尽可能先写会失败的测试。
 - 提交前通过 ESLint（`npm run lint`）、Ruff 与 ShellCheck；不要为了通过检查而放宽断言或规则。纯格式调整单独提交，不与功能改动混在一起。
-- 新增或修改配置字段时，同时更新校验规则、默认值、`.env.example` 与文档（参见架构说明中的“配置字段”）。
+- 配置字段只在 `settings/schema.js` 中声明，校验规则在 `settings/validation.js`；新增字段时同步更新 `.env.example` 与文档（参见架构说明中的“配置字段”）。
 - 改动 `scripts/proxy-root.py` 或 `scripts/proxy_config.py` 会改变主机上以 root 运行的代码，必须遵守 AGENTS.md 中“特权代码”一节，包括记录已发布修复器的摘要和协议版本规则。
 - 说明文档以简体中文为主，`README_en.md` 等英文文档须保持完整对应。
 - 不提交 `node_modules`、`.env`、密钥、数据库、备份或构建产物。
@@ -57,7 +57,7 @@ You need Node.js 24+, npm and Python 3.11+ (the installer itself supports the se
 
 - Every fix and feature comes with a regression test, written to fail first where practical.
 - ESLint (`npm run lint`), Ruff and ShellCheck must pass; never relax an assertion or a rule to make a check pass. Commit pure formatting separately from functional changes.
-- When adding or changing a settings field, update its validation, default, `.env.example` and the documentation together (see "Settings fields" in the architecture overview).
+- Settings fields are declared only in `settings/schema.js`, with server rules in `settings/validation.js`; document every new field in `.env.example` and the guides (see "Settings fields" in the architecture overview).
 - Changing `scripts/proxy-root.py` or `scripts/proxy_config.py` changes code that runs as root on hosts: follow "Privileged code" in AGENTS.md, including the released-helper digests and protocol rules.
 - Documentation is Simplified Chinese first, with complete English equivalents.
 - Never commit `node_modules`, `.env`, keys, databases, backups or build outputs.
