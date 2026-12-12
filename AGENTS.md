@@ -50,6 +50,13 @@ single source.
 - `docs/architecture.md` describes the module boundaries; update it with any
   change to them. Archived historical tools stay in `tools/legacy/` and are
   never run.
+- Host-side Python packages (`scripts/manager/`) import sibling modules, not
+  their names (`common.run(...)`), so a test patches one place for every
+  caller. Entry scripts keep their paths and command lines (`install.sh`,
+  `scripts/install.py`, `scripts/quick_install.py`, `scripts/update-agent.py`
+  and the root helper files), and names that a running update agent imports
+  lazily from the new release keep working, because installed systemd units
+  and agents of older releases call them across an upgrade.
 
 ## Commits, versions and releases
 

@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-import install as manager
+from manager import common
 
 
 def edit_env(original, values, parse):
@@ -24,7 +24,7 @@ def edit_env(original, values, parse):
         + '\n\n# Electerm Web CAPTCHA Plus: authenticated local proxy\n'
         + ''.join(f'{k}={v}\n' for k, v in values.items())
     )
-    manager.require(
+    common.require(
         parse(text) == {**before, **values},
         'Complex .env syntax: refusing to change unrelated values',
     )
@@ -42,7 +42,7 @@ def remove_env(original, keys, parse):
             text,
         )
     text = text.rstrip('\r\n') + '\n'
-    manager.require(
+    common.require(
         parse(text) == {k: v for k, v in before.items() if k not in keys},
         'Complex .env syntax: refusing to change unrelated values',
     )

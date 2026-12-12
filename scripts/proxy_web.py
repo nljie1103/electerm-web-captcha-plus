@@ -14,8 +14,8 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
-import install as manager
 from job_errors import CODES, JobError, failing_as
+from manager import common, deploy, host_env, systemd
 from provision_updater import properties, settings_path, unit_matches_host
 from proxy_config import (
     DOMAIN_RE,
@@ -65,7 +65,7 @@ JOURNAL = 'proxy-repair-journal.json'
 HELPER_CODE = re.compile(r'Proxy helper failed: ([a-z-]+)\s*\Z')
 
 
-class HelperFailed(manager.InstallError):
+class HelperFailed(common.InstallError):
     """The root helper refused or failed, with its fixed code."""
 
 
@@ -90,7 +90,7 @@ def helper_state(helper):
         try:
             installed, bundled = (
                 sha256((helper.parent / name).read_bytes()),
-                sha256((manager.ROOT / src).read_bytes()),
+                sha256((common.ROOT / src).read_bytes()),
             )
         except OSError:
             return 'unknown'
@@ -115,7 +115,7 @@ def helper_for(host, unit):
 
 
 def rule(user, helper, actions=ACTIONS):
-    manager.require(
+    common.require(
         re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]*', user)
         and re.fullmatch(r'/usr/local/lib/captcha-plus-proxy/[a-f0-9]{16}/helper', str(helper)),
         'Invalid repair authorization',
@@ -132,12 +132,12 @@ def rule(user, helper, actions=ACTIONS):
 
 def live_env(host, unit):
     info = properties(unit)
-    manager.require(
+    common.require(
         info.get('User') == pwd.getpwuid(os.getuid()).pw_name and unit_matches_host(info, host),
         'Host service does not match deployment user',
     )
     path = host / '.env'
-    manager.require(
+    common.require(
         path.is_file()
         and not path.is_symlink()
         and path.stat().st_uid == os.getuid()
@@ -147,30 +147,30 @@ def live_env(host, unit):
     text = path.read_text()
     env = parse_env(text)
     pid = info.get('MainPID', '')
-    manager.require(pid.isdecimal() and int(pid) > 0, 'Electerm must be running')
+    common.require(pid.isdecimal() and int(pid) > 0, 'Electerm must be running')
     process = {}
     for part in (Path('/proc') / pid / 'environ').read_bytes().split(b'\0'):
         k, sep, v = part.partition(b'=')
         if sep and k in [n.encode() for n in (*KEYS, 'HOST', 'PORT', 'BASE_PATH', 'PUBLIC_ORIGIN')]:
             process[k.decode()] = v.decode()
-    manager.require(
+    common.require(
         not any(k in process for k in KEYS), 'Service-level IP overrides require manual review'
     )
     effective = {**env, **process}
-    manager.require(
+    common.require(
         effective.get('HOST') == '127.0.0.1' and not (effective.get('BASE_PATH') or '').strip('/'),
         'Loopback root-path source deployment required',
     )
     port = int(effective.get('PORT') or '5577')
-    manager.require(1 <= port <= 65535, 'Invalid listener port')
+    common.require(1 <= port <= 65535, 'Invalid listener port')
     return path, text, effective, port
 
 
 def verify_domain(domain, env):
-    manager.require(
+    common.require(
         isinstance(domain, str) and DOMAIN_RE.fullmatch(domain), 'Specify the public HTTPS hostname'
     )
-    manager.require(
+    common.require(
         env.get('PUBLIC_ORIGIN', '') in ('', 'https://' + domain),
         'Hostname differs from PUBLIC_ORIGIN',
     )
@@ -183,11 +183,9 @@ def helper_call(helper, action, admin=False):
     password, no tty, no environment or arbitrary arguments). admin=True is
     the administrator's own sudo, used only for revoke.
     """
-    manager.require(
-        action in (ACTIONS + ('revoke',) if admin else ACTIONS), 'Invalid repair action'
-    )
+    common.require(action in (ACTIONS + ('revoke',) if admin else ACTIONS), 'Invalid repair action')
     root_owned(helper)
-    manager.require(helper.resolve() == helper, 'Invalid helper path')
+    common.require(helper.resolve() == helper, 'Invalid helper path')
     command = (
         ['/usr/bin/sudo', '--', str(helper), action]
         if admin
@@ -218,7 +216,7 @@ def fixed_sudo(helper, action):
 
 def helper_status(helper):
     status = json.loads(helper_call(helper, 'status'))
-    manager.require(
+    common.require(
         set(status) == {'protocol', 'pending'}
         and status['protocol'] == 2
         and isinstance(status['pending'], bool),
@@ -232,7 +230,7 @@ def read_plan(settings):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as f:
         s = os.fstat(f.fileno())
-        manager.require(
+        common.require(
             stat.S_ISREG(s.st_mode)
             and s.st_uid == os.getuid()
             and s.st_nlink == 1
@@ -241,7 +239,7 @@ def read_plan(settings):
             'Invalid private repair plan',
         )
         p = json.loads(f.read(4097))
-    manager.require(
+    common.require(
         set(p) == {'domain', 'port', 'token'}
         and DOMAIN_RE.fullmatch(p['domain'])
         and TOKEN_RE.fullmatch(p['token'])
@@ -264,20 +262,20 @@ def nginx_binary():
     the administrator's sudo, exactly as the root helper later checks it.
     """
     if subprocess.run(['systemctl', 'is-active', '--quiet', 'nginx.service']).returncode:
-        raise manager.InstallError('no active nginx.service')
-    pid = manager.run(
+        raise common.InstallError('no active nginx.service')
+    pid = common.run(
         'systemctl', 'show', 'nginx.service', '-p', 'MainPID', '--value', capture=True
     ).strip()
-    manager.require(pid.isdecimal() and int(pid) > 0, 'nginx.service has no main process')
+    common.require(pid.isdecimal() and int(pid) > 0, 'nginx.service has no main process')
     try:
-        binary = manager.run(
+        binary = common.run(
             'sudo', 'readlink', '-e', '--', '/proc/' + pid + '/exe', capture=True
         ).strip()
     except subprocess.CalledProcessError:
-        raise manager.InstallError(
+        raise common.InstallError(
             'cannot identify the running Nginx binary; reload Nginx after a package upgrade'
         ) from None
-    manager.require(
+    common.require(
         binary.startswith('/') and '\n' not in binary, 'cannot identify the running Nginx binary'
     )
     nginx = Path(binary)
@@ -357,14 +355,14 @@ def choose_hostname(reader, writer, hosts):
 def detect_route(env, port, domain=None, choose=None):
     """Find the HTTPS site to authorize: (domain, source, nginx, config, layout)."""
     nginx = nginx_binary()
-    files = split_dump(manager.run('sudo', nginx, '-T', capture=True))
+    files = split_dump(common.run('sudo', nginx, '-T', capture=True))
     if domain:
         source = '--domain'
     elif origin_hostname(env):
         domain, source = origin_hostname(env), 'PUBLIC_ORIGIN'
     else:
         hosts = tls_proxy_hostnames(files, port)
-        manager.require(hosts, f'no HTTPS Nginx site proxies location / to 127.0.0.1:{port}')
+        common.require(hosts, f'no HTTPS Nginx site proxies location / to 127.0.0.1:{port}')
         if len(hosts) == 1:
             domain, source = hosts[0], 'Nginx'
         else:
@@ -376,7 +374,7 @@ def detect_route(env, port, domain=None, choose=None):
         file = Path(name)
         root_owned(file.parent.resolve())
         root_owned(file.resolve())
-        manager.require(file.lstat().st_uid == 0, 'Untrusted configuration link')
+        common.require(file.lstat().st_uid == 0, 'Untrusted configuration link')
     return domain, source, nginx, config, layout
 
 
@@ -423,7 +421,7 @@ def configure(args, settings, domain=None, web=True):
     the helper and its plan; the administrator's own sudo runs it. Returns
     True when a usable helper and plan are in place.
     """
-    host = manager.detect_host(args.host)
+    host = host_env.detect_host(args.host)
     unit = args.systemd
     helper = helper_for(host, unit)
     path, original, env, port = live_env(host, unit)
@@ -433,7 +431,7 @@ def configure(args, settings, domain=None, web=True):
         helper.parent.exists() or helper.parent.is_symlink()
     ):
         # The helper was removed by hand: the private plan alone grants nothing.
-        manager.require(
+        common.require(
             not policy_for(helper).exists() and not policy_for(helper).is_symlink(),
             'Repair sudo rule without its helper requires administrator review',
         )
@@ -441,12 +439,12 @@ def configure(args, settings, domain=None, web=True):
     if planfile.exists() or planfile.is_symlink():
         plan = read_plan(settings)
         verify_domain(plan['domain'], env)
-        manager.require(
+        common.require(
             port == plan['port'] and (not domain or domain == plan['domain']),
             'Existing authorization is bound to another route',
         )
         state = helper_state(helper)
-        manager.require(
+        common.require(
             state != 'unknown',
             'Installed repair helper matches no release; administrator review required',
         )
@@ -469,7 +467,7 @@ def configure(args, settings, domain=None, web=True):
     terminal = open_terminal()
     if terminal is None:
         if explicit:
-            raise manager.InstallError('Host terminal required for repair authorization')
+            raise common.InstallError('Host terminal required for repair authorization')
         return False
     reader, writer = terminal
     user = pwd.getpwuid(os.getuid()).pw_name
@@ -477,13 +475,13 @@ def configure(args, settings, domain=None, web=True):
         if trusted:
             try:
                 legacy = legacy_terminal_repair(host, env, port, domain)
-            except (manager.InstallError, ValueError) as exc:
+            except (common.InstallError, ValueError) as exc:
                 legacy = None
                 print('Web proxy repair: existing proxy trust not recognized (' + str(exc) + ').')
             if not legacy:
                 message = 'This host already trusts a proxy that the installer did not configure; it is kept unchanged.'
                 if explicit:
-                    raise manager.InstallError(message)
+                    raise common.InstallError(message)
                 print('Web proxy repair: ' + message)
                 return False
             domain = legacy['domain']
@@ -500,7 +498,7 @@ def configure(args, settings, domain=None, web=True):
                 + '迁移？ / Migrate? (y/N) [N]: ',
             ):
                 if explicit:
-                    raise manager.InstallError('Migration declined')
+                    raise common.InstallError('Migration declined')
                 print(
                     'Web proxy repair: terminal repair kept unchanged; migrate later with the authorize-repair command.'
                 )
@@ -517,7 +515,7 @@ def configure(args, settings, domain=None, web=True):
                     'Web proxy repair: skipped; authorize later with the authorize-repair command.'
                 )
                 return False
-            except (manager.InstallError, ValueError) as exc:
+            except (common.InstallError, ValueError) as exc:
                 if explicit:
                     raise
                 # Installation and online updates are unaffected; explain and move on.
@@ -542,7 +540,7 @@ def configure(args, settings, domain=None, web=True):
                 '授权？ / Authorize? (y/N) [N]: ',
             ):
                 if explicit:
-                    raise manager.InstallError('Repair authorization declined')
+                    raise common.InstallError('Repair authorization declined')
                 print(
                     'Web proxy repair: not authorized; authorize later with the authorize-repair command.'
                 )
@@ -572,21 +570,21 @@ def install_authorization(helper, private, user, web):
     Only creates a directory that did not exist, and removes it again if a
     step fails. Nothing in Nginx has changed at this point.
     """
-    manager.require(
+    common.require(
         not helper.parent.exists() and not helper.parent.is_symlink(),
         'An earlier web repair helper exists without its plan; remove it with "install.sh source revoke-repair" first',
     )
-    manager.require(
+    common.require(
         not policy_for(helper).exists() and not policy_for(helper).is_symlink(),
         'Existing repair sudoers rule requires review',
     )
     root_owned(ROOT.parent)
     if ROOT.exists() or ROOT.is_symlink():
-        manager.require(not ROOT.is_symlink(), 'Invalid helper directory')
+        common.require(not ROOT.is_symlink(), 'Invalid helper directory')
         root_owned(ROOT)
     else:
-        manager.run('sudo', 'install', '-d', '-o', 'root', '-g', 'root', '-m', '0755', ROOT)
-    manager.run('sudo', 'install', '-d', '-o', 'root', '-g', 'root', '-m', '0755', helper.parent)
+        common.run('sudo', 'install', '-d', '-o', 'root', '-g', 'root', '-m', '0755', ROOT)
+    common.run('sudo', 'install', '-d', '-o', 'root', '-g', 'root', '-m', '0755', helper.parent)
     try:
         root_owned(helper.parent)
         with tempfile.TemporaryDirectory(prefix='captcha-plus-proxy-auth-') as work:
@@ -594,7 +592,7 @@ def install_authorization(helper, private, user, web):
             plan.write_text(json.dumps(private))
             plan.chmod(0o600)
             for name, src, mode in HELPER_FILES:
-                manager.run(
+                common.run(
                     'sudo',
                     'install',
                     '-o',
@@ -603,10 +601,10 @@ def install_authorization(helper, private, user, web):
                     'root',
                     '-m',
                     mode,
-                    manager.ROOT / src,
+                    common.ROOT / src,
                     helper.parent / name,
                 )
-            manager.run(
+            common.run(
                 'sudo',
                 'install',
                 '-o',
@@ -659,7 +657,7 @@ def legacy_terminal_repair(host, env, port, domain=None):
     ):
         return None
     nginx = nginx_binary()
-    files = split_dump(manager.run('sudo', nginx, '-T', capture=True))
+    files = split_dump(common.run('sudo', nginx, '-T', capture=True))
     found = [(name, match) for name, text in files.items() for match in LEGACY_LINE.finditer(text)]
     if len(found) != 1:
         return None
@@ -678,7 +676,7 @@ def legacy_terminal_repair(host, env, port, domain=None):
     domain = names[0]
     verify_domain(domain, env)
     route, _ = locate_route(sanitized, domain, port)
-    manager.require(
+    common.require(
         Path(route).resolve() == Path(name).resolve(),
         'Terminal repair is not in the site that serves this domain',
     )
@@ -693,8 +691,8 @@ def legacy_terminal_repair(host, env, port, domain=None):
         root_owned(Path(file).parent.resolve())
         root_owned(Path(file).resolve())
     include = Path(match.group(1))
-    manager.require(
-        manager.run('sudo', 'cat', '--', include, capture=True) == private_header(token),
+    common.require(
+        common.run('sudo', 'cat', '--', include, capture=True) == private_header(token),
         'Terminal repair proof differs from .env',
     )
     return {
@@ -712,13 +710,13 @@ def legacy_terminal_repair(host, env, port, domain=None):
 def install_root_file(source, target, mode, gid=0):
     """Replace a root-owned file atomically (staged beside it, then renamed)."""
     staged = target.parent / ('.' + target.name + '.captcha-plus-new')
-    manager.run('sudo', 'install', '-o', 'root', '-g', str(gid), '-m', mode, source, staged)
-    manager.run('sudo', 'mv', '-f', '-T', '--', staged, target)
+    common.run('sudo', 'install', '-o', 'root', '-g', str(gid), '-m', mode, source, staged)
+    common.run('sudo', 'mv', '-f', '-T', '--', staged, target)
 
 
 def proof_check(domain):
     """The real HTTPS route must overwrite forged headers with the private proof."""
-    result = manager.run(
+    result = common.run(
         'curl',
         '--silent',
         '--show-error',
@@ -742,7 +740,7 @@ def proof_check(domain):
         'https://' + domain + '/captcha-settings/proxy-check',
         capture=True,
     )
-    manager.require(result.strip() == '204', 'HTTPS proxy proof check failed')
+    common.require(result.strip() == '204', 'HTTPS proxy proof check failed')
 
 
 def migrate_terminal_repair(helper, legacy, port):
@@ -754,8 +752,8 @@ def migrate_terminal_repair(helper, legacy, port):
     """
     config, old_include = legacy['config'], legacy['include']
     include = PRIVATE_DIR / (helper.parent.name + '.conf')
-    old = manager.run('sudo', 'cat', '--', config, capture=True)
-    manager.require(
+    old = common.run('sudo', 'cat', '--', config, capture=True)
+    common.require(
         old.rstrip('\n') == legacy['text'].rstrip('\n') and old.count(legacy['line']) == 1,
         'Nginx site changed during migration; retry',
     )
@@ -770,14 +768,14 @@ def migrate_terminal_repair(helper, legacy, port):
         (work / 'original').write_text(old)
         try:
             if not PRIVATE_DIR.exists():
-                manager.run(
+                common.run(
                     'sudo', 'install', '-d', '-o', 'root', '-g', 'root', '-m', '0700', PRIVATE_DIR
                 )
             install_root_file(work / 'proof', include, '0600')
             install_root_file(work / 'site', config, mode, gid)
             changed = True
-            manager.run('sudo', legacy['nginx'], '-t')
-            manager.run('sudo', 'systemctl', 'reload', 'nginx.service')
+            common.run('sudo', legacy['nginx'], '-t')
+            common.run('sudo', 'systemctl', 'reload', 'nginx.service')
             proof_check(legacy['domain'])
         except BaseException:
             if changed:
@@ -788,7 +786,7 @@ def migrate_terminal_repair(helper, legacy, port):
             print('Migration failed; the terminal repair was restored.')
             raise
     if include != old_include:
-        manager.run('sudo', 'rm', '-f', '--', old_include)
+        common.run('sudo', 'rm', '-f', '--', old_include)
     # v0.6.4 kept its include in a directory of its own.
     if old_include.parent != PRIVATE_DIR:
         subprocess.run(
@@ -804,21 +802,21 @@ def terminal_repair(args):
     with the administrator's own sudo. authorize-repair additionally enables
     Repair now in the console.
     """
-    manager.require(os.geteuid() != 0, 'Run as the existing deployment user, not root')
-    host = manager.detect_host(args.host)
+    common.require(os.geteuid() != 0, 'Run as the existing deployment user, not root')
+    host = host_env.detect_host(args.host)
     unit = args.systemd
     destination = (
         Path(args.extension_dir).expanduser().absolute()
         if args.extension_dir
         else host.parent / 'electerm-web-captcha-plus-installed'
     )
-    manager.require(
-        manager.managed(destination)
-        and tuple(map(int, manager.version(destination).split('.'))) >= (0, 6, 6),
+    common.require(
+        deploy.managed(destination)
+        and tuple(map(int, deploy.version(destination).split('.'))) >= (0, 6, 6),
         'Upgrade the installed extension to v0.6.6 or later first',
     )
     settings = settings_path(parse_env((host / '.env').read_text()), host)
-    manager.require(
+    common.require(
         settings.is_dir()
         and not settings.is_symlink()
         and settings.stat().st_uid == os.getuid()
@@ -826,7 +824,7 @@ def terminal_repair(args):
         'Private extension settings directory required; start the service once after installing',
     )
     if not configure(args, settings, args.domain, web=False):
-        raise manager.InstallError('Repair not configured')
+        raise common.InstallError('Repair not configured')
     command = [
         'source',
         'upgrade',
@@ -858,11 +856,11 @@ def install_helper_files(helper):
     """Replace the helper code atomically, file by file; plan and backups are kept."""
     for name, src, mode in HELPER_FILES:
         staged = helper.parent / ('.' + name + '.new')
-        manager.run(
-            'sudo', 'install', '-o', 'root', '-g', 'root', '-m', mode, manager.ROOT / src, staged
+        common.run(
+            'sudo', 'install', '-o', 'root', '-g', 'root', '-m', mode, common.ROOT / src, staged
         )
-        manager.run('sudo', 'mv', '-f', '-T', '--', staged, helper.parent / name)
-    manager.require(helper_state(helper) == 'current', 'Helper upgrade did not complete')
+        common.run('sudo', 'mv', '-f', '-T', '--', staged, helper.parent / name)
+    common.require(helper_state(helper) == 'current', 'Helper upgrade did not complete')
 
 
 def existing_rule(helper, user):
@@ -870,10 +868,10 @@ def existing_rule(helper, user):
     policy = policy_for(helper)
     if not policy.exists() and not policy.is_symlink():
         return False
-    manager.require(not policy.is_symlink(), 'Existing custom repair policy preserved')
+    common.require(not policy.is_symlink(), 'Existing custom repair policy preserved')
     root_owned(policy)
-    manager.require(
-        manager.run('sudo', 'cat', policy, capture=True)
+    common.require(
+        common.run('sudo', 'cat', policy, capture=True)
         in (rule(user, helper), rule(user, helper, V1_ACTIONS)),
         'Existing custom repair policy preserved',
     )
@@ -888,12 +886,12 @@ def install_rule(helper, user):
         candidate = Path(work) / policy.name
         candidate.write_text(rule(user, helper))
         candidate.chmod(0o440)
-        manager.run('sudo', visudo, '-cf', candidate)
+        common.run('sudo', visudo, '-cf', candidate)
         # sudo ignores sudoers.d names containing '.', so the staged copy is inert.
         staged = policy.parent / ('.' + policy.name + '.new')
-        manager.run('sudo', 'install', '-o', 'root', '-g', 'root', '-m', '0440', candidate, staged)
-        manager.run('sudo', 'mv', '-f', '-T', '--', staged, policy)
-    manager.run('sudo', visudo, '-c')
+        common.run('sudo', 'install', '-o', 'root', '-g', 'root', '-m', '0440', candidate, staged)
+        common.run('sudo', 'mv', '-f', '-T', '--', staged, policy)
+    common.run('sudo', visudo, '-c')
 
 
 def reauthorize(helper, plan, explicit, web=True):
@@ -912,7 +910,7 @@ def reauthorize(helper, plan, explicit, web=True):
             + '" in the host terminal once.'
         )
         if explicit:
-            raise manager.InstallError('Host terminal required for repair re-authorization')
+            raise common.InstallError('Host terminal required for repair re-authorization')
         return False
     reader, writer = terminal
     user = pwd.getpwuid(os.getuid()).pw_name
@@ -937,7 +935,7 @@ def reauthorize(helper, plan, explicit, web=True):
             )
         if not ask(reader, writer, text):
             if explicit:
-                raise manager.InstallError('Repair re-authorization declined')
+                raise common.InstallError('Repair re-authorization declined')
             print(
                 'Web proxy repair: not re-authorized; web repair stays unavailable until authorize-repair is run.'
             )
@@ -998,13 +996,13 @@ def repair_job(settings, destination, command, progress, admin=False):
     domain = plan['domain']
     with contextlib.ExitStack() as stack:
         with failing_as('installer-busy'):
-            stack.enter_context(manager.operation_lock(host / '.captcha-plus-install.lock'))
+            stack.enter_context(common.operation_lock(host / '.captcha-plus-install.lock'))
         with failing_as('host-config-changed'):
             path, original, env, port = live_env(host, unit)
             verify_domain(domain, env)
-            manager.require(port == plan['port'], 'Listener changed since authorization')
+            common.require(port == plan['port'], 'Listener changed since authorization')
             expected = dict(zip(KEYS, ('trusted-proxy', '127.0.0.1', plan['token'])))
-            manager.require(
+            common.require(
                 (env.get(KEYS[0], 'disabled') in ('', 'disabled') and not env.get(KEYS[2]))
                 or all(env.get(k) == v for k, v in expected.items()),
                 'Existing trust differs from authorized plan',
@@ -1022,7 +1020,7 @@ def repair_job(settings, destination, command, progress, admin=False):
                     {'backup': backup.name, 'original': sha256(original), 'updated': sha256(new)}
                 ),
             )
-        control = manager.SystemdControl(unit)
+        control = systemd.SystemdControl(unit)
         changed = False
         attempted = False
         applied = False
@@ -1045,7 +1043,7 @@ def repair_job(settings, destination, command, progress, admin=False):
                     control.command('start')
             progress('health')
             with failing_as('health-check-failed'):
-                manager.check_source_http(unit, ('127.0.0.1', port, ''))
+                systemd.check_source_http(unit, ('127.0.0.1', port, ''))
             with failing_as('proxy-proof-failed'):
                 proof_check(domain)
             with failing_as('helper-apply-failed'):
@@ -1074,7 +1072,7 @@ def repair_job(settings, destination, command, progress, admin=False):
                 (settings / JOURNAL).unlink(missing_ok=True)
             raise
         (settings / JOURNAL).unlink(missing_ok=True)
-        prune_env_backups(host, manager.keep_backups())
+        prune_env_backups(host, deploy.keep_backups())
 
 
 def read_journal(settings):
@@ -1085,7 +1083,7 @@ def read_journal(settings):
         return None
     with os.fdopen(fd, 'rb') as f:
         s = os.fstat(f.fileno())
-        manager.require(
+        common.require(
             stat.S_ISREG(s.st_mode)
             and s.st_uid == os.getuid()
             and not s.st_mode & 0o077
@@ -1093,7 +1091,7 @@ def read_journal(settings):
             'Invalid repair journal',
         )
         record = json.loads(f.read(4097))
-    manager.require(
+    common.require(
         set(record) == {'backup', 'original', 'updated'}
         and re.fullmatch(re.escape(ENV_BACKUP_PREFIX) + r'[A-Za-z0-9_]+', record['backup'])
         and all(re.fullmatch(r'[a-f0-9]{64}', record[k]) for k in ('original', 'updated')),
@@ -1126,7 +1124,7 @@ def recover_repair(settings, command):
         with failing_as('rollback-incomplete'):
             fixed_sudo(helper, 'rollback')
     outcome = 'recovered'
-    control = manager.SystemdControl(unit)
+    control = systemd.SystemdControl(unit)
     if record:
         path = host / '.env'
         with failing_as('rollback-incomplete'):
@@ -1135,11 +1133,11 @@ def recover_repair(settings, command):
                 outcome = 'completed'
             elif current == record['updated']:
                 saved = (host / record['backup'] / 'env').read_text()
-                manager.require(sha256(saved) == record['original'], 'Repair backup changed')
+                common.require(sha256(saved) == record['original'], 'Repair backup changed')
                 atomic_env(path, saved)
                 control.command('stop')
             else:
-                manager.require(current == record['original'], '.env changed outside the repair')
+                common.require(current == record['original'], '.env changed outside the repair')
         (settings / JOURNAL).unlink()
     with failing_as('service-restart-failed'):
         control.command('start')
@@ -1157,18 +1155,18 @@ def revoke(args):
     """
     if not args.systemd:
         return False
-    host = manager.detect_host(args.host)
+    host = host_env.detect_host(args.host)
     unit = args.systemd
     helper = helper_for(host, unit)
     user = pwd.getpwuid(os.getuid()).pw_name
     if existing_rule(helper, user):
-        manager.run('sudo', 'rm', '--', policy_for(helper))
+        common.run('sudo', 'rm', '--', policy_for(helper))
         print('Web proxy repair: passwordless helper rule removed')
     if helper.parent.exists() or helper.parent.is_symlink():
-        manager.require(not helper.parent.is_symlink(), 'Invalid helper directory')
+        common.require(not helper.parent.is_symlink(), 'Invalid helper directory')
         root_owned(helper.parent)
         state = helper_state(helper)
-        manager.require(
+        common.require(
             state != 'unknown',
             'Installed repair helper matches no release; it was left for administrator review',
         )

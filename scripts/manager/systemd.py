@@ -1,0 +1,175 @@
+"""Control and probe the systemd unit of a source host."""
+
+import http.client
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+from . import common
+
+
+def sudo_listing_allows(listing, command):
+    """Whether a `sudo -ll` listing lets `command` run as root without a password."""
+    decision = False
+    for entry in re.split(r'^Sudoers entry:', listing, flags=re.M)[1:]:
+        fields = {}
+        commands = []
+        in_commands = False
+        for line in entry.splitlines():
+            if in_commands and line.startswith(('\t', '        ')) and line.strip():
+                commands.append(line.strip())
+                continue
+            in_commands = False
+            key, sep, value = line.strip().partition(':')
+            if not sep:
+                continue
+            if key == 'Commands':
+                in_commands = True
+            else:
+                fields[key] = value.strip()
+        runas = [v.strip() for v in fields.get('RunAsUsers', 'root').split(',')]
+        if not ({'root', 'ALL'} & set(runas)):
+            continue
+        for item in commands:
+            negated = item.startswith('!')
+            if item.lstrip('!') in ('ALL', command):
+                options = fields.get('Options', '').replace(',', ' ').split()
+                decision = not negated and '!authenticate' in options
+    return decision
+
+
+class SystemdControl:
+    """Authorize only service management, not npm or the installer itself."""
+
+    def __init__(self, unit):
+        common.require(
+            re.fullmatch(r'[A-Za-z0-9_.@-]+\.service', unit) and not unit.startswith('-'),
+            'Specify a systemd .service unit name.',
+        )
+        self.unit = unit
+        self.binary = shutil.which('systemctl')
+        common.require(self.binary, 'systemctl not found; stop manually and use --stopped.')
+        self.sudo = None
+        self.passwordless = False
+        if os.geteuid() != 0:
+            self.sudo = shutil.which('sudo')
+            common.require(self.sudo, 'sudo not found; stop manually and use --stopped.')
+            # Some NOPASSWD policies authorize specific commands but reject
+            # sudo -v (e.g. verifypw=all). Inspect exact command permissions.
+            # Workers run the exact commands with fresh, noninteractive sudo.
+            # A human-readable listing is not an execution authorization test.
+            self.passwordless = os.environ.get('CAPTCHA_PLUS_NONINTERACTIVE') == '1' or all(
+                self.no_password(action) for action in ('stop', 'start')
+            )
+            if not self.passwordless:
+                common.require(
+                    os.environ.get('CAPTCHA_PLUS_NONINTERACTIVE') != '1',
+                    'Noninteractive service authorization unavailable; run the installer on the host to authorize updates.',
+                )
+                common.run(self.sudo, '-v')
+            if os.environ.get('CAPTCHA_PLUS_NONINTERACTIVE') != '1':
+                for action in ('stop', 'start'):
+                    common.run(
+                        self.sudo, '-n', '-l', '--', self.binary, action, self.unit, capture=True
+                    )
+
+    def no_password(self, action):
+        """True if sudoers lets this user run exactly `systemctl <action> <unit>` without a password.
+
+        Reads the full `sudo -n -ll` listing, which sudo.ws and sudo-rs both
+        print in the same entry format, without a password whenever any entry
+        is NOPASSWD (sudo-rs prints no entries for a listing of one command).
+        As in sudoers, the last entry matching the command decides. Only
+        exact commands and ALL match; anything else counts as not granted,
+        so the installer asks rather than guesses.
+        """
+        result = subprocess.run(
+            [self.sudo, '-n', '-ll'],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            env={**os.environ, 'LC_ALL': 'C'},
+        )
+        return result.returncode == 0 and sudo_listing_allows(
+            result.stdout, f'{self.binary} {action} {self.unit}'
+        )
+
+    def command(self, action):
+        if self.sudo:
+            # Refresh the existing timestamp; ask again only if it expired.
+            if (
+                not self.passwordless
+                and subprocess.run(
+                    [self.sudo, '-n', '-v'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                ).returncode
+            ):
+                common.require(
+                    os.environ.get('CAPTCHA_PLUS_NONINTERACTIVE') != '1',
+                    'Service authorization expired',
+                )
+                common.run(self.sudo, '-v')
+            if os.environ.get('CAPTCHA_PLUS_NONINTERACTIVE') == '1':
+                common.run(self.sudo, '-k', '-n', '--', self.binary, action, self.unit)
+            else:
+                common.run(self.sudo, '-n', '--', self.binary, action, self.unit)
+        else:
+            common.run(self.binary, action, self.unit)
+
+
+def source_probe_config(host, unit):
+    # Read only public listener coordinates. Do not expose credentials or use
+    # externally supplied URLs for the local startup probe.
+    code = """const fs=require('node:fs'),u=require('node:util');const p=process.argv[1];const e=fs.existsSync(p)?u.parseEnv(fs.readFileSync(p,'utf8')):{};console.log(JSON.stringify({PORT:e.PORT,BASE_PATH:e.BASE_PATH,HOST:e.HOST}));"""
+    env = json.loads(common.run('node', '-e', code, host / '.env', capture=True))
+    pid = common.run('systemctl', 'show', unit, '-p', 'MainPID', '--value', capture=True).strip()
+    if pid.isdecimal() and int(pid) > 0:
+        try:
+            for item in (Path('/proc') / pid / 'environ').read_bytes().split(b'\0'):
+                key, sep, value = item.partition(b'=')
+                if sep and key in (b'PORT', b'BASE_PATH', b'HOST'):
+                    env[key.decode()] = value.decode()
+        except OSError:
+            pass
+    port = int(env.get('PORT') or 5577)
+    common.require(1 <= port <= 65535, 'Invalid host listener port')
+    base = (env.get('BASE_PATH') or '').strip('/')
+    common.require(
+        not base or re.fullmatch(r'[A-Za-z0-9._~/-]+', base),
+        'Unsupported BASE_PATH for local health probe',
+    )
+    address = '::1' if env.get('HOST') in ('::', '::1') else '127.0.0.1'
+    return address, port, '/' + base if base else ''
+
+
+def check_source_http(unit, config):
+    address, port, base = config
+    for _ in range(30):
+        conn = None
+        try:
+            conn = http.client.HTTPConnection(address, port, timeout=1.5)
+            conn.request('GET', base + '/')
+            response = conn.getresponse()
+            status = response.status
+            conn.close()
+            if status == 200:
+                conn = http.client.HTTPConnection(address, port, timeout=1.5)
+                conn.request('GET', base + '/captcha-settings/')
+                if (
+                    conn.getresponse().status in (401, 403)
+                    and subprocess.run(['systemctl', 'is-active', '--quiet', unit]).returncode == 0
+                ):
+                    print('HTTP startup probe passed.')
+                    return
+        except (OSError, http.client.HTTPException):
+            pass
+        finally:
+            if conn:
+                conn.close()
+        time.sleep(1)
+    raise common.InstallError(
+        'Updated service did not pass the local HTTP health check', 'health-check-failed'
+    )

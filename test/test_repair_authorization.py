@@ -8,9 +8,9 @@ from types import SimpleNamespace
 from unittest.mock import mock_open, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-import install as m  # noqa: E402
 import proxy_config  # noqa: E402
 import proxy_web as p  # noqa: E402
+from manager import common, host_env
 
 
 def vhost(name, port=5577, listen='443 ssl'):
@@ -70,7 +70,7 @@ class InferenceTests(unittest.TestCase):
 class DetectRouteTests(unittest.TestCase):
     def detect(self, text, env=None, domain=None, choose=None):
         with patch.object(p, 'nginx_binary', return_value=Path('/usr/sbin/nginx')), patch.object(
-            m, 'run', return_value=text
+            common, 'run', return_value=text
         ), patch.object(p, 'root_owned'), patch.object(proxy_config, 'root_owned'), patch.object(
             Path, 'lstat', return_value=SimpleNamespace(st_uid=0)
         ):
@@ -101,11 +101,11 @@ class DetectRouteTests(unittest.TestCase):
         self.assertEqual(result[:2], ('two.example', 'selected'))
 
     def test_no_matching_site_is_reported(self):
-        with self.assertRaisesRegex(m.InstallError, 'no HTTPS Nginx site'):
+        with self.assertRaisesRegex(common.InstallError, 'no HTTPS Nginx site'):
             self.detect(dump(vhost('electerm.example', port=8080)))
 
     def test_origin_must_match_the_chosen_site(self):
-        with self.assertRaises((m.InstallError, ValueError)):
+        with self.assertRaises((common.InstallError, ValueError)):
             self.detect(dump(vhost('other.example')), {'PUBLIC_ORIGIN': 'https://electerm.example'})
 
 
@@ -122,14 +122,14 @@ class NginxBinaryTests(unittest.TestCase):
 
         with patch.object(
             p.subprocess, 'run', return_value=SimpleNamespace(returncode=0)
-        ), patch.object(m, 'run', side_effect=run), patch.object(p, 'root_owned') as owned:
+        ), patch.object(common, 'run', side_effect=run), patch.object(p, 'root_owned') as owned:
             self.assertEqual(p.nginx_binary(), Path('/www/server/nginx/sbin/nginx'))
         self.assertIn(('sudo', 'readlink', '-e', '--', '/proc/4242/exe'), calls)
         owned.assert_called_once_with(Path('/www/server/nginx/sbin/nginx'))
 
     def test_inactive_or_replaced_binary_is_explained(self):
         with patch.object(p.subprocess, 'run', return_value=SimpleNamespace(returncode=3)):
-            with self.assertRaisesRegex(m.InstallError, 'no active nginx.service'):
+            with self.assertRaisesRegex(common.InstallError, 'no active nginx.service'):
                 p.nginx_binary()
 
         def run(*args, capture=False, **kwargs):
@@ -139,8 +139,8 @@ class NginxBinaryTests(unittest.TestCase):
 
         with patch.object(
             p.subprocess, 'run', return_value=SimpleNamespace(returncode=0)
-        ), patch.object(m, 'run', side_effect=run):
-            with self.assertRaisesRegex(m.InstallError, 'reload Nginx'):
+        ), patch.object(common, 'run', side_effect=run):
+            with self.assertRaisesRegex(common.InstallError, 'reload Nginx'):
                 p.nginx_binary()
 
 
@@ -160,12 +160,14 @@ class ConfigureTests(unittest.TestCase):
         )
         tty = mock_open(read_data=''.join(answers))
         installs = []
-        with patch.object(m, 'detect_host', return_value=Path('/srv/electerm-web')), patch.object(
+        with patch.object(
+            host_env, 'detect_host', return_value=Path('/srv/electerm-web')
+        ), patch.object(
             p, 'live_env', return_value=(Path('/srv/electerm-web/.env'), '', self.env, 5577)
         ), patch.object(p, 'detect_route', side_effect=detect or (lambda *a: route)), patch(
             'builtins.open', tty
         ), patch.object(
-            m, 'run', side_effect=lambda *a, **k: installs.append(a) or ''
+            common, 'run', side_effect=lambda *a, **k: installs.append(a) or ''
         ), patch.object(p, 'root_owned'), patch.object(p, 'fixed_sudo'), patch.object(
             p, 'atomic_env'
         ), patch.object(Path, 'exists', return_value=False), patch.object(
@@ -188,16 +190,16 @@ class ConfigureTests(unittest.TestCase):
                 self.assertEqual([call for call in installs if 'install' in call], [])
 
     def test_explicit_domain_declined_is_an_error(self):
-        with self.assertRaisesRegex(m.InstallError, 'declined'):
+        with self.assertRaisesRegex(common.InstallError, 'declined'):
             self.configure(['n\n'], domain='electerm.example')
 
     def test_detection_problem_skips_quietly_unless_explicit(self):
         def unsupported(*args):
-            raise m.InstallError('no active nginx.service')
+            raise common.InstallError('no active nginx.service')
 
         installs, _ = self.configure([], detect=unsupported)
         self.assertEqual(installs, [])
-        with self.assertRaisesRegex(m.InstallError, 'no active nginx.service'):
+        with self.assertRaisesRegex(common.InstallError, 'no active nginx.service'):
             self.configure([], domain='electerm.example', detect=unsupported)
 
     def test_terminal_configured_trust_is_left_alone(self):
