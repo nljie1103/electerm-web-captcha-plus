@@ -34,6 +34,33 @@ single source.
   run them directly on the development machine, and never modify a production
   host (such as sing-arm) without the owner's explicit approval.
 
+### Managing the Instabox machine
+
+Manage the machine without waiting for the owner, within the platform's
+limits:
+
+- Before work, verify the account (`whoami`) and the machine, and read its
+  actual configuration and state: `state`, `runtime.ready`,
+  `maxRunMinutes`, `runStartedAt`, `autoSuspendAfterSeconds`,
+  `cooldownUntil`. Never assume a run limit; it has changed between 120 and
+  480 minutes. Work out the remaining run time from `runStartedAt`.
+- Resume a suspended machine and start a stopped one; after a resume, check
+  that background jobs survived (`processesPreserved`) and re-check
+  `gh api user --jq .login`.
+- Run anything longer than a few seconds as a background job with a
+  persistent log under the workspace `logs/`, and make long jobs resumable
+  (the release driver resumes from the published tag). Keep each MCP call
+  short (about 13 s or less; longer calls fail with gateway errors) and wait
+  with short polls.
+- Do not restart the machine or its jobs without a reason; preserve the
+  workspace and the GitHub CLI authentication.
+- Respect platform limits and cooldowns; never work around them. When the
+  machine cannot be used (cooldown, quota, platform error), report the exact
+  blocker and the evidence, and continue with work that does not need it.
+- An MCP timeout or error is not evidence that the machine failed: check its
+  state and the job logs before retrying, and never repeat a step that may
+  already have happened (a push, a tag) without verifying first.
+
 ## Code style and structure
 
 - JavaScript follows `tools/lint/eslint.config.js` (ESLint with @stylistic:
@@ -171,8 +198,14 @@ check.
 
 Always say which kind of evidence a result is: mocked unit test, real browser
 with stubbed vendor SDK, real Java runtime, real integration in a disposable
-container or runner (systemd, sudo, Nginx, Docker), static analysis, or not
-tested. Never report an environment as tested when it was only simulated.
+container or runner (systemd, sudo, Nginx, Docker), emulated arrangement
+(real software in a reproduced layout, for example the BT/aaPanel Nginx
+layout and init-script unit without the panel itself), static analysis, or
+not tested. Say whether a run was native (amd64 or arm64 runner) or under
+emulation, and give interactive results as the confirmation counts the PTY
+harness measured. Never report an environment as tested when it was only
+simulated: the BT/aaPanel panel, sudo-rs or a production host count as
+tested only when actually run.
 Real commercial CAPTCHA accounts and production hosts are tested only by the
 owner.
 
@@ -212,6 +245,23 @@ Never bypass a failed or missing check to publish.
 - Grants require explicit administrator consent in a terminal; ordinary
   upgrades never add privileges silently. Uninstall removes what install
   granted.
+- Every installer action follows one order: read-only inspection, one plan,
+  one confirmation, execution, verification, a result list. The plan names
+  every change the run makes (installs, upgrades, new permissions,
+  migrations, restarts, removals) and every permission it reuses. Only an
+  explicit `y` accepts it; any other answer, closed input or no terminal
+  changes nothing. Never add a second confirmation for another module of the
+  same run, never mix default-yes and default-no prompts, and never treat
+  sudo authentication used for inspection as consent. Modules consume the
+  accepted plan through `consent.approved()` with the facts they act on, so an
+  unplanned operation is refused and a changed host stops the run. Ask
+  questions only for genuine ambiguity (several deployments, sites or
+  services). Confirmation counts are part of the integration tests
+  (`answer.py` fails on any extra or missing confirmation): new install 1,
+  terminal upgrade 1, standalone repair or authorization command 1,
+  uninstall 1, status 0, online update none.
+- A new permission installed for a run is proven by that run's own restart
+  when possible (one restart, not two) and removed again if the run fails.
 - Every privileged change gets real integration coverage in the disposable
   container, including refusal paths.
 - The root helper is `scripts/proxy-root.py` plus `scripts/proxy_config.py`,
@@ -231,8 +281,10 @@ Never bypass a failed or missing check to publish.
 
 ## Delivery report
 
-For every release report: local test results and counts, GitHub Actions run
-links and results, which results are real and which simulated, security
-findings and open limitations, the final commit SHA, the tag, the release URL,
-confirmation that the published installer references the new version, and
-which temporary branches were deleted.
+For every release report, in English: what changed, local test results and
+counts, GitHub Actions run links and results, interactive results with
+confirmation counts, which results are real and which simulated or emulated,
+security findings, open limitations and unresolved compatibility, migration
+steps for existing hosts, the final commit SHA, the tag, the release URL,
+confirmation that the published installer references the new version, which
+temporary branches were deleted, and the next priorities.

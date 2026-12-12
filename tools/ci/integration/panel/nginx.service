@@ -1,15 +1,27 @@
-# As systemd runs the panel's /etc/init.d/nginx: a forking master found by
-# its PID file, started without -c or -p.
+# The unit systemd-sysv-generator creates for the panel's /etc/init.d/nginx
+# (as on a production BT/aaPanel host: "LSB: starts the nginx web server"),
+# written out so the test does not depend on the generator: systemd does not
+# track a main process (MainPID=0); the master is found in the unit's control
+# group instead.
 [Unit]
-Description=nginx (BT/aaPanel layout)
-After=network.target
+Documentation=man:systemd-sysv-generator(8)
+SourcePath=/etc/init.d/nginx
+Description=LSB: starts the nginx web server
+After=network-online.target remote-fs.target nss-lookup.target
+Wants=network-online.target
 
 [Service]
 Type=forking
-PIDFile=/www/server/nginx/logs/nginx.pid
-ExecStart=/www/server/nginx/sbin/nginx
-ExecReload=/www/server/nginx/sbin/nginx -s reload
-ExecStop=/www/server/nginx/sbin/nginx -s quit
+Restart=no
+TimeoutSec=5min
+IgnoreSIGPIPE=no
+KillMode=process
+GuessMainPID=no
+RemainAfterExit=yes
+SuccessExitStatus=5 6
+ExecStart=/etc/init.d/nginx start
+ExecStop=/etc/init.d/nginx stop
+ExecReload=/etc/init.d/nginx reload
 
 [Install]
 WantedBy=multi-user.target

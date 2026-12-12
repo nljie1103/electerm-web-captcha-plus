@@ -42,6 +42,14 @@ def sudo_listing_allows(listing, command):
     return decision
 
 
+# Units whose stop and start this run performed with fresh, noninteractive sudo.
+_proven = {}
+
+
+def proven(unit):
+    return {'stop', 'start'} <= _proven.get(unit, set())
+
+
 class SystemdControl:
     """Authorize only service management, not npm or the installer itself."""
 
@@ -112,8 +120,11 @@ class SystemdControl:
                     'Service authorization expired',
                 )
                 common.run(self.sudo, '-v')
-            if os.environ.get('CAPTCHA_PLUS_NONINTERACTIVE') == '1':
+            if self.passwordless:
+                # Ignore cached credentials, so the restart itself proves the
+                # passwordless rule and needs no separate verification restart.
                 common.run(self.sudo, '-k', '-n', '--', self.binary, action, self.unit)
+                _proven.setdefault(self.unit, set()).add(action)
             else:
                 common.run(self.sudo, '-n', '--', self.binary, action, self.unit)
         else:

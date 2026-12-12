@@ -7,21 +7,41 @@
 先备份现有宿主数据与密钥，确认信任 [bootstrap.sh](../bootstrap.sh)。在有交互终端且已安装 curl、Git、Python 3、Bash、tar 的服务器上执行：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.9/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.0/bootstrap.sh | bash
 ```
 
-唯一识别到官方 Compose 或源码宿主时直接进入操作菜单，已注册的扩展默认升级；确认备份及允许停启的默认值为 Y（仍须实际备份），输入 n 或关闭输入即取消；全新安装天爱默认 Y，升级自动继承旧运行时、验证可用性，必要时修复，不再重复询问；路径不唯一或检测失败时才选择或输入。选择 other 可返回部署方式菜单。全新部署默认只监听本机，随机管理员密码保存在权限 0600 的 .env 文件中；需要远程访问时配置 HTTPS 反向代理。没有合适的自动检测结果时输入实际路径。脚本不会安装系统依赖，也不会以 root 运行构建。
+唯一识别到官方 Compose 或源码宿主时直接使用：扩展已注册则升级，否则安装（含天爱 Java 与在线更新）。随后显示本次运行的一份完整计划，只确认一次。只有检测结果不唯一（多个部署、找不到唯一的 systemd 服务）时才需要选择；全新 Docker 部署需填写目录、端口和 HTTPS 域名，再显示一份计划并确认一次，确认前不创建任何文件，部署失败时删除本次创建的全部内容。查看状态、卸载或排除某项功能请使用下文的显式命令。全新部署默认只监听本机，随机管理员密码保存在权限 0600 的 .env 文件中；需要远程访问时配置 HTTPS 反向代理。脚本不会安装系统依赖，也不会以 root 运行构建。
 
-无交互终端可向 bootstrap 传入参数，例如已备份的标准 Compose 安装：
+显式参数执行同样的单一计划流程。没有交互终端时，备份后加 `--yes` 接受计划，例如标准 Compose 安装：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.9/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.0/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml --yes
 ```
+
+## 一份计划，一次确认
+
+所有安装、升级、卸载与修复命令都按同一顺序执行：
+
+1. **只读检测。** 识别部署方式、扩展版本、systemd 服务、天爱运行时、在线更新服务及其授权、修复器及其规则，以及 Nginx 站点（标准或宝塔/aaPanel）。读取 root 所有的状态时可能需要输入 sudo 密码；这只是检测所需的身份验证，不代表同意做任何修改。
+2. **显示一份计划。** 一次列出：保留不变的内容、沿用的已有授权、要安装或升级的内容、新增授权、迁移、哪些服务会重启，以及备份、验证与恢复方式；本机不可用的功能同时注明原因。
+3. **确认一次。** `执行以上全部操作？…(y/N)`：只有输入 `y`（或 `yes`）才执行；其他输入、关闭输入或没有终端都不做任何更改。不改变任何内容的计划直接显示，不提问；`status` 从不询问。
+4. **执行、验证、报告。** 每一步执行前核对主机是否仍与确认时的计划一致；若有变化（站点、修复器或服务不同），立即停止，不再继续修改，并提示重新运行。最后输出结果清单（`== 结果 / Result ==`）。
+
+| 命令 | 确认次数 |
+| --- | --- |
+| 全新源码或 Docker 安装、终端升级（含天爱、在线更新授权、网页修复授权、修复器升级、终端修复迁移） | 1 |
+| `authorize-repair`、`repair-ip`、`revoke-repair`、卸载 | 1 |
+| `status` | 0 |
+| 控制台在线更新 | 终端无需确认 |
+
+授权从不静默授予：新授权列在计划的“新增授权”下，已有授权列在“沿用已有授权”下。新的停启授权在安装自身的重启之前写入，由这次重启实际验证，因此宿主只重启一次；安装失败时该授权会被删除。
+
+高级选项可排除某项功能：不加 `--online-update`（不启用在线更新）、加 `--no-web-repair`（不配置网页修复）、全新安装不加 `--tianai`（不安装天爱）。`--yes` 供管理员编写脚本时接受所显示的计划而不提问；在线更新不使用它，在线更新没有终端，也不做任何需要授权的更改。
 
 ## 下载安装管理器
 
 ```bash
-git clone --branch v0.7.9 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
+git clone --branch v0.8.0 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
 cd electerm-web-captcha-plus
 ```
 
@@ -37,7 +57,7 @@ cd electerm-web-captcha-plus
 ./install.sh source install --host /opt/electerm-web --stopped
 ```
 
-交互安装会从 systemd 的 WorkingDirectory 和 ExecStart 匹配宿主；唯一匹配自动使用，未知启动包装器或多服务时请手动指定。构建完成后，仅对停启服务申请 sudo 授权，通常复用一次密码验证（授权过期或系统策略限制时可能再次验证）。也可显式指定真实服务名：
+安装器会从 systemd 的 WorkingDirectory 和 ExecStart 匹配宿主；唯一匹配自动使用，未知启动包装器或多服务时需指定 --systemd（或 --stopped）。构建完成后只停启服务一次；没有免密停启授权时 sudo 可能要求输入密码。也可显式指定真实服务名：
 
 ```bash
 ./install.sh source install --host /opt/electerm-web --systemd electerm-web.service
@@ -47,7 +67,7 @@ cd electerm-web-captcha-plus
 
 ```bash
 ./install.sh source status --host /opt/electerm-web
-./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.7.9
+./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.8.0
 ./install.sh source uninstall --host /opt/electerm-web --stopped
 ```
 
@@ -75,7 +95,7 @@ docker compose -f docker-compose.yml -f .captcha-plus-electerm-web/compose.overr
 
 ```bash
 ./install.sh docker status --compose-file /opt/electerm/docker-compose.yml
-./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.7.9
+./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.8.0
 ./install.sh docker uninstall --compose-file /opt/electerm/docker-compose.yml
 ```
 
@@ -104,7 +124,7 @@ chmod 600 /opt/electerm/.env
 
 ## 在线更新
 
-登录安全控制台的“在线更新”仅检查 GitHub 正式 Release，忽略 Draft 和 Pre-release。交互安装和升级默认尝试注册独立 systemd 更新服务并开机启动；已正常运行的相同服务直接复用。显式安装命令可加 --online-update 启用此步骤。源码标准 systemd 服务缺少非交互式停启权限时，安装器单独申请一次性授权，仅为指定运行用户配置目标服务的 stop/start 两条命令并校验 sudoers；实际执行一次停启，忽略缓存密码，兼容 sudo-rs 和传统 sudo。已创建的有效授权直接复用（按 sudoers 列表识别，传统 sudo 与 Ubuntu 26.04 的 sudo-rs 均适用），之后的安装和升级不再询问；更新服务产生新的心跳才报告成功；不授予其他 sudo 或 Docker 权限。Compose 需要宿主用户已有 Docker 权限及可访问的私有持久化数据目录。不满足条件或拒绝授权时，扩展仍正常安装并明确提示。未连接宿主更新服务时可以复制固定版本安装命令。直接升级采用显式启用的独立宿主进程：网页不能提交任意命令、宿主路径或 Docker 参数，也不会直接获得 root 或 Docker socket。
+登录安全控制台的“在线更新”仅检查 GitHub 正式 Release，忽略 Draft 和 Pre-release。交互安装和升级默认尝试注册独立 systemd 更新服务并开机启动；已正常运行的相同服务直接复用。显式安装命令可加 --online-update 启用此步骤。源码标准 systemd 服务缺少非交互式停启权限时，本次运行的计划在“新增授权”下列出仅限目标服务的 stop/start 两条命令；确认一次后安装器用 visudo 校验 sudoers，并以安装自身的停启（忽略缓存密码的非交互 sudo，兼容 sudo-rs 和传统 sudo）实际验证。已创建的有效授权直接复用（按 sudoers 列表识别，传统 sudo 与 Ubuntu 26.04 的 sudo-rs 均适用），之后的安装和升级不再询问；更新服务产生新的心跳才报告成功；不授予其他 sudo 或 Docker 权限。Compose 需要宿主用户已有 Docker 权限及可访问的私有持久化数据目录。不满足条件或拒绝授权时，扩展仍正常安装并明确提示。未连接宿主更新服务时可以复制固定版本安装命令。直接升级采用显式启用的独立宿主进程：网页不能提交任意命令、宿主路径或 Docker 参数，也不会直接获得 root 或 Docker socket。
 
 管理员首次配置时，在宿主以实际部署用户获取独立的可信版本仓库（不要使用会在升级时被替换的 installed 目录）。备份宿主数据后，将下面的路径换成实际配置；以 Ubuntu 源码部署为例：
 
@@ -126,30 +146,38 @@ chmod 600 /opt/electerm/.env
 
 ## 反向代理 IP 一键修复
 
-访问防护显示“当前可信 IP：无法确认”时，不能直接信任浏览器提交的转发头。本机 Nginx + systemd 源码宿主安装或升级时，安装器读取正在运行的 Nginx，按规范的 PUBLIC_ORIGIN 或唯一反代到本服务的 HTTPS 站点推断域名，列出域名、站点文件、后端地址和授权范围，只需确认一次（默认“否”）；存在多个候选站点时才要求选择。此前（v0.7.1 之前）用终端 repair-ip 修复过的主机，改为提示迁移，同样只需确认一次：沿用原有代理凭证与 .env，交由固定修复器接管，日后可完整撤销。之后在控制台「访问防护 → 反向代理 IP 一键修复」确认备份、无 CDN/上游代理以及允许重启，输入当前管理员密码，点击「立即修复」。后台显示执行阶段和最终状态，正常情况下无需再使用终端。
+访问防护显示“当前可信 IP：无法确认”时，不能直接信任浏览器提交的转发头。本机 Nginx + systemd 源码宿主安装或升级时，安装器读取正在运行的 Nginx，按规范的 PUBLIC_ORIGIN 或唯一反代到本服务的 HTTPS 站点推断域名，并在本次运行的单一计划中列出域名、站点文件、后端地址和授权范围；存在多个候选站点时才要求选择。此前（v0.7.1 之前）用终端 repair-ip 修复过的主机，在同一计划中改为迁移：沿用原有代理凭证与 .env，交由固定修复器接管，日后可完整撤销。之后的终端升级沿用正常工作的修复器与规则；早期协议 2 版本的修复器文件在同一计划中更新为本版本文件，固定操作与授权范围不变。之后在控制台「访问防护 → 反向代理 IP 一键修复」确认备份、无 CDN/上游代理以及允许重启，输入当前管理员密码，点击「立即修复」。后台显示执行阶段和最终状态，正常情况下无需再使用终端。
 
 如果通过网页升级，或者之前跳过了授权，在宿主补做一次授权（替换为实际域名）：
 
-    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.9/bootstrap.sh | bash -s -- source authorize-repair --domain login.example.com
+    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.0/bootstrap.sh | bash -s -- source authorize-repair --domain login.example.com
 
 独立宿主任务进程与在线更新共享独占任务队列。网页只能请求固定修复动作，不传入域名、命令或文件路径；已授权站点及 Nginx 路由固定在 root 所有的专用程序和计划文件中。仅允许该程序的 check/status/apply/rollback/commit 五种固定操作，不授予通用 sudo 权限。专用程序在 Nginx 以 root 解析任何配置之前，先确认运行中配置加载的每个文件和目录（include、模块与 Lua 代码）都归 root 所有且组和其他用户不可写，事后再确认 `nginx -T` 加载的正是这些文件；否则不做任何修改，并在控制台显示原因。内联 Lua 块、嵌入式 Perl 和通配目录的 include 无法这样校验，需手动修复。修复期间网页可能暂时断开，若会话失效需重新登录。宿主任务进程若在修复中途停止（崩溃、重启或断电），再次启动时会撤销该次修复：仅当站点与 .env 仍是本次修复写入的内容时才恢复，并在控制台提示已恢复。系统级修复器不随网页在线升级替换。
 
-**从 v0.6.6 或 v0.6.7 升级。** v0.7.0 更换了修复器。重新授权之前，控制台显示“需要在宿主重新授权”，网页修复不可用；已完成的修复照常生效。在宿主终端运行一次上面的 authorize-repair 命令（或常规一键升级命令）并确认一次即可。仅当已安装文件与某个正式版本完全一致时，安装器才替换修复器及其 sudo 规则；被改动过的修复器保持原样，交由管理员检查。
+**从 v0.6.6 或 v0.6.7 升级。** v0.7.0 更换了修复器。重新授权之前，控制台显示“需要在宿主重新授权”，网页修复不可用；已完成的修复照常生效。在宿主终端运行一次上面的 authorize-repair 命令（或常规一键升级命令），确认一次计划即可。仅当已安装文件与某个正式版本完全一致时，安装器才替换修复器及其 sudo 规则；被改动过的修复器保持原样，交由管理员检查。
 
 **撤销网页修复。** 按指定 systemd 服务卸载，或运行
 
-    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.9/bootstrap.sh | bash -s -- source revoke-repair
+    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.0/bootstrap.sh | bash -s -- source revoke-repair
 
 会先删除免密规则，再使用你自己的 sudo 恢复 Nginx 站点，删除私有 include、修复器、计划文件和备份；若 .env 中的代理配置仍是授权时的值，一并删除。修复后被修改过的站点保持原样，以便手动恢复。之后重新安装时会再次请求授权。
 
 也可以在宿主终端执行修复，而不经过控制台：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.9/bootstrap.sh | bash -s -- source repair-ip
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.0/bootstrap.sh | bash -s -- source repair-ip
 ```
 
-它与「立即修复」执行同一任务、使用同一 root 修复器，以你本人的 sudo 运行。主机尚无修复器时，先为推断出的站点安装（确认一次），但不授予免密规则，因此控制台的「立即修复」在运行 authorize-repair 之前仍不可用。仅当存在多个候选站点时才需加 `--domain login.example.com`。
+它与「立即修复」执行同一任务、使用同一 root 修复器，显示计划并确认一次后以你本人的 sudo 运行。主机尚无修复器时，先为推断出的站点安装（包含在同一计划中），但不授予免密规则，因此控制台的「立即修复」在运行 authorize-repair 之前仍不可用。仅当存在多个候选站点时才需加 `--domain login.example.com`。
 
-自动修复要求：Nginx 直接接收访客连接、标准 nginx.service，支持 /etc/nginx 或宝塔/aaPanel 的 /www/server/nginx/conf 与 /www/server/panel/vhost/nginx 配置、TLS 443 的唯一站点、明确的 location / 和 loopback proxy_pass、宿主 HOST=127.0.0.1、无 BASE_PATH、用户持有宿主管理权限。命令先识别路由并明确确认，再备份 .env 与 Nginx 配置，配置专用 IP 头和随机私有代理校验值，验证 Nginx 语法、重载 Nginx、重启指定 Electerm 服务，并从独立 loopback 地址实际通过 HTTPS 验证伪造头被覆盖。失败时尝试恢复配置。不会自动打开白名单或添加任何 IP，也不向网页进程授予系统权限。
+自动修复要求：Nginx 直接接收访客连接、标准 nginx.service，支持 /etc/nginx 或宝塔/aaPanel 的 /www/server/nginx/conf 与 /www/server/panel/vhost/nginx 配置、TLS 443 的唯一站点、明确的 location / 和 loopback proxy_pass、宿主 HOST=127.0.0.1、无 BASE_PATH、用户持有宿主管理权限。
+
+支持的 Nginx 运行方式：
+
+- **nginx.service 有主进程**（Debian/Ubuntu 软件包，或带 PID 文件的原生服务）：主进程必须是 root 的 Nginx master；重载使用 `systemctl reload nginx.service`。
+- **nginx.service 没有主进程**（`MainPID=0`，systemd 运行 init 脚本的服务即如此，例如宝塔/aaPanel 安装的 /etc/init.d/nginx）：master 必须是该服务自身控制组中唯一的 root Nginx master；核对其程序文件、编译时配置和启动时间后，直接向这个已核实的 master 发送重载信号，不以 root 执行任何 init 脚本。在 nginx.service 之外启动的 master（例如手动启动）会被拒绝并说明原因，执行一次 `sudo systemctl restart nginx` 即可恢复。
+- **宝塔/aaPanel 反向代理文件**：站点的 `location /` 位于 /www/server/panel/vhost/nginx/proxy/站点/*.conf，由站点的 server 块 include，即面板“反向代理”功能写入的方式。该 location 中的 `if` 块只能包含 `set`、`expires` 或 `add_header`。修改写入 location 所在的文件，备份与回滚方式相同。
+
+各种方式下，运行中的 master 都不得使用 `-p`，`-c` 只能指向程序编译时的配置文件。命令先识别路由并明确确认，再备份 .env 与 Nginx 配置，配置专用 IP 头和随机私有代理校验值，验证 Nginx 语法、重载 Nginx、重启指定 Electerm 服务，并从独立 loopback 地址实际通过 HTTPS 验证伪造头被覆盖。失败时尝试恢复配置。不会自动打开白名单或添加任何 IP，也不向网页进程授予系统权限。
 
 成功后刷新控制台，对照自身公网出口地址确认“当前可信 IP”，再添加当前 IP、启用白名单并保存。域名并不证明访客地址。如果有 Cloudflare/CDN、远程代理、多个代理层、Docker、其他未经识别的 Nginx 配置路径、继承头部或复杂 real-IP 设置，自动修复会拒绝或不适用，需管理员核实每一跳。不要将 CDN 或共享代理的地址加入白名单。手动方式仍可设置 PLUS_LOGIN_IP_SOURCE=trusted-proxy 和精确的 PLUS_TRUSTED_PROXY_IPS，前提是可信代理覆盖而非追加单值 X-Forwarded-For；若设置 PLUS_TRUSTED_PROXY_TOKEN，则改为严格核验专用 X-Electerm-Proxy-Token 与单值 X-Electerm-Client-IP。私有校验值必须由宿主和代理安全保存，不得输出给网页或用户端。

@@ -1,0 +1,186 @@
+"""One execution plan and one confirmation for each installer run.
+
+install.py first inspects the host without changing it (the administrator's
+sudo may be used to read root-owned state; that is not consent to change
+anything), collects every operation of the run into one Plan, shows it and
+asks once. Code that performs a planned operation then calls approved()
+with the facts it is about to act on: an operation outside the accepted
+plan is not performed, and facts that differ from the plan stop the run,
+because the host changed after the administrator read the plan. Nothing is
+asked a second time.
+
+Called outside a planned run (a module used on its own), approved() shows a
+plan for that one operation and asks once; without a terminal it declines.
+"""
+
+import os
+
+from . import common
+
+SECTIONS = (
+    ('detected', '检测结果 / Detected'),
+    ('preserve', '保留不变 / Kept as is'),
+    ('reuse', '沿用已有授权 / Existing permissions reused'),
+    ('install', '安装 / To install'),
+    ('upgrade', '升级 / To upgrade'),
+    ('grant', '新增授权 / New permissions'),
+    ('migrate', '迁移 / Migrations'),
+    ('remove', '移除 / To remove'),
+    ('restart', '服务重启 / Service restarts'),
+    ('safety', '备份、验证与恢复 / Backup, verification and recovery'),
+    ('unavailable', '不可用 / Not available'),
+)
+CHANGES = ('install', 'upgrade', 'grant', 'migrate', 'remove', 'restart')
+PROMPT = (
+    '执行以上全部操作？输入 y 确认，其他任意输入取消。\n'
+    'Apply everything above? Type y to continue; anything else cancels. (y/N): '
+)
+
+
+class PlanChanged(common.InstallError):
+    """The host no longer matches the accepted plan."""
+
+
+class Plan:
+    def __init__(self, title):
+        self.title = title
+        self.lines = {key: [] for key, _ in SECTIONS}
+        self.items = {}
+
+    def note(self, section, text):
+        self.lines[section].append(text)
+
+    def need(self, key, facts, section, *texts):
+        """An operation that needs the administrator's consent, for exactly these facts."""
+        self.items[key] = dict(facts)
+        self.lines[section].extend(texts)
+
+    def changes(self):
+        return bool(self.items) or any(self.lines[key] for key in CHANGES)
+
+    def render(self):
+        out = ['', '== ' + self.title + ' ==']
+        for key, label in SECTIONS:
+            if self.lines[key]:
+                out.append(label + ':')
+                out.extend('  - ' + line for line in self.lines[key])
+        return '\n'.join(out) + '\n'
+
+
+_accepted = None
+
+
+def reset():
+    global _accepted
+    _accepted = None
+
+
+def terminal():
+    """(reader, writer) on the controlling terminal, or None without one.
+
+    The caller closes both, normally with `with reader, writer:`.
+    """
+    try:
+        reader = open('/dev/tty', encoding='utf8')  # noqa: SIM115 - closed by the caller
+    except OSError:
+        return None
+    try:
+        writer = open('/dev/tty', 'w', encoding='utf8')  # noqa: SIM115 - closed by the caller
+    except OSError:
+        reader.close()
+        return None
+    return reader, writer
+
+
+def ask(reader, writer, text):
+    writer.write(text + PROMPT)
+    writer.flush()
+    answer = reader.readline()
+    if not answer:
+        writer.write('\n')
+    return answer
+
+
+def accept(plan, assume_yes=False, tty=None):
+    """Show the plan and ask once. True when it may be applied.
+
+    Only an explicit y on the controlling terminal accepts a plan that
+    changes anything; any other answer, closed input or no terminal cancels.
+    assume_yes is the administrator's --yes on the command line. A plan that
+    changes nothing is shown and accepted without a question. tty is the
+    quick setup's open terminal (readline/write/flush), used instead of
+    opening /dev/tty again.
+    """
+    global _accepted
+    text = plan.render()
+    if not plan.changes():
+        print(text, end='')
+        _accepted = plan
+        return True
+    if assume_yes:
+        print(text + '已由 --yes 确认 / Accepted with --yes.')
+        _accepted = plan
+        return True
+    if tty is not None:
+        answer = ask(tty, tty, text)
+    elif os.environ.get('CAPTCHA_PLUS_NONINTERACTIVE') == '1' or (opened := terminal()) is None:
+        print(
+            text
+            + '没有可确认的终端，未做任何更改 / No terminal to confirm on; nothing was changed.'
+        )
+        return False
+    else:
+        reader, writer = opened
+        with reader, writer:
+            answer = ask(reader, writer, text)
+    if answer.strip().lower() not in ('y', 'yes'):
+        print('已取消，未做任何更改 / Cancelled; nothing was changed.')
+        return False
+    _accepted = plan
+    return True
+
+
+def approve_all(plan):
+    """Accept a plan the caller already confirmed (the wizard, for a new deployment)."""
+    global _accepted
+    _accepted = plan
+
+
+def unattended():
+    """Accept that an unattended run (the online update worker) changes nothing that needs consent."""
+    global _accepted
+    _accepted = Plan('unattended')
+
+
+def approved(key, facts, describe):
+    """Whether the operation key may run now for these facts.
+
+    describe(plan) adds the operation to a plan; it is used only when no
+    plan was accepted in this run.
+    """
+    if _accepted is None:
+        plan = Plan('CAPTCHA Plus')
+        describe(plan)
+        if key not in plan.items:
+            return False
+        if not accept(plan):
+            return False
+    planned = _accepted.items.get(key)
+    if planned is None:
+        return False
+    changed = sorted(
+        name for name in set(planned) | set(facts) if planned.get(name) != facts.get(name)
+    )
+    if changed:
+        raise PlanChanged(
+            '主机状态在确认计划后发生变化，已停止 / The host changed after the plan was accepted ('
+            + key
+            + ': '
+            + ', '.join(changed)
+            + '); nothing more was changed. Run the installer again.'
+        )
+    return True
+
+
+def planned(key):
+    return _accepted is not None and key in _accepted.items

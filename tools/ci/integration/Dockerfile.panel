@@ -1,8 +1,11 @@
 # Disposable host with the BT/aaPanel Nginx layout for real integration
 # tests: Nginx built from source with the panel's prefix (/www/server/nginx),
-# the panel's main configuration structure and sites in
-# /www/server/panel/vhost/nginx. It is not the panel itself (its installer
-# is not reproducible); never a deployment image. Built only by run.sh.
+# the panel's main configuration structure, sites in
+# /www/server/panel/vhost/nginx with their locations in reverse-proxy files,
+# and Nginx run by an init script through a unit without a main PID, as on
+# a production panel host. It is not the panel itself (its installer is not
+# reproducible and is not run here); never a deployment image. Built only by
+# run.sh.
 FROM node:24-bookworm@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624
 
 ARG NGINX_VERSION=1.26.3
@@ -26,8 +29,11 @@ RUN apt-get update \
  && systemctl mask getty.target console-getty.service systemd-firstboot.service \
  && useradd --create-home --shell /bin/bash deployer
 COPY panel/nginx.conf panel/proxy.conf /www/server/nginx/conf/
+COPY panel/nginx.init /etc/init.d/nginx
 COPY panel/nginx.service /etc/systemd/system/nginx.service
 RUN chmod 0644 /www/server/nginx/conf/nginx.conf /www/server/nginx/conf/proxy.conf \
+ && chmod 0755 /etc/init.d/nginx \
+ && mkdir -p /www/server/panel/vhost/nginx/proxy \
  && /www/server/nginx/sbin/nginx -t \
  && systemctl enable nginx.service
 

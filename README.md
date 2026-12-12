@@ -7,7 +7,7 @@
 面向自托管 Electerm Web 的部署管理员，
 在保留官方终端与登录界面的同时，按需增加验证码、二次验证和访问防护。
 
-[![Version](https://img.shields.io/badge/version-v0.7.9-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.7.9)
+[![Version](https://img.shields.io/badge/version-v0.8.0-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.8.0)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -72,18 +72,18 @@
 确认信任本项目的 [安装脚本](bootstrap.sh) 后，在服务器终端复制以下一条命令（需要 curl）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.9/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.0/bootstrap.sh | bash
 ```
 
-自动下载固定版本、检测常见宿主路径和官方 Compose 项目；唯一匹配时直接进入操作菜单，存在歧义时才显示部署选择：
+自动下载固定版本、检测常见宿主路径和官方 Compose 项目；唯一匹配时直接安装或升级，存在歧义时才显示部署选择。执行前先只读检测，显示一份完整计划（备份、重启、天爱、在线更新、授权、网页修复），**只确认一次**；确认前不做任何更改：
 
 | 选项 | 用途 |
 |:---|:---|
-| 1 | 已有官方 Docker Compose：安装、升级、查询、卸载 |
-| 2 | 已有源码宿主：安装、升级、查询、卸载 |
+| 1 | 已有官方 Docker Compose：安装或升级 |
+| 2 | 已有源码宿主：安装或升级 |
 | 3 | 全新 Docker 部署：官方镜像、独立数据卷、自动生成管理员密码 |
 
-新部署默认监听 `127.0.0.1:8082`，密码保存在新部署目录的私有 `.env` 文件中；通过 HTTPS 反向代理远程访问。已有服务需先确认备份及允许停启；不会以 root 运行构建、安装系统依赖或覆盖自定义配置；systemd 停启可能需要 sudo 授权。
+新部署默认监听 `127.0.0.1:8082`，密码保存在新部署目录的私有 `.env` 文件中；通过 HTTPS 反向代理远程访问。查询与卸载使用显式命令；不会以 root 运行构建、安装系统依赖或覆盖自定义配置；systemd 停启可能需要 sudo 授权。
 
 已有 Compose 服务须使用持久化 `/home/electerm/data` 和对应的 DB_PATH，后续手动操作须附加生成的 override。直接 docker run 和复杂自定义配置需人工适配。无交互终端时可传入明确参数，详见 [安装指南](docs/install.zh-CN.md)。
 
@@ -107,7 +107,7 @@ node scripts/manage-host.js install /opt/electerm-web
 
 登录官方 Electerm Web，打开 **设置 → 登录安全**。独立控制台在新标签页中打开，沿用原宿主会话，不需要第二套账号。旧宿主可直接访问 `/captcha-settings/`；如设定了 `BASE_PATH=/terminal`，访问 `/terminal/captcha-settings/`。
 
-在 **在线更新** 栏目可检查正式发布版本；安装器自动配置独立宿主更新服务；首次缺少停启权限时单独申请授权，之后可直接网页升级，详见 [安装指南](docs/install.zh-CN.md#在线更新)。本机 Nginx 源码部署时，安装器同时推断 HTTPS 域名与站点，确认一次即可授权网页端反向代理 IP 修复。v0.6.6 或 v0.6.7 授权过的主机需在终端再确认一次以升级特权修复器；`source revoke-repair` 可完整撤销。
+在 **在线更新** 栏目可检查正式发布版本；安装器自动配置独立宿主更新服务；首次缺少停启权限时列入同一份计划，之后可直接网页升级，详见 [安装指南](docs/install.zh-CN.md#在线更新)。本机 Nginx 源码部署（含宝塔/aaPanel 的 init 脚本服务与反向代理文件）时，安装器同时推断 HTTPS 域名与站点，在同一份计划中授权网页端反向代理 IP 修复。v0.6.6 或 v0.6.7 授权过的主机在终端升级一次（确认一次）即可更新特权修复器；`source revoke-repair` 可完整撤销。
 
 默认无需先启用验证码即可进入后台。保存配置后立即应用到新登录流程，不必重启宿主；已登录会话保持有效，旧挑战、回执及未完成的二次验证失效。
 

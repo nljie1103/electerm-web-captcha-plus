@@ -214,6 +214,8 @@ class RetentionTests(unittest.TestCase):
             with self.subTest(code=code), patch.object(
                 sys, 'argv', ['install.py', 'source', 'upgrade']
             ), patch.object(
+                m.preflight, 'source', return_value=(Path('/srv/h'), Path('/srv/d'), '0.7.9')
+            ), patch.object(
                 source_install, 'source', side_effect=common.InstallError('fixture', code)
             ):
                 self.assertEqual(m.main(), status)

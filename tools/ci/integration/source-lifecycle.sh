@@ -7,9 +7,16 @@ set -euo pipefail
 step 'Host service'
 setup_host
 
-step 'Install with online-update authorization (one explicit grant)'
+step 'Install with online-update authorization (one plan, one confirmation)'
+stopped() { admin journalctl -u electerm-web.service -o cat --no-pager </dev/null | grep -c '^Stopped ' || true; }
+stops=$(stopped)
 log=$(with_tty y bash "$EXT_SRC/install.sh" source install --host "$HOST_DIR" --systemd electerm-web.service --online-update 2>&1) || { echo "$log"; fail 'install failed'; }
-grep -q 'Online update: authorized and verified only stop/start' <<<"$log" || { echo "$log"; fail 'service grant not created'; }
+expect_confirmations 1 "$log" 'source install'
+grep -q "Online update: service authorization verified by this run's restart" <<<"$log" || { echo "$log"; fail 'service grant not proven by the install restart'; }
+# The new stop/start rule is installed first and proven by the install's own
+# restart: the host is stopped once, not once more to verify the rule.
+[ "$(( $(stopped) - stops ))" = 1 ] || { echo "$log"; fail "host stopped $(( $(stopped) - stops )) times, expected once"; }
+pass 'one restart installs the extension and proves the new permission'
 [ "$(cat "$HOST_DIR/config.js" | head -1)" = '// Managed by Electerm Web CAPTCHA Plus; do not edit this generated file.' ] || fail 'host not registered'
 wait_status 200 http://127.0.0.1:5577/
 expect_status 401 http://127.0.0.1:5577/captcha-settings/
@@ -55,8 +62,21 @@ failed=$(find "$HOME" -maxdepth 2 -name .captcha-plus-failed-candidate | wc -l)
 [ "$failed" = 1 ] || fail "expected 1 failed candidate, found $failed"
 pass 'rollback restored the working version; failed candidate kept for diagnosis'
 
-step 'Uninstall removes registration and the service grant'
-with_tty '' bash "$EXT_SRC/install.sh" source uninstall --host "$HOST_DIR" --systemd electerm-web.service >/tmp/uninstall.log 2>&1 || { cat /tmp/uninstall.log; fail 'uninstall failed'; }
+step 'Quick setup on the terminal: detected, upgrade chosen, one confirmation'
+log=$(cd "$HOME" && with_tty y bash "$EXT_SRC/install.sh" 2>&1) || { echo "$log"; fail 'quick setup failed'; }
+expect_confirmations 1 "$log" 'quick setup upgrade'
+grep -q 'Upgrading' <<<"$log" || { echo "$log"; fail 'quick setup did not choose upgrade'; }
+grep -q 'passwordless stop/start of electerm-web.service' <<<"$log" || { echo "$log"; fail 'service permission not reused'; }
+! grep -q 'New permissions' <<<"$log" || { echo "$log"; fail 'quick setup asked for a new permission'; }
+pass 'no menu, no separate backup or Tianai question'
+
+step 'Status asks nothing'
+log=$(with_tty '' bash "$EXT_SRC/install.sh" source status --host "$HOST_DIR" 2>&1) || { echo "$log"; fail 'status failed'; }
+expect_confirmations 0 "$log" 'status'
+
+step 'Uninstall removes registration and the service grant (one confirmation)'
+with_tty y bash "$EXT_SRC/install.sh" source uninstall --host "$HOST_DIR" --systemd electerm-web.service >/tmp/uninstall.log 2>&1 || { cat /tmp/uninstall.log; fail 'uninstall failed'; }
+expect_confirmations 1 "$(cat /tmp/uninstall.log)" 'uninstall'
 [ ! -e "$HOST_DIR/config.js" ] || fail 'config.js still present'
 wait_status 200 http://127.0.0.1:5577/
 expect_status 404 http://127.0.0.1:5577/captcha-settings/

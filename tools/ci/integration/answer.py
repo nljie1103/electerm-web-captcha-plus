@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 """Run a command on a pseudo-terminal and answer its (y/N) prompts in order.
 
-  answer.py y,y -- command [args...]
+  answer.py y -- command [args...]
 
-Grants are interactive by design. Each answer is sent only after its prompt
-is printed, so no other process on the terminal can consume it. A sudo
+Confirmations are interactive by design. Each answer is sent only after its
+prompt is printed, so no other process on the terminal can consume it. The
+number of answers is the number of confirmations the run must ask: a prompt
+beyond them gets the empty answer (which cancels) and makes this exit 5,
+unused answers exit 3, unless ANSWER_LENIENT=1 (for older releases whose
+prompts are not under test). The count is printed as
+"answer.py: confirmations asked: N". A sudo
 password prompt (sudo.ws or sudo-rs) gets $CI_ADMIN_PASSWORD, as an
 administrator would type it; sudo caches it for this terminal only. The
 session is echoed to stdout. Exits with the command's status, or 124 after
@@ -33,6 +38,7 @@ def main():
     if pid == 0:
         os.execvp(command[0], command)
     pending = b''
+    asked = extra = 0
     while True:
         ready, _, _ = select.select([fd], [], [], timeout)
         if not ready:
@@ -50,14 +56,21 @@ def main():
         pending += data
         while PROMPT in pending:
             pending = pending[pending.index(PROMPT) + len(PROMPT) :]
+            asked += 1
             # An unexpected extra prompt gets the default (empty) answer.
+            extra += not answers
             os.write(fd, (answers.pop(0) if answers else '').encode() + b'\n')
         if PASSWORD.search(pending) and os.environ.get('CI_ADMIN_PASSWORD'):
             os.write(fd, os.environ['CI_ADMIN_PASSWORD'].encode() + b'\n')
             pending = b''
         pending = pending[-200:]
     _, status = os.waitpid(pid, 0)
-    if answers:
+    print('\nanswer.py: confirmations asked:', asked)
+    lenient = os.environ.get('ANSWER_LENIENT') == '1'
+    if extra and not lenient:
+        print('answer.py: unexpected extra confirmations:', extra, file=sys.stderr)
+        sys.exit(5)
+    if answers and not lenient:
         print('\nanswer.py: unused answers:', ','.join(answers), file=sys.stderr)
         sys.exit(3)
     sys.exit(os.waitstatus_to_exitcode(status))

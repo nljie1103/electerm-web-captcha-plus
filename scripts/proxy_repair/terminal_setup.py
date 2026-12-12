@@ -13,27 +13,46 @@ from pathlib import Path
 
 import provision_updater
 import proxy_config
-from manager import common, deploy, host_env
+from manager import common, consent, deploy, host_env
 
-from . import admin_prompt, env_file, nginx_route, repair_plan, root_helper, sudo_rule, web_job
+from . import env_file, nginx_route, repair_plan, root_helper, sudo_rule, web_job
 
 
-def configure(args, settings, domain=None, web=True):
-    """Set up repair for this host: reuse, upgrade, migrate or authorize once.
+def assess(args, settings, domain=None, web=True, choose=None):
+    """What setting up repair would do on this host, without changing it.
 
-    web=True grants the deployment user's passwordless helper rule, so the
-    console's Repair now works. web=False (terminal repair-ip) installs only
-    the helper and its plan; the administrator's own sudo runs it. Returns
-    True when a usable helper and plan are in place.
+    Returns a dict whose 'kind' is one of
+      reuse       a usable helper and plan, verified now; nothing changes
+      regrant     a usable helper whose passwordless rule is missing
+      upgrade     helper files of an earlier release, replaced by this one
+      migrate     an earlier terminal repair, taken over by the helper
+      authorize   a new helper (and, for web, its passwordless rule)
+      kept        proxy trust the installer did not configure; left alone
+      unavailable no supported, verifiable Nginx site (see 'reason')
+      skipped     the administrator chose no site among several
+    and the facts an accepted plan binds the change to. settings may be
+    None before a new installation's first start (no plan exists yet).
+    Inspecting Nginx uses the administrator's sudo read-only.
     """
     host = host_env.detect_host(args.host)
     unit = args.systemd
     helper = root_helper.helper_for(host, unit)
-    path, original, env, port = repair_plan.live_env(host, unit)
-    planfile = settings / 'proxy-repair.json'
+    _, _, env, port = repair_plan.live_env(host, unit)
+    planfile = settings / 'proxy-repair.json' if settings else None
     explicit = bool(domain) or not web
-    if (planfile.exists() or planfile.is_symlink()) and not (
-        helper.parent.exists() or helper.parent.is_symlink()
+    base = {
+        'helper': helper,
+        'planfile': planfile,
+        'port': port,
+        'unit': unit,
+        'web': web,
+        'explicit': explicit,
+        'stale': False,
+    }
+    if (
+        planfile
+        and (planfile.exists() or planfile.is_symlink())
+        and not (helper.parent.exists() or helper.parent.is_symlink())
     ):
         # The helper was removed by hand: the private plan alone grants nothing.
         common.require(
@@ -41,8 +60,8 @@ def configure(args, settings, domain=None, web=True):
             and not root_helper.policy_for(helper).is_symlink(),
             'Repair sudo rule without its helper requires administrator review',
         )
-        planfile.unlink()
-    if planfile.exists() or planfile.is_symlink():
+        base['stale'] = True
+    if planfile and not base['stale'] and (planfile.exists() or planfile.is_symlink()):
         plan = repair_plan.read_plan(settings)
         repair_plan.verify_domain(plan['domain'], env)
         common.require(
@@ -54,125 +73,233 @@ def configure(args, settings, domain=None, web=True):
             state != 'unknown',
             'Installed repair helper matches no release; administrator review required',
         )
-        if state in root_helper.USABLE:
+        found = {**base, 'plan': plan, 'domain': plan['domain'], 'state': state}
+        user = pwd.getpwuid(os.getuid()).pw_name
+        found['rule'] = web or sudo_rule.existing_rule(helper, user)
+        unattended = os.environ.get('CAPTCHA_PLUS_NONINTERACTIVE') == '1'
+        if state not in root_helper.USABLE or (state != 'current' and not unattended):
+            # Files of another protocol must be replaced; files of this
+            # protocol from an earlier release keep working, and are brought
+            # up to this release (for example BT/aaPanel Nginx units without a
+            # main PID) whenever an administrator runs the installer.
+            return {**found, 'kind': 'upgrade'}
+        try:
             if not web:
                 root_helper.helper_call(helper, 'check', admin=True)
-                return True
-            try:
-                root_helper.helper_status(helper)
-                root_helper.fixed_sudo(helper, 'check')
-                print('Web proxy repair: existing fixed authorization reused and verified')
-                return True
-            except root_helper.HelperFailed as exc:
-                # A missing or protocol 1 sudo rule is re-granted below.
-                if exc.code != 'repair-not-authorized':
-                    raise
-        return sudo_rule.reauthorize(helper, plan, explicit, web)
+                return {**found, 'kind': 'reuse'}
+            root_helper.helper_status(helper)
+            root_helper.fixed_sudo(helper, 'check')
+            return {**found, 'kind': 'reuse'}
+        except root_helper.HelperFailed as exc:
+            # A missing or protocol 1 sudo rule is granted again.
+            if exc.code != 'repair-not-authorized':
+                explain(exc)
+                raise
+        return {**found, 'kind': 'regrant'}
     trusted = env.get(proxy_config.KEYS[0], 'disabled') not in ('', 'disabled') or bool(
         env.get(proxy_config.KEYS[2])
     )
-    # Only an administrator at the host terminal can grant this authority.
-    terminal = admin_prompt.open_terminal()
-    if terminal is None:
-        if explicit:
-            raise common.InstallError('Host terminal required for repair authorization')
-        return False
-    reader, writer = terminal
-    user = pwd.getpwuid(os.getuid()).pw_name
-    with reader, writer:
-        if trusted:
-            try:
-                legacy = legacy_terminal_repair(host, env, port, domain)
-            except (common.InstallError, ValueError) as exc:
-                legacy = None
-                print('Web proxy repair: existing proxy trust not recognized (' + str(exc) + ').')
-            if not legacy:
-                message = 'This host already trusts a proxy that the installer did not configure; it is kept unchanged.'
-                if explicit:
-                    raise common.InstallError(message)
-                print('Web proxy repair: ' + message)
-                return False
-            domain = legacy['domain']
-            if not admin_prompt.ask(
-                reader,
-                writer,
-                '\n迁移终端 IP 修复 / Migrate terminal IP repair\n'
-                f'  域名 / Domain:   {domain}\n'
-                f'  站点 / Site:     {legacy["config"]}  ({legacy["layout"]})\n'
-                f'  后端 / Backend:  127.0.0.1:{port} · {unit}\n'
-                '  沿用现有代理凭证与 .env，改由固定修复器管理，日后可完整撤销。\n'
-                '  Keeps the existing proxy proof and .env; the fixed helper manages them from now on and can remove them.\n'
-                + admin_prompt.grant_lines(web)
-                + '迁移？ / Migrate? (y/N) [N]: ',
-            ):
-                if explicit:
-                    raise common.InstallError('Migration declined')
-                print(
-                    'Web proxy repair: terminal repair kept unchanged; migrate later with the authorize-repair command.'
-                )
-                return False
-            token = env[proxy_config.KEYS[2]]
-            nginx, config = legacy['nginx'], legacy['config']
-        else:
-            try:
-                domain, source, nginx, config, layout = nginx_route.detect_route(
-                    env,
-                    port,
-                    domain,
-                    lambda hosts: nginx_route.choose_hostname(reader, writer, hosts),
-                )
-            except nginx_route.RepairSkipped:
-                print(
-                    'Web proxy repair: skipped; authorize later with the authorize-repair command.'
-                )
-                return False
-            except (common.InstallError, ValueError) as exc:
-                if explicit:
-                    raise
-                # Installation and online updates are unaffected; explain and move on.
-                print('Web proxy repair: not offered on this host (' + str(exc) + ').')
-                return False
-            origin = {
-                'PUBLIC_ORIGIN': 'PUBLIC_ORIGIN',
-                'Nginx': '唯一 Nginx HTTPS 站点 / the only Nginx HTTPS site',
-                'selected': '已选择 / selected',
-                '--domain': '--domain',
-            }[source]
-            if not admin_prompt.ask(
-                reader,
-                writer,
-                ('\n后台一键 IP 修复 / Web IP repair\n' if web else '\nIP 修复 / IP repair\n')
-                + f'  域名 / Domain:   {domain}  ({origin})\n'
-                f'  站点 / Site:     {config}  ({layout})\n'
-                f'  后端 / Backend:  127.0.0.1:{port} · {unit}\n'
-                + admin_prompt.grant_lines(web)
-                + '仅限 Nginx 直接接收访客连接（无 CDN/上游代理）；不会自动启用白名单。\n'
-                'Only for Nginx receiving visitors directly (no CDN or upstream proxy). Never enables the allowlist.\n'
-                '授权？ / Authorize? (y/N) [N]: ',
-            ):
-                if explicit:
-                    raise common.InstallError('Repair authorization declined')
-                print(
-                    'Web proxy repair: not authorized; authorize later with the authorize-repair command.'
-                )
-                return False
-            token = secrets.token_hex(32)
+    if trusted:
+        try:
+            legacy = legacy_terminal_repair(host, env, port, domain)
+        except (common.InstallError, ValueError) as exc:
             legacy = None
-    plan = {'domain': domain, 'port': port, 'token': token}
-    private = {**plan, 'nginx': str(nginx), 'config': str(config), 'identity': helper.parent.name}
+            print('Web proxy repair: existing proxy trust not recognized (' + str(exc) + ').')
+        if not legacy:
+            message = 'This host already trusts a proxy that the installer did not configure; it is kept unchanged.'
+            common.require(not explicit, message)
+            return {**base, 'kind': 'kept', 'reason': message}
+        return {
+            **base,
+            'kind': 'migrate',
+            'legacy': legacy,
+            'domain': legacy['domain'],
+            'nginx': legacy['nginx'],
+            'config': legacy['config'],
+            'layout': legacy['layout'],
+            'token': env[proxy_config.KEYS[2]],
+        }
+    try:
+        domain, source, nginx, config, layout = nginx_route.detect_route(env, port, domain, choose)
+    except nginx_route.RepairSkipped:
+        return {**base, 'kind': 'skipped', 'reason': 'no site selected'}
+    except (common.InstallError, ValueError) as exc:
+        if explicit:
+            raise
+        return {**base, 'kind': 'unavailable', 'reason': str(exc)}
+    return {
+        **base,
+        'kind': 'authorize',
+        'domain': domain,
+        'source': source,
+        'nginx': nginx,
+        'config': config,
+        'layout': layout,
+    }
+
+
+CHANGING = ('regrant', 'upgrade', 'migrate', 'authorize')
+
+
+def explain(exc):
+    """Give a helper's bare nginx-unavailable the installer's precise reason.
+
+    The root helper reports only a fixed code; the same read-only
+    identification of the running master (nginx_route.nginx_master) says
+    why, for example a master started outside nginx.service.
+    """
+    if exc.code != 'nginx-unavailable':
+        return
+    try:
+        nginx_route.nginx_master()
+    except common.InstallError as reason:
+        raise common.InstallError(
+            'Web proxy repair: Nginx is not running as the repair was authorized: ' + str(reason),
+            'nginx-unavailable',
+        ) from exc
+
+
+def facts(found):
+    """What consent to a repair change is bound to; any difference stops the run."""
+    return {
+        'kind': found['kind'],
+        'domain': found.get('domain'),
+        'config': str(found.get('config') or ''),
+        'nginx': str(found.get('nginx') or ''),
+        'port': found['port'],
+        'unit': found['unit'],
+        'helper': str(found['helper']),
+        'web': found['web'],
+    }
+
+
+def describe(found, plan):
+    """Add this repair assessment to an execution plan."""
+    kind, web = found['kind'], found['web']
+    name = '后台一键 IP 修复 / Web IP repair' if web else 'IP 修复 / IP repair'
+    origin = f' ({found["source"]})' if found.get('source') else ''
+    route = f'{found.get("domain")}{origin} → 127.0.0.1:{found["port"]} · {found["unit"]}' + (
+        f' · {found["config"]} ({found["layout"]})' if found.get('config') else ''
+    )
+    helper = (
+        'root 修复器（仅可对此站点执行 check/status/apply/rollback/commit 固定操作） / '
+        'root-owned helper limited to check/status/apply/rollback/commit on this site'
+    )
+    rule = (
+        'sudo：部署用户可无密码运行上述修复器固定操作（控制台“立即修复”） / '
+        'the deployment user may run only those helper operations without a password (console Repair now)'
+    )
+    if kind == 'reuse':
+        plan.note('reuse', name + ': ' + route + '（已验证 / verified）')
+        return
+    if kind in ('kept', 'unavailable', 'skipped'):
+        plan.note('preserve' if kind == 'kept' else 'unavailable', name + ': ' + found['reason'])
+        return
+    texts = {
+        'regrant': [('grant', rule + ' · ' + route)],
+        'upgrade': [
+            (
+                'upgrade',
+                helper
+                + ": 替换为本版本文件，固定操作与授权范围不变 / replaced with this release's files; same operations and permission scope · "
+                + route,
+            )
+        ]
+        + ([('reuse', rule)] if found.get('rule') else []),
+        'migrate': [
+            (
+                'migrate',
+                '终端 IP 修复改由修复器管理，沿用现有代理凭证与 .env（日后可完整撤销） / earlier terminal repair taken over by the helper, keeping its proxy proof and .env (fully removable later) · '
+                + route,
+            ),
+            ('install', helper),
+        ]
+        + ([('grant', rule)] if web else []),
+        'authorize': [('install', helper + ' · ' + route)] + ([('grant', rule)] if web else []),
+    }[kind]
+    first, *rest = texts
+    plan.need('repair', facts(found), first[0], first[1])
+    for section, text in rest:
+        plan.note(section, text)
+    if kind == 'authorize':
+        plan.note(
+            'safety',
+            '仅限 Nginx 直接接收访客连接（无 CDN/上游代理）；不会自动启用白名单 / '
+            'only for Nginx receiving visitors directly (no CDN or upstream proxy); never enables the allowlist',
+        )
+
+
+def apply(found):
+    """Carry out an assessed and approved repair change. Returns True when repair is usable."""
+    kind, helper, web = found['kind'], found['helper'], found['web']
+    if found['stale']:
+        found['planfile'].unlink()
+    if kind == 'reuse':
+        print('Web proxy repair: existing fixed authorization reused and verified')
+        return True
+    if kind in ('kept', 'unavailable', 'skipped'):
+        print('Web proxy repair: not offered on this host (' + found['reason'] + ').')
+        return False
+    common.require(found['planfile'] is not None, 'Private extension settings directory required')
+    user = pwd.getpwuid(os.getuid()).pw_name
+    if kind in ('regrant', 'upgrade'):
+        return sudo_rule.reauthorize(
+            helper, found['plan'], upgrade=kind == 'upgrade', rule=found['rule']
+        )
+    legacy = found.get('legacy')
+    token = found['token'] if legacy else secrets.token_hex(32)
+    plan = {'domain': found['domain'], 'port': found['port'], 'token': token}
+    private = {
+        **plan,
+        'nginx': str(found['nginx']),
+        'config': str(found['config']),
+        'identity': helper.parent.name,
+    }
     sudo_rule.install_authorization(helper, private, user, web)
     if legacy:
         try:
-            migrate_terminal_repair(helper, legacy, port)
+            migrate_terminal_repair(helper, legacy, found['port'])
         except BaseException:
             sudo_rule.remove_authorization(helper)
             raise
-    env_file.atomic_env(planfile, json.dumps(plan))
+    env_file.atomic_env(found['planfile'], json.dumps(plan))
     if legacy:
         print('Web proxy repair: terminal repair migrated / 终端修复已迁移')
     elif web:
         print('Web proxy repair: authorized / 后台一键 IP 修复已授权')
     return True
+
+
+def configure(args, settings, domain=None, web=True, choose=None):
+    """Set up repair for this host: reuse, upgrade, migrate or authorize.
+
+    web=True grants the deployment user's passwordless helper rule, so the
+    console's Repair now works. web=False (terminal repair-ip) installs only
+    the helper and its plan; the administrator's own sudo runs it. A change
+    needs the administrator's consent: the run's accepted plan, or one
+    confirmation of a plan for this operation alone. Returns True when a
+    usable helper and plan are in place.
+    """
+    found = assess(args, settings, domain, web, choose or terminal_chooser)
+    if found['kind'] in CHANGING and not consent.approved(
+        'repair', facts(found), lambda plan: describe(found, plan)
+    ):
+        common.require(not found['explicit'], 'Repair authorization declined')
+        print(
+            'Web proxy repair: not authorized; authorize later with the authorize-repair command.'
+        )
+        return False
+    return apply(found)
+
+
+def terminal_chooser(hosts):
+    """Ask the administrator which of several HTTPS sites to use (a target selection, not consent)."""
+    terminal = consent.terminal()
+    if terminal is None:
+        raise nginx_route.RepairSkipped()
+    reader, writer = terminal
+    with reader, writer:
+        return nginx_route.choose_hostname(reader, writer, hosts)
 
 
 # The exact line terminal repair-ip wrote before v0.7.1 (v0.6.4 kept the
@@ -319,13 +446,28 @@ def migrate_terminal_repair(helper, legacy, port):
         )
 
 
-def terminal_repair(args):
+def private_settings_dir(host):
+    """The host's private extension settings directory (it exists once the extension has started)."""
+    settings = provision_updater.settings_path(
+        env_file.parse_env((host / '.env').read_text()), host
+    )
+    common.require(
+        settings.is_dir()
+        and not settings.is_symlink()
+        and settings.stat().st_uid == os.getuid()
+        and not settings.stat().st_mode & 0o077,
+        'Private extension settings directory required; start the service once after installing',
+    )
+    return settings
+
+
+def terminal_repair(args, domain=None):
     """`source repair-ip`: the console's repair job, run now from the host terminal.
 
     Same root helper, same job, same rollback. A host without a helper gets
-    one (with one confirmation) but no passwordless rule: the helper runs
-    with the administrator's own sudo. authorize-repair additionally enables
-    Repair now in the console.
+    one but no passwordless rule: the helper runs with the administrator's
+    own sudo. authorize-repair additionally enables Repair now in the
+    console. install.py shows the plan and asks once before calling this.
     """
     common.require(os.geteuid() != 0, 'Run as the existing deployment user, not root')
     host = host_env.detect_host(args.host)
@@ -340,17 +482,8 @@ def terminal_repair(args):
         and tuple(map(int, deploy.version(destination).split('.'))) >= (0, 6, 6),
         'Upgrade the installed extension to v0.6.6 or later first',
     )
-    settings = provision_updater.settings_path(
-        env_file.parse_env((host / '.env').read_text()), host
-    )
-    common.require(
-        settings.is_dir()
-        and not settings.is_symlink()
-        and settings.stat().st_uid == os.getuid()
-        and not settings.stat().st_mode & 0o077,
-        'Private extension settings directory required; start the service once after installing',
-    )
-    if not configure(args, settings, args.domain, web=False):
+    settings = private_settings_dir(host)
+    if not configure(args, settings, domain or args.domain, web=False):
         raise common.InstallError('Repair not configured')
     command = [
         'source',

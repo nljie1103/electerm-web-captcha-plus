@@ -28,12 +28,32 @@ wait_status() {
 }
 
 # with_tty <answers> <command...>: run on a pseudo-terminal and answer each
-# (y/N) prompt in order, e.g. with_tty y,y bash install.sh ...
-# Grants are interactive by design; answer.py supplies the terminal.
+# (y/N) prompt in order, e.g. with_tty y bash install.sh ... The answers are
+# exactly the confirmations the run must ask; one more or one fewer fails.
+# Confirmation is interactive by design; answer.py supplies the terminal.
 with_tty() {
   local answers=$1
   shift
-  python3 /it/answer.py "$answers" -- "$@"
+  python3 "${ANSWER_PY:-/it/answer.py}" "$answers" -- "$@"
+}
+
+# with_tty_legacy: the same for an older release being upgraded from, whose
+# prompts are not under test (extra prompts get the empty answer).
+with_tty_legacy() {
+  ANSWER_LENIENT=1 with_tty "$@"
+}
+
+# confirmations <log>: the number of confirmations answer.py counted.
+confirmations() {
+  sed -n 's/^answer.py: confirmations asked: \([0-9]*\).*/\1/p' <<<"$1" | tail -1
+}
+
+# expect_confirmations <n> <log> <what>
+expect_confirmations() {
+  local got
+  got=$(confirmations "$2")
+  [ "$got" = "$1" ] || { echo "$2"; fail "$3: $got confirmations, expected $1"; }
+  pass "$3: $1 confirmation(s)"
 }
 
 installed_version() {
@@ -88,11 +108,17 @@ UNIT
   wait_status 200 http://127.0.0.1:5577/
 }
 
-# site_path <domain>: the Nginx site file for this LAYOUT (system: Debian's
-# sites-available; panel: a BT/aaPanel vhost file).
+# site_path <domain>: the file holding the site's proxied location for this
+# LAYOUT (system: Debian's sites-available; panel: the reverse-proxy file the
+# BT/aaPanel panel includes from the site's vhost).
 site_path() {
-  if [ "${LAYOUT:-system}" = panel ]; then echo "/www/server/panel/vhost/nginx/$1.conf"
+  if [ "${LAYOUT:-system}" = panel ]; then echo "/www/server/panel/vhost/nginx/proxy/$1/5d1b1b3c.conf"
   else echo /etc/nginx/sites-available/electerm; fi
+}
+
+# vhost_path <domain>: the panel's server block for the site.
+vhost_path() {
+  echo "/www/server/panel/vhost/nginx/$1.conf"
 }
 
 # untrusted_include_path: a file the live configuration includes by wildcard.
@@ -122,7 +148,58 @@ setup_tls_site() {
     admin install -m 0600 site.key "$certs/ci.key"
   )
   rm -rf "$work"
-  admin tee "$site" >/dev/null <<NGINX
+  if [ "${LAYOUT:-system}" = panel ]; then
+    # As the panel writes a site with its reverse-proxy feature enabled: the
+    # vhost includes the proxy directory, the location lives in a file there.
+    admin mkdir -p "$(dirname "$site")"
+    admin tee "$(vhost_path "$domain")" >/dev/null <<NGINX
+server
+{
+    listen 80;
+    listen 443 ssl;
+    server_name $domain;
+    index index.html index.htm default.htm default.html;
+    root /www/wwwroot/$domain;
+    ssl_certificate $certs/ci.crt;
+    ssl_certificate_key $certs/ci.key;
+    #PROXY-START/
+    include /www/server/panel/vhost/nginx/proxy/$domain/*.conf;
+    #PROXY-END/
+    location ~ \.well-known {
+        allow all;
+    }
+    access_log  /www/wwwlogs/$domain.log;
+    error_log  /www/wwwlogs/$domain.error.log;
+}
+NGINX
+    admin tee "$site" >/dev/null <<'NGINX'
+#PROXY-START/
+location ^~ /
+{
+    proxy_pass http://127.0.0.1:5577;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header REMOTE-HOST $remote_addr;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_http_version 1.1;
+    add_header X-Cache $upstream_cache_status;
+    set $static_fileci 0;
+    if ( $uri ~* "\.(gif|png|jpg|css|js|woff|woff2)$" )
+    {
+        set $static_fileci 1;
+        expires 1m;
+    }
+    if ( $static_fileci = 0 )
+    {
+        add_header Cache-Control no-cache;
+    }
+}
+#PROXY-END/
+NGINX
+  else
+    admin tee "$site" >/dev/null <<NGINX
 server {
     listen 443 ssl;
     server_name $domain;
@@ -136,7 +213,8 @@ server {
     }
 }
 NGINX
-  [ "${LAYOUT:-system}" = panel ] || admin ln -sf "$site" /etc/nginx/sites-enabled/electerm
+    admin ln -sf "$site" /etc/nginx/sites-enabled/electerm
+  fi
   admin nginx -t -q
   admin systemctl restart nginx.service
   expect_status 200 "https://$domain/" --resolve "$domain:443:127.0.0.1"

@@ -98,6 +98,10 @@ class ProvisionTests(unittest.TestCase):
         with patch.object(
             sys, 'argv', ['install.py', 'source', 'upgrade', '--stopped', '--online-update']
         ), patch.object(source_install, 'source') as install, patch.object(
+            m.preflight, 'source', return_value=(Path('/srv/h'), Path('/srv/d'), '0.7.9')
+        ), patch.object(
+            p, 'assess', return_value={'state': None, 'ctl': None, 'user': 'u', 'settings': None}
+        ), patch.object(
             p, 'provision', side_effect=common.InstallError('Noninteractive authorization required')
         ):
             output = io.StringIO()
