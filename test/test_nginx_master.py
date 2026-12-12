@@ -115,6 +115,109 @@ class SelectMasterTests(unittest.TestCase):
         self.assertIsNone(pc.process(99, self.p.proc))
 
 
+class PanelMasterTests(unittest.TestCase):
+    """A master the BT/aaPanel init script started outside nginx.service."""
+
+    prefix, conf = '/www/server/nginx/', '/www/server/nginx/conf/nginx.conf'
+    title = (
+        'nginx: master process /www/server/nginx/sbin/nginx -c /www/server/nginx/conf/nginx.conf'
+    )
+
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.p = Processes(work.name)
+        self.binary = self.root / 'nginx'
+        self.binary.write_bytes(b'nginx binary')
+        self.copy = self.root / 'nginx-copy'
+        self.copy.write_bytes(b'nginx binary')
+        (self.root / 'fs').mkdir()
+        (self.root / 'other-fs').mkdir()
+        self.namespaces(self.p.proc / 'self', 'mnt:[1]', 'pid:[2]', self.root / 'fs')
+        for patcher in (
+            unittest.mock.patch.object(pc, 'PANEL_BINARY', self.binary),
+            unittest.mock.patch.object(pc, 'trusted_path'),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def namespaces(self, base, mnt, pid, root):
+        (base / 'ns').mkdir(parents=True)
+        (base / 'ns' / 'mnt').symlink_to(mnt)
+        (base / 'ns' / 'pid').symlink_to(pid)
+        (base / 'root').symlink_to(root)
+
+    def master(self, pid, exe=None, mnt='mnt:[1]', root=None, **kwargs):
+        self.p.add(pid, kwargs.pop('title', self.title), **kwargs)
+        base = self.p.proc / str(pid)
+        self.namespaces(base, mnt, 'pid:[2]', root or self.root / 'fs')
+        (base / 'exe').symlink_to(exe or self.binary)
+
+    def find(self, binary=None, prefix=None, conf=None):
+        return pc.panel_master(
+            binary or self.binary, prefix or self.prefix, conf or self.conf, self.p.proc
+        )
+
+    def test_the_one_verified_master_is_used(self):
+        self.master(70)
+        self.master(71, ppid=70, title='nginx: worker process')
+        pid, found, how = self.find()
+        self.assertEqual((pid, how), (70, 'panel'))
+        self.assertEqual(found['start'], 100)
+
+    def test_a_copy_of_the_binary_is_not_the_panel_binary(self):
+        self.master(70, exe=self.copy)
+        with self.assertRaisesRegex(pc.ConfigError, 'no root BT/aaPanel Nginx master'):
+            self.find()
+
+    def test_masters_in_another_namespace_or_root_are_refused(self):
+        for case, kwargs in (
+            ('mount namespace', {'mnt': 'mnt:[9]'}),
+            ('root directory', {'root': self.root / 'other-fs'}),
+        ):
+            with self.subTest(case=case):
+                pid = 80 if case == 'mount namespace' else 81
+                self.master(pid, **kwargs)
+                with self.assertRaises(pc.ConfigError):
+                    self.find()
+
+    def test_non_root_or_attached_processes_are_ignored(self):
+        self.master(90, uid=1000)
+        self.master(91, ppid=4242)
+        with self.assertRaises(pc.ConfigError):
+            self.find()
+
+    def test_two_masters_are_ambiguous(self):
+        self.master(70)
+        self.master(72, start=200)
+        with self.assertRaisesRegex(pc.ConfigError, 'More than one'):
+            self.find()
+
+    def test_only_the_panel_build_qualifies(self):
+        self.master(70)
+        with self.assertRaisesRegex(pc.ConfigError, 'not the BT/aaPanel one'):
+            self.find(binary=self.copy)
+        with self.assertRaisesRegex(pc.ConfigError, 'not the BT/aaPanel build'):
+            self.find(prefix='/usr/share/nginx/')
+        with self.assertRaisesRegex(pc.ConfigError, 'not the BT/aaPanel build'):
+            self.find(conf='/etc/nginx/nginx.conf')
+
+    def test_a_master_with_another_configuration_is_refused(self):
+        self.master(
+            70, title='nginx: master process /www/server/nginx/sbin/nginx -c /tmp/evil.conf'
+        )
+        with self.assertRaisesRegex(pc.ConfigError, 'configuration other than'):
+            self.find()
+
+    def test_the_binary_and_its_directories_must_be_root_owned(self):
+        self.master(70)
+        with unittest.mock.patch.object(
+            pc, 'trusted_path', side_effect=pc.ConfigError('untrusted', 'nginx-tree-untrusted')
+        ), self.assertRaises(pc.ConfigError):
+            self.find()
+
+
 class MasterOptionsTests(unittest.TestCase):
     prefix, conf = '/www/server/nginx/', '/www/server/nginx/conf/nginx.conf'
 

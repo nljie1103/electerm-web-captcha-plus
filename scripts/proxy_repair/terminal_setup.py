@@ -157,6 +157,11 @@ def explain(exc):
             'Web proxy repair: Nginx is not running as the repair was authorized: ' + str(reason),
             'nginx-unavailable',
         ) from exc
+    raise common.InstallError(
+        'Web proxy repair: the running Nginx master could not be verified as the authorized one '
+        '(its binary, configuration or namespace differ); nothing was changed',
+        'nginx-unavailable',
+    ) from exc
 
 
 def facts(found):

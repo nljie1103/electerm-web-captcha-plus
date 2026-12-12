@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -182,6 +183,46 @@ class NginxBinaryTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(common.InstallError, 'reload Nginx'):
                 nginx_route.nginx_binary()
+
+
+class PanelCandidateTests(unittest.TestCase):
+    """A BT/aaPanel master the panel restarted outside nginx.service (the helper verifies it fully)."""
+
+    MASTER = (
+        b'nginx: master process /www/server/nginx/sbin/nginx -c /www/server/nginx/conf/nginx.conf'
+    )
+
+    def find(self, table, exes):
+        with tempfile.TemporaryDirectory() as proc:
+            for pid in [*table, 'self', 'stat']:
+                (Path(proc) / str(pid)).mkdir()
+            with patch.object(
+                proxy_config, 'process', lambda pid, proc: table.get(pid)
+            ), patch.object(nginx_route, 'read_exe', lambda pid: exes.get(int(pid))):
+                return nginx_route.panel_candidate(
+                    common.InstallError('started outside systemd'), Path(proc)
+                )
+
+    def master(self, **changes):
+        return {'root': True, 'ppid': 1, 'start': 1, 'title': self.MASTER, **changes}
+
+    def test_the_panel_master_is_found(self):
+        table = {
+            40: self.master(),
+            41: self.master(ppid=40, title=b'nginx: worker process'),
+            50: self.master(),
+        }
+        exes = {40: '/www/server/nginx/sbin/nginx', 50: '/usr/sbin/nginx'}
+        self.assertEqual(self.find(table, exes), (40, 'panel'))
+
+    def test_none_or_several_keep_the_reason(self):
+        with self.assertRaisesRegex(common.InstallError, 'started outside systemd'):
+            self.find({40: self.master(root=False)}, {40: '/www/server/nginx/sbin/nginx'})
+        with self.assertRaisesRegex(common.InstallError, 'more than one BT/aaPanel master'):
+            self.find(
+                {40: self.master(), 42: self.master()},
+                {40: '/www/server/nginx/sbin/nginx', 42: '/www/server/nginx/sbin/nginx'},
+            )
 
 
 class ConfigureTests(unittest.TestCase):

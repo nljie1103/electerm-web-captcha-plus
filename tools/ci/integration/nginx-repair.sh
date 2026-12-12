@@ -10,7 +10,10 @@
 #   f4  a repair interrupted between apply and commit is rolled back on restart
 #   f3  uninstall (one confirmation) removes every grant and restores the site;
 #       reinstall asks once again
-#   outside  (panel) a master started outside nginx.service is refused
+#   outside  (panel) Nginx restarted by the panel's init script outside
+#            nginx.service: the helper identifies that master and revoke,
+#            authorization and repair keep working; a copied binary or a
+#            master in another mount namespace is refused
 # STEPS selects steps (default: all, in order). Setup and install always run.
 set -euo pipefail
 . /it/lib.sh
@@ -24,6 +27,16 @@ default_steps='boundary f2 f4 repair f3'
 STEPS=${STEPS:-$default_steps}
 
 helper_path() { echo /usr/local/lib/captcha-plus-proxy/*/helper; }
+panel_master_pid() { pgrep -f '^nginx: master process /www/server/nginx/sbin/nginx( |$)' | head -1; }
+start_time() { awk '{print $22}' "/proc/$1/stat"; }
+# stop_master: stop whatever Nginx master the PID file names (test cleanup).
+stop_master() {
+  local pid
+  pid=$(admin cat /www/server/nginx/logs/nginx.pid)
+  admin kill -QUIT "$pid"
+  for _ in $(seq 50); do [ -d "/proc/$pid" ] || return 0; sleep 0.2; done
+  fail "Nginx master $pid did not stop"
+}
 
 install_authorized() {
   local log
@@ -183,28 +196,66 @@ pass 'reinstalled and repaired'
 ;;
 
 outside)
-step 'Outside systemd: a master the unit does not hold is refused, nothing changed'
+step 'Panel restart: Nginx restarted by its init script outside nginx.service'
 wait_capability
-before=$(sha256sum < "$site")
-admin systemctl stop nginx.service
-admin /www/server/nginx/sbin/nginx -c /www/server/nginx/conf/nginx.conf
-admin systemctl start nginx.service
+# What the panel's own "restart Nginx" does: its init script, run outside systemd.
+admin /etc/init.d/nginx restart >/dev/null
+master=$(panel_master_pid)
+[ -n "$master" ] || fail 'no Nginx master after the panel restart'
+started=$(start_time "$master")
 [ "$(systemctl show -p MainPID --value nginx.service)" = 0 ] || fail 'unexpected main PID'
-pgrep -f '^nginx: master process' >/dev/null || fail 'no master running'
+systemctl is-active --quiet nginx.service || fail 'nginx.service not active'
+! grep -q 'nginx.service' "/proc/$master/cgroup" || fail 'the master is still in nginx.service'
+pass "master $master runs outside nginx.service"
 sudo -K
-out=$(sudo -n "$helper" check 2>&1) && { echo "$out"; fail 'check accepted a master outside nginx.service'; }
-grep -qx 'Proxy helper failed: nginx-unavailable' <<<"$out" || { echo "$out"; fail 'expected nginx-unavailable'; }
+sudo -n "$helper" check >/dev/null || fail 'helper check refused the panel master'
+pass 'the helper verifies the panel master'
+
+step 'Panel restart: revoke, re-authorize and repair, all reloading the panel master'
+log=$(with_tty y bash "$EXT_SRC/install.sh" source revoke-repair --host "$HOST_DIR" --systemd electerm-web.service 2>&1) || { echo "$log"; fail 'revoke failed'; }
+expect_confirmations 1 "$log" 'revoke-repair'
+cmp -s "$site" "$HOME/site.original" || { diff "$HOME/site.original" "$site" || true; fail 'site not restored by revoke'; }
+log=$(with_tty y bash "$EXT_SRC/install.sh" source authorize-repair --host "$HOST_DIR" --systemd electerm-web.service 2>&1) || { echo "$log"; fail 'authorize-repair failed'; }
+expect_confirmations 1 "$log" 'authorize-repair with the panel master'
+helper=$(helper_path)
+wait_capability
+enqueue_repair
+result=$(wait_repair)
+[ "${result%% *}" = succeeded ] || { worker_journal; fail "repair through the panel master: $result"; }
+expect_status 204 "https://$domain/captcha-settings/proxy-check" "${probe[@]}" --interface 127.0.0.2
+[ "$(panel_master_pid)" = "$master" ] && [ "$(start_time "$master")" = "$started" ] || fail 'the panel master was replaced instead of reloaded'
+pass 'revoke, authorization and repair work without restarting Nginx through systemd'
+
+step 'Panel restart: a copy of the binary or another mount namespace is refused'
+before=$(sha256sum < "$site")
+admin /etc/init.d/nginx stop >/dev/null
+admin cp -p /www/server/nginx/sbin/nginx /www/server/nginx/sbin/nginx-copy
+admin /www/server/nginx/sbin/nginx-copy -c /www/server/nginx/conf/nginx.conf
+sudo -K
+out=$(sudo -n "$helper" check 2>&1) && { echo "$out"; fail 'check accepted a copy of the binary'; }
+grep -qx 'Proxy helper failed: nginx-unavailable' <<<"$out" || { echo "$out"; fail 'copy: expected nginx-unavailable'; }
 status=0
 log=$(with_tty '' bash "$EXT_SRC/install.sh" source repair-ip --host "$HOST_DIR" --systemd electerm-web.service 2>&1) || status=$?
-[ "$status" != 0 ] || { echo "$log"; fail 'terminal repair accepted a master outside nginx.service'; }
-grep -q 'appears to have been started outside systemd' <<<"$log" || { echo "$log"; fail 'expected the outside-systemd explanation'; }
-expect_confirmations 0 "$log" 'refused terminal repair'
-[ "$(sha256sum < "$site")" = "$before" ] || fail 'refused repair changed the site'
-admin /www/server/nginx/sbin/nginx -s quit
-for _ in $(seq 50); do pgrep -f '^nginx: master process' >/dev/null || break; sleep 0.2; done
+[ "$status" != 0 ] || { echo "$log"; fail 'terminal repair accepted a copy of the binary'; }
+grep -q 'started outside systemd' <<<"$log" || { echo "$log"; fail 'copy: expected the outside-systemd explanation'; }
+expect_confirmations 0 "$log" 'refused repair (copied binary)'
+stop_master
+admin rm -f /www/server/nginx/sbin/nginx-copy
+admin unshare --mount --propagation private /www/server/nginx/sbin/nginx -c /www/server/nginx/conf/nginx.conf
+sudo -K
+out=$(sudo -n "$helper" check 2>&1) && { echo "$out"; fail 'check accepted a master in another mount namespace'; }
+grep -qx 'Proxy helper failed: nginx-unavailable' <<<"$out" || { echo "$out"; fail 'namespace: expected nginx-unavailable'; }
+status=0
+log=$(with_tty '' bash "$EXT_SRC/install.sh" source repair-ip --host "$HOST_DIR" --systemd electerm-web.service 2>&1) || status=$?
+[ "$status" != 0 ] || { echo "$log"; fail 'terminal repair accepted a master in another mount namespace'; }
+grep -q 'could not be verified as the authorized one' <<<"$log" || { echo "$log"; fail 'namespace: expected the verification explanation'; }
+expect_confirmations 0 "$log" 'refused repair (other mount namespace)'
+[ "$(sha256sum < "$site")" = "$before" ] || fail 'a refused repair changed the site'
+stop_master
 admin systemctl restart nginx.service
+sudo -K
 sudo -n "$helper" check >/dev/null || fail 'helper check not restored after restarting nginx.service'
-pass 'refused with a precise reason; site unchanged; recovered by a restart'
+pass 'refused with a precise reason; site unchanged; nginx.service restores it'
 ;;
 
 *) fail "unknown step $current";;

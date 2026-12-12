@@ -358,6 +358,56 @@ def select_master(main_pid,members,proc=Path('/proc')):
     return masters[0][0],masters[0][1],'unit'
 
 
+PANEL_BINARY=PANEL_CONFIG.parent/'sbin'/'nginx'
+
+
+def same_system(pid,proc=Path('/proc')):
+    """The process shares this mount and PID namespace and root directory: not in a container or chroot."""
+    base=Path(proc)/str(pid);me=Path(proc)/'self'
+    try:
+        if any(os.readlink(base/'ns'/ns)!=os.readlink(me/'ns'/ns) for ns in ('mnt','pid')):return False
+        there,here=os.stat(base/'root'),os.stat(me/'root')
+    except OSError:return False
+    return (there.st_dev,there.st_ino)==(here.st_dev,here.st_ino)
+
+
+def runs_file(pid,binary,proc=Path('/proc')):
+    """The process executes this very file (same device and inode), not merely a file of that name."""
+    try:exe,want=os.stat(Path(proc)/str(pid)/'exe'),os.stat(binary)
+    except OSError:return False
+    return (exe.st_dev,exe.st_ino)==(want.st_dev,want.st_ino)
+
+
+def panel_master(binary,prefix,conf,proc=Path('/proc')):
+    """(pid, process, 'panel') of the BT/aaPanel Nginx master that nginx.service does not hold.
+
+    The panel restarts Nginx with its own init script, outside the unit's
+    control group. Such a master is accepted only on evidence that does not
+    depend on who started it: the panel's binary at its fixed path, owned by
+    root with every directory above it; the panel's compiled prefix and main
+    configuration; a root daemon (parent PID 1) in this mount and PID
+    namespace whose executable is that very file and whose title names no
+    other prefix or configuration; and exactly one such master on the system.
+    PID files and init scripts are not consulted.
+    """
+    require(Path(binary)==PANEL_BINARY,'nginx.service holds no Nginx master and the authorized binary is not the BT/aaPanel one','nginx-unavailable')
+    require(prefix==str(PANEL_CONFIG.parent)+'/' and Path(conf)==PANEL_CONFIG/'nginx.conf','Nginx is not the BT/aaPanel build','nginx-unavailable')
+    trusted_path(str(binary))
+    found=[]
+    for entry in Path(proc).iterdir():
+        if not entry.name.isdecimal():continue
+        pid=int(entry.name);candidate=process(pid,proc)
+        if (candidate and candidate['root'] and candidate['ppid']==1 and candidate['title'].startswith(MASTER_TITLE)
+                and runs_file(pid,binary,proc) and same_system(pid,proc)):
+            found.append((pid,candidate))
+    require(found,'nginx.service holds no Nginx master, and no root BT/aaPanel Nginx master running '+str(binary)+
+            ' in this system was found (restart it once with: sudo systemctl restart nginx)','nginx-unavailable')
+    require(len(found)==1,'More than one BT/aaPanel Nginx master is running','nginx-unavailable')
+    pid,candidate=found[0]
+    master_options(candidate['title'],prefix,conf)
+    return pid,candidate,'panel'
+
+
 def master_options(title,prefix,conf):
     """The running master uses the compiled prefix and configuration (no -p; -c only to that file)."""
     words=title[len(MASTER_TITLE):].decode('utf-8','surrogateescape').split()
