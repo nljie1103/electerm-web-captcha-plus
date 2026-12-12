@@ -10,8 +10,8 @@ import { pathToFileURL } from 'node:url'
 import { Secret, TOTP } from 'otpauth'
 import { createExtension } from '../index.js'
 import { openSecurityStore } from '../settings/store.js'
-import { configuredFieldValue } from '../settings/reveal-fields.js'
-import { hiddenDeploymentFields } from '../settings/deployment-fields.js'
+import { configuredFieldValue } from '../settings/field-status.js'
+import { deploymentFields } from '../settings/schema.js'
 import { host } from './host.js'
 
 const requireHost = createRequire(join(host, 'package.json'))
@@ -255,10 +255,10 @@ test('registers the native settings link only when managed settings exist', asyn
 
 test('hidden-field resolver is allowlisted, respects saved overrides and returns no unset values', () => {
   const credentials = ['TENCENT_APP_SECRET', 'TENCENT_SECRET_ID', 'TENCENT_SECRET_KEY', 'GEETEST_KEY', 'TURNSTILE_SECRET_KEY', 'HCAPTCHA_SECRET_KEY', 'RECAPTCHA_API_KEY', 'SMTP_PASS', 'TOTP_SECRET']
-  const bootstrap = Object.fromEntries([...hiddenDeploymentFields, ...credentials].map(key => [key, 'fixture-env-' + key]))
+  const bootstrap = Object.fromEntries([...deploymentFields.hidden, ...credentials].map(key => [key, 'fixture-env-' + key]))
   bootstrap.UNRELATED_FIELD = 'fixture-unrelated'
   const saved = Object.fromEntries(credentials.map(key => [key, 'fixture-saved-' + key]))
-  for (const key of hiddenDeploymentFields) {
+  for (const key of deploymentFields.hidden) {
     assert.deepEqual(configuredFieldValue(key, bootstrap, { [key]: 'not-a-host-value' }), { value: bootstrap[key], deployment: true })
   }
   for (const key of credentials) {

@@ -1,3 +1,5 @@
+import { isSecretField } from '../settings/schema.js'
+
 // Display labels only: wire field names and provider IDs are unchanged.
 export const providers = [
   ['slider', 'Legacy slider', '旧版滑块'],
@@ -10,42 +12,45 @@ export const providers = [
   ['hcaptcha', 'hCaptcha', 'hCaptcha 人机验证'],
   ['recaptcha', 'Google reCAPTCHA', '谷歌人机验证（reCAPTCHA）']
 ]
-export const providerFields = {
+// [field, English label, Chinese label, example, secret]; secrecy comes from
+// the settings schema so the console and the server cannot disagree.
+const withSecrecy = fields => fields.map(([key, en, zh, example]) => [key, en, zh, example, isSecretField(key)])
+export const providerFields = Object.fromEntries(Object.entries({
   tencent: [
     ['TENCENT_APP_ID', 'CAPTCHA application ID', '验证码应用 ID', 'CaptchaAppId'],
-    ['TENCENT_APP_SECRET', 'Application secret', '验证码应用密钥', 'AppSecretKey', true],
-    ['TENCENT_SECRET_ID', 'API access ID', 'API 访问密钥 ID', 'SecretId', true],
-    ['TENCENT_SECRET_KEY', 'API access secret', 'API 访问密钥', 'SecretKey', true]
+    ['TENCENT_APP_SECRET', 'Application secret', '验证码应用密钥', 'AppSecretKey'],
+    ['TENCENT_SECRET_ID', 'API access ID', 'API 访问密钥 ID', 'SecretId'],
+    ['TENCENT_SECRET_KEY', 'API access secret', 'API 访问密钥', 'SecretKey']
   ],
   geetest: [
     ['GEETEST_ID', 'CAPTCHA ID', '验证码 ID', 'captcha_id'],
-    ['GEETEST_KEY', 'CAPTCHA secret', '验证码密钥', 'captcha_key', true]
+    ['GEETEST_KEY', 'CAPTCHA secret', '验证码密钥', 'captcha_key']
   ],
   turnstile: [
     ['TURNSTILE_SITE_KEY', 'Site key', '站点密钥', 'Sitekey'],
-    ['TURNSTILE_SECRET_KEY', 'Secret key', '服务端验证密钥', 'Secret key', true],
+    ['TURNSTILE_SECRET_KEY', 'Secret key', '服务端验证密钥', 'Secret key'],
     ['TURNSTILE_HOSTNAME', 'Login hostname', '登录域名', 'login.example.com']
   ],
   hcaptcha: [
     ['HCAPTCHA_SITE_KEY', 'Site key', '站点密钥', 'Sitekey (UUID)'],
-    ['HCAPTCHA_SECRET_KEY', 'Secret key', '服务端验证密钥', 'Secret', true]
+    ['HCAPTCHA_SECRET_KEY', 'Secret key', '服务端验证密钥', 'Secret']
   ],
   recaptcha: [
     ['RECAPTCHA_PROJECT_ID', 'Google Cloud project ID', '谷歌云项目 ID', 'Project ID'],
     ['RECAPTCHA_SITE_KEY', 'Checkbox key ID', '网站密钥 ID（复选框）', 'Site key'],
-    ['RECAPTCHA_API_KEY', 'Google Cloud API key', '谷歌云 API 密钥', 'API key', true],
+    ['RECAPTCHA_API_KEY', 'Google Cloud API key', '谷歌云 API 密钥', 'API key'],
     ['RECAPTCHA_HOSTNAME', 'Login hostname', '登录域名', 'login.example.com'],
     ['RECAPTCHA_MIN_SCORE', 'Minimum risk score', '最低风险评分', '0.5 (0.1–1.0)']
   ]
-}
-export const emailFields = [
+}).map(([provider, fields]) => [provider, withSecrecy(fields)]))
+export const emailFields = withSecrecy([
   ['SMTP_HOST', 'SMTP server', 'SMTP 邮件服务器', 'smtp.example.com'],
   ['SMTP_PORT', 'SMTP port', 'SMTP 端口', '587 / 465'],
   ['SMTP_USER', 'SMTP username', 'SMTP 登录账号', 'user@example.com'],
-  ['SMTP_PASS', 'SMTP password', 'SMTP 密码或授权码', '', true],
+  ['SMTP_PASS', 'SMTP password', 'SMTP 密码或授权码', ''],
   ['SMTP_FROM', 'Sender email', '发件人邮箱', 'sender@example.com'],
   ['AUTH_EMAIL', 'Recipient email', '管理员收件邮箱', 'admin@example.com']
-]
+])
 
 export function requiresTotpConfirmation(savedPolicy, patch) {
   const enabled = (patch.ENABLE_TOTP ?? savedPolicy?.ENABLE_TOTP) === '1'

@@ -1,32 +1,7 @@
 import { normalizeIp } from './ip-whitelist.js'
+import { loginGuardDefaults } from './schema.js'
+import { validateLoginGuardField } from './validation.js'
 
-export const loginGuardDefaults = Object.freeze({
-  ENABLE_LOGIN_IP_BAN: '0',
-  LOGIN_IP_FAILURE_LIMIT: '10',
-  LOGIN_IP_WINDOW_SECONDS: '300',
-  LOGIN_IP_BAN_SECONDS: '900',
-  ENABLE_LOGIN_GLOBAL_PAUSE: '0',
-  LOGIN_GLOBAL_FAILURE_LIMIT: '50',
-  LOGIN_GLOBAL_WINDOW_SECONDS: '60',
-  LOGIN_GLOBAL_PAUSE_SECONDS: '60'
-})
-const bounds = {
-  LOGIN_IP_FAILURE_LIMIT: [2, 100],
-  LOGIN_IP_WINDOW_SECONDS: [10, 3600],
-  LOGIN_IP_BAN_SECONDS: [10, 86400],
-  LOGIN_GLOBAL_FAILURE_LIMIT: [5, 1000],
-  LOGIN_GLOBAL_WINDOW_SECONDS: [10, 3600],
-  LOGIN_GLOBAL_PAUSE_SECONDS: [10, 3600]
-}
-export function validateLoginGuardField(key, value) {
-  if (!Object.hasOwn(loginGuardDefaults, key)) return
-  if (key.startsWith('ENABLE_')) {
-    if (!['0', '1'].includes(value)) throw new TypeError('Invalid login protection flag')
-    return
-  }
-  const [min, max] = bounds[key]
-  if (!/^[0-9]{1,5}$/.test(value) || +value < min || +value > max) throw new TypeError('Invalid login protection limit')
-}
 export function loginGuardPolicy(env) {
   const config = { ...loginGuardDefaults }
   for (const key of Object.keys(config)) {

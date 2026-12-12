@@ -33,7 +33,7 @@ for (const type of ['image', 'slider', 'image,altcha']) {
     // Capture the generated image answer inside the isolated server. The email
     // code comes from a real message received by the local TLS SMTP fixture.
     const entry = JSON.stringify(new URL('../index.js', import.meta.url).href)
-    const renderer = JSON.stringify(new URL('../login-captcha.js', import.meta.url).href)
+    const renderer = JSON.stringify(new URL('../login/legacy-captcha.js', import.meta.url).href)
     await writeFile(join(dir, 'config.js'), `
       import { createExtension } from ${entry}
       import { makeCaptcha } from ${renderer}
@@ -158,7 +158,7 @@ test('native host session opens visual settings, saves multiple providers and ac
   const mail = await openMailbox(dir, { allowTest: true })
   t.after(mail.close)
   const entry = JSON.stringify(new URL('../index.js', import.meta.url).href)
-  const renderer = JSON.stringify(new URL('../login-captcha.js', import.meta.url).href)
+  const renderer = JSON.stringify(new URL('../login/legacy-captcha.js', import.meta.url).href)
   await writeFile(join(dir, 'config.js'), `
     import { createExtension } from ${entry}
     import { makeCaptcha } from ${renderer}

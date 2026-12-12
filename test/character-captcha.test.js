@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { generateCharacterCaptcha, verifyCharacterCaptcha } from '../captcha/character.js'
-import { createLoginMfa } from '../login-mfa.js'
+import { createLoginMfa } from '../login/engine.js'
 
 test('character CAPTCHA uses real pinned PNG renderer and only exposes image data', async () => {
   for (let i = 0; i < 20; i++) {

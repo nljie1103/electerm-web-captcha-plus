@@ -7,7 +7,7 @@
 Add CAPTCHA, multi-factor authentication and access controls
 to a self-hosted Electerm Web without replacing its terminal or patching its authentication source.
 
-[![Version](https://img.shields.io/badge/version-v0.7.2-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.7.2)
+[![Version](https://img.shields.io/badge/version-v0.7.3-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.7.3)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -69,7 +69,7 @@ Stable versions are published through GitHub Releases. Before every release, Git
 After reviewing and trusting the [bootstrap script](bootstrap.sh), paste this single command in your server terminal (curl required):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.2/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.7.3/bootstrap.sh | bash
 ```
 
 The script fetches a pinned version, discovers compatible source hosts and official Compose projects, and opens the action menu directly when there is a unique match.
@@ -153,6 +153,7 @@ The default settings directory is `DB_PATH/captcha-plus`. A custom `CAPTCHA_SETT
 
 ```text
 ├── index.js          # Official extension entry
+├── login/            # Login engine: CAPTCHA challenges and second factor
 ├── captcha/          # Provider adapters
 ├── settings/         # Console, routes and storage
 ├── runtime/          # Embedded Tianai runtime

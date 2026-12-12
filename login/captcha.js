@@ -1,62 +1,37 @@
-import { makeCaptcha } from './login-captcha.js'
-import { randomBytes, randomInt, timingSafeEqual, createHash } from 'node:crypto'
-import { createMailer, smtpOptions } from './smtp.js'
-import { Secret, TOTP } from 'otpauth'
-import { generateCharacterCaptcha, verifyCharacterCaptcha } from './captcha/character.js'
-import { createAltcha } from './captcha/altcha.js'
-import { createRecaptcha } from './captcha/recaptcha.js'
-import { createHCaptcha } from './captcha/hcaptcha.js'
-import { parseCaptchaTypes } from './captcha/types.js'
-import { createTurnstile } from './captcha/turnstile.js'
-import { parseTianaiTypes, parseTianaiMode, parseMfaMode } from './captcha/tianai-policy.js'
-import { createTianai } from './captcha/tianai.js'
-import { createGeeTest, createTencent, validateTencentConfig } from './captcha/cloud.js'
+// CAPTCHA challenges: issuance with per-client and global limits, per-part
+// verification against the provider, and the one-time receipt consumed by
+// beforePassword. All state is in process memory.
+import { createHash, randomInt } from 'node:crypto'
+import { createAltcha } from '../captcha/altcha.js'
+import { generateCharacterCaptcha, verifyCharacterCaptcha } from '../captcha/character.js'
+import { createGeeTest, createTencent, validateTencentConfig } from '../captcha/cloud.js'
+import { createHCaptcha } from '../captcha/hcaptcha.js'
+import { createRecaptcha } from '../captcha/recaptcha.js'
+import { parseTianaiMode, parseTianaiTypes } from '../captcha/tianai-policy.js'
+import { createTianai } from '../captcha/tianai.js'
+import { createTurnstile } from '../captcha/turnstile.js'
+import { parseCaptchaTypes } from '../captcha/types.js'
+import { makeCaptcha } from './legacy-captcha.js'
+import { bound, clean, equal, maxEntries, minute, token } from './shared.js'
 
-const minute = 60_000
-const maxEntries = 1024
-const token = () => randomBytes(32).toString('hex')
-function flag(value) {
-  if (value === undefined || value === '' || value === '0' || value === 'false') return false
-  if (value === '1' || value === 'true') return true
-  throw new Error('MFA flags must be 0, 1, false or true')
-}
-export function createTotp(value = '') {
-  const clean = value.toUpperCase().replace(/=+$/, '')
-  if (!/^[A-Z2-7]+$/.test(clean)) throw new Error('TOTP_SECRET must be Base32')
-  const secret = Secret.fromBase32(clean)
-  if (secret.buffer.byteLength < 20 || secret.base32 !== clean) {
-    throw new Error('TOTP_SECRET must encode at least 20 random bytes in canonical Base32')
-  }
-  return new TOTP({ secret, algorithm: 'SHA1', digits: 6, period: 30 })
-}
-function equal(a, b) {
-  return typeof b === 'string' && a.length === b.length
-    && Buffer.byteLength(b) === a.length && timingSafeEqual(Buffer.from(a), Buffer.from(b))
-}
-function clean(map, now) {
-  for (const [id, value] of map) if (value.expires <= now) map.delete(id)
-}
-function bound(entry, req, now) {
-  return entry && entry.expires > now && entry.ip === req.socket.remoteAddress && entry.origin === req.headers.origin
-}
 // Rate limits use the verified visitor address when the host supplies one.
 // Challenge binding (bound above) deliberately stays on the TCP peer.
 const peerKey = req => req.socket.remoteAddress
 const deferredInBrowser = new Set(['tianai', 'slider'])
 const issuanceLimit = Object.freeze({ perClient: 8, renderedPerMinute: 60, concurrent: 4 })
 
-export function createLoginMfa(env, { captchaFactory, characterFactory = captchaFactory ? () => captchaFactory('image') : generateCharacterCaptcha, altchaProvider, sendEmail, cloudProvider, cloudProviders = {}, tianaiProvider, consumeRecoveryCode, consumeTotpStep, securityState = {}, clientKey = peerKey } = {}) {
+// The configured CAPTCHA types. Parsing comes first so configuration errors
+// are reported in the same order as before the engine was split.
+export function parseCaptchaPolicy(env) {
   const types = parseCaptchaTypes(env.CAPTCHA_TYPE)
   const tianaiTypes = parseTianaiTypes(env.TIANAI_TYPE || 'SLIDER')
   const tianaiMode = parseTianaiMode(env.TIANAI_MODE)
   const tianaiAll = types.includes('tianai') && tianaiMode === 'all' && tianaiTypes.length > 1
   const type = types.length > 1 || tianaiAll ? 'multiple' : types[0] || 'none'
-  const email = flag(env.ENABLE_EMAIL_2FA)
-  const totp = flag(env.ENABLE_TOTP)
-  const mfaMode = parseMfaMode(env.MFA_MODE)
-  const alternativeMfa = email && totp && mfaMode === 'any'
-  const active = types.length > 0 || email || totp
-  if (active && !['1', 'true'].includes(env.ENABLE_AUTH)) throw new Error('MFA requires ENABLE_AUTH')
+  return { types, tianaiTypes, tianaiMode, tianaiAll, type }
+}
+
+export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, type }, { captchaFactory, characterFactory = captchaFactory ? () => captchaFactory('image') : generateCharacterCaptcha, altchaProvider, cloudProvider, cloudProviders = {}, tianaiProvider, securityState = {}, clientKey = peerKey } = {}) {
   const cloudTypes = new Set(['tencent', 'geetest', 'turnstile', 'hcaptcha', 'recaptcha'])
   const idleCloud = types.length > 0 && types.every(p => cloudTypes.has(p))
   const idleLifetime = 30 * minute
@@ -78,22 +53,8 @@ export function createLoginMfa(env, { captchaFactory, characterFactory = captcha
   }
   const usedProofs = securityState.usedProofs ??= new Map()
   let cloudVerifications = 0
-  const authenticator = totp ? createTotp(env.TOTP_SECRET) : null
-  let mail = sendEmail
-  if (email) {
-    smtpOptions(env)
-    if (!mail) {
-      const send = createMailer(env)
-      mail = code => send('Electerm Web sign-in code', 'Your sign-in code: ' + code + '. It expires in 5 minutes.')
-    }
-  }
   const captchas = new Map()
-  const pending = new Map()
   const requests = securityState.requests ??= new Map()
-  securityState.lastMail ??= 0
-  securityState.lastTotpStep ??= -1
-  securityState.verificationWindow ??= 0
-  securityState.verificationFailures ??= 0
   let rendering = 0
   const issuing = new Set()
   const generationBudget = securityState.generationBudget ??= []
@@ -394,110 +355,5 @@ export function createLoginMfa(env, { captchaFactory, characterFactory = captcha
     expireParts(entry, Date.now())
     return entry.expires > Date.now() && !entry.failed.size
   }
-  function pendingResponse(id, entry, res) {
-    res.status(202).json({
-      challengeId: id,
-      expiresInMs: Math.max(0, entry.expires - Date.now()),
-      email,
-      totp,
-      recovery: totp && typeof consumeRecoveryCode === 'function',
-      ...(alternativeMfa ? { mode: 'any', emailSent: entry.emailSent === true } : {})
-    })
-  }
-  async function sendAlternativeEmail(req, res, now) {
-    if (!alternativeMfa || req.body?.mfaAction !== 'send-email') return res.sendStatus(400)
-    const id = req.body?.challengeId
-    const entry = pending.get(id)
-    if (!bound(entry, req, now) || !entry.ready) return res.sendStatus(401)
-    if (entry.emailSent) return pendingResponse(id, entry, res)
-    if (entry.sending || now - securityState.lastMail < minute) return res.set('Retry-After', '60').sendStatus(429)
-    entry.sending = true
-    securityState.lastMail = now
-    const code = String(randomInt(1000000)).padStart(6, '0')
-    try {
-      await mail(code)
-      if (pending.get(id) !== entry || entry.expires <= Date.now()) return res.sendStatus(401)
-      entry.code = code
-      entry.emailSent = true
-      return pendingResponse(id, entry, res)
-    } catch { return res.sendStatus(503) } finally {
-      entry.sending = false
-    }
-  }
-  async function start(req, res, now) {
-    clean(pending, now)
-    if (pending.size >= maxEntries || (email && !alternativeMfa && now - securityState.lastMail < minute)) {
-      res.set('Retry-After', '60').status(429).json({ error: 'mfa-rate-limited', captchaConsumed: true })
-      return
-    }
-    const id = token()
-    const code = email && !alternativeMfa ? String(randomInt(1000000)).padStart(6, '0') : null
-    const entry = { ip: req.socket.remoteAddress, origin: req.headers.origin, expires: now + 5 * minute, code, attempts: 0, ready: !email || alternativeMfa }
-    pending.set(id, entry)
-    if (email && !alternativeMfa) {
-      securityState.lastMail = now
-      try {
-        await mail(code)
-        if (pending.get(id) !== entry || entry.expires <= Date.now()) {
-          pending.delete(id)
-          res.status(401).json({ error: 'mfa-expired' })
-          return
-        }
-        entry.ready = true
-      } catch {
-        pending.delete(id)
-        res.status(503).json({ error: 'email-unavailable', captchaConsumed: true })
-        return
-      }
-    }
-    pendingResponse(id, entry, res)
-  }
-  function hasPending(req, now) {
-    const entry = pending.get(req.body?.challengeId)
-    return !!(bound(entry, req, now) && entry.ready)
-  }
-  function verify(req, now) {
-    const id = req.body?.challengeId
-    const entry = pending.get(id)
-    if (!bound(entry, req, now) || !entry.ready) return false
-    if (now >= securityState.verificationWindow) {
-      securityState.verificationWindow = now + minute
-      securityState.verificationFailures = 0
-    }
-    // A single configured identity is shared by all addresses. Limit distributed
-    // guessing as well as the per-IP and per-challenge limits.
-    if (securityState.verificationFailures >= 20) return false
-    securityState.verificationFailures++
-    if (++entry.attempts >= 5) pending.delete(id)
-    const method = req.body?.mfaMethod
-    if (alternativeMfa && !['email', 'totp'].includes(method)) return false
-    if (email && (!alternativeMfa || method === 'email')
-      && (typeof entry.code !== 'string' || (alternativeMfa && !entry.emailSent) || !equal(entry.code, req.body?.emailCode))) return false
-    if (totp && (!alternativeMfa || method === 'totp')) {
-      const code = req.body?.totpCode
-      if (typeof code !== 'string') return false
-      if (code.length === 32 && !/[^a-f0-9]/.test(code) && typeof consumeRecoveryCode === 'function') {
-        try {
-          if (consumeRecoveryCode(code, env.TOTP_SECRET) !== true) return false
-        } catch { return false }
-      } else {
-        if (code.length !== 6 || /[^0-9]/.test(code)) return false
-        const delta = authenticator.validate({ token: code, timestamp: now, window: 1 })
-        if (delta === null) return false
-        const step = Math.floor(now / 30000) + delta
-        if (typeof consumeTotpStep === 'function') {
-          try {
-            if (consumeTotpStep(authenticator.secret.base32, step) !== true) return false
-          } catch { return false }
-        } else {
-          if (step <= securityState.lastTotpStep) return false
-          securityState.lastTotpStep = step
-        }
-      }
-    }
-    securityState.verificationFailures--
-    pending.delete(id)
-    return true
-  }
-  return { active, type, email, totp, challenge, verifyCaptcha, verifyCaptchaPart, start, hasPending, verify, sendAlternativeEmail }
+  return { challenge, verifyCaptcha, verifyCaptchaPart }
 }

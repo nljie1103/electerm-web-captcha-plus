@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createLoginMfa } from '../login-mfa.js'
+import { createLoginMfa } from '../login/engine.js'
 
 const req = body => ({ body, socket: { remoteAddress: '192.0.2.10' }, headers: { origin: 'https://example.test' } })
 const generate = async (mfa) => {
