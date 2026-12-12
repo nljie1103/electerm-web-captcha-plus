@@ -24,7 +24,7 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 | 登录引擎 | `login/` | `engine.js` 组合 `captcha.js`（一次性验证码挑战与回执、按客户端的签发限流）与 `second-factor.js`（邮箱 OTP、带防重放的 TOTP、恢复码）；`legacy-captcha.js` 生成本地字符与滑块验证码，`smtp.js` 负责发信。状态只保存在进程内存。 |
 | 验证码适配 | `captcha/` | 每种验证码一个适配器（`image`、`altcha`、`tianai`、`tencent`、`geetest`、`turnstile`、`hcaptcha`、`recaptcha`），全部由服务端核验。 |
 | 设置服务 | `settings/routes.js`、`settings/routes/`、`schema.js`、`validation.js`、`field-status.js`、`managed-settings.js`、`store.js`、`login-guard.js`、`ip-whitelist.js`、`updates.js`、`update-queue.js` | `/captcha-settings` 下需认证的管理接口（每组路由一个模块，共用 `routes/context.js`）、配置模式与校验、控制台可获知的字段状态、加密配置存储、登录防护（IP 封禁、全局暂停）、可信 IP 来源与白名单、版本检查及更新请求队列。 |
-| 控制台界面 | `settings/*.jsx`、`settings/*.css` | React 与 Ant Design 安全控制台，由 esbuild 构建为 `settings/native.js`；厂商 SDK 测试在独立沙箱页面（`isolated-test`）中运行。 |
+| 控制台界面 | `settings/native-security.jsx`、`settings/console/`、`settings/*.jsx`、`settings/*.css` | React 与 Ant Design 安全控制台，由 esbuild 构建为 `settings/native.js`。`native-security.jsx` 持有草稿、共用密码与全部接口请求；各栏目（`console/sections/`）通过 `ConsoleContext` 渲染，`console/save-rules.js` 判断草稿能否保存。厂商 SDK 测试在独立沙箱页面（`isolated-test`）中运行。 |
 | 登录界面 | `form.jsx`、`ui/` | 登录表单组件，打包为 `form.js`，通过宿主的 `clientFile` 提供。 |
 | 天爱运行 | `runtime/`、`services/tianai/`、`assets/tianai/` | 在回环地址、随机端口上以独立令牌启动经过校验的内置 JAR，空闲时退出；SDK 从固定的本地资源提供。 |
 | 安装器 | `bootstrap.sh`、`scripts/quick_install.py`、`scripts/install.py`、`scripts/manage-host.js` | 源码宿主与官方 Docker Compose 部署的一键安装、升级、查询与卸载，带暂存、备份与回滚。 |

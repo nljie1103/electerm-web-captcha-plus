@@ -1,0 +1,101 @@
+// CAPTCHA selection, provider credentials and provider tests.
+import React from 'react'
+import { Alert, Button, Checkbox, Collapse, Radio, Select, Space, Tag } from 'antd'
+import IsolatedTest from '../../isolated-test.jsx'
+import NativeTest from '../../native-test.jsx'
+import { providerFields, providers } from '../../../ui/security-form-fields.js'
+import { useConsole } from '../context.js'
+
+export default function CaptchaSection() {
+  const { activeSection, beginCaptchaTest, busy, captchaTest, clearCaptchaTest, commercialTest, data, hideRevealed, invalidTianai, lang, policy, providerTitle, renderProvider, selectedProviders, selectedTianai, setPatch, setTestMessage, setTestProvider, t, testMessage, testProvider, update } = useConsole()
+  return (
+    <>
+      <section className="plus-security-section" hidden={activeSection !== 'captcha'}>
+        <div className="plus-security-heading"><h3>{t('Human verification', '人机验证码')}</h3><Tag>{selectedProviders.length ? t(selectedProviders.length + ' selected', '已选择 ' + selectedProviders.length + ' 种') : t('Off', '未启用')}</Tag></div>
+        <p className="plus-security-muted">{t('All selected providers must pass. No selection disables CAPTCHA.', '支持多选，所选平台必须全部通过；不选择则关闭验证码。')}</p>
+        <Select
+          mode="multiple"
+          aria-label={t('CAPTCHA providers', '验证码平台')}
+          disabled={busy}
+          style={{ width: '100%' }}
+          value={selectedProviders}
+          placeholder={t('Select CAPTCHA providers', '请选择验证码平台')}
+          options={providers.map(([value, en, cn]) => ({ value, label: t(en, cn) }))}
+          onChange={(values) => {
+            setPatch((previous) => {
+              const next = { ...previous, CAPTCHA_TYPE: values.join(',') || 'none' }
+              if (!values.includes('tianai') && next.TIANAI_TYPE === '') delete next.TIANAI_TYPE
+              return next
+            })
+          }}
+        />
+        {selectedProviders.includes('slider') && <Alert type="warning" showIcon message={t('Legacy slider is for compatibility only; prefer Tianai or a commercial CAPTCHA.', '旧滑块仅用于兼容，建议优先使用天爱或商业验证码。')} />}
+        {selectedProviders.includes('tianai') && data.tianaiService?.available && <Alert type="info" showIcon message={data.tianaiService.mode === 'embedded' ? t('Built-in Tianai · starts automatically', '内置天爱 · 自动启动，无需额外部署') : t('External Tianai service', '外部天爱服务')} />}
+        {selectedProviders.includes('tianai') && !data.tianaiService?.available && <Alert type="error" showIcon message={t('Tianai service not configured', '天爱 Java 服务未配置')} description={t('Install Java 21+ or run npm run setup in the extension directory before enabling Tianai.', '启用天爱前，请安装 Java 21+，或在扩展目录运行 npm run setup。')} />}
+        {selectedProviders.includes('tianai') && (
+          <div className="plus-security-subsection">
+            <h4>{t('Tianai challenge types', '天爱验证码类型')}</h4>
+            <Checkbox.Group
+              disabled={busy}
+              value={selectedTianai}
+              options={[
+                { value: 'SLIDER', label: t('Slider puzzle', '滑块拼图') },
+                { value: 'ROTATE', label: t('Rotation', '旋转验证') },
+                { value: 'CONCAT', label: t('Reconstruction', '滑动还原') },
+                { value: 'WORD_IMAGE_CLICK', label: t('Word click', '文字点选') },
+                { value: 'POW', label: t('Proof of work', '工作量证明') }
+              ]}
+              onChange={values => update('TIANAI_TYPE', values.join(','))}
+            />
+            {invalidTianai && <Alert type="error" message={t('Choose at least one type', '至少选择一种天爱验证码')} />}
+            <Radio.Group disabled={busy} value={policy.TIANAI_MODE || 'random'} onChange={e => update('TIANAI_MODE', e.target.value)}>
+              <Radio value="random">{t('Random one', '随机一种')}</Radio>
+              <Radio value="all">{t('All selected', '全部通过')}</Radio>
+            </Radio.Group>
+            <p className="plus-security-muted">{t('The Java service is configured by the host administrator.', '天爱 Java 服务地址及共享密钥由服务器管理员配置。')}</p>
+          </div>
+        )}
+        {providers.filter(([id]) => selectedProviders.includes(id) && providerFields[id]).map(provider => (
+          <div className="plus-security-subsection" key={provider[0]}>
+            {providerTitle(provider)}
+            {renderProvider(provider[0])}
+          </div>
+        ))}
+        <Collapse
+          ghost
+          items={providers.filter(([id]) => !selectedProviders.includes(id) && providerFields[id]).map(provider => ({
+            key: provider[0],
+            label: providerTitle(provider),
+            children: renderProvider(provider[0])
+          }))}
+          onChange={() => hideRevealed()}
+        />
+        <p className="plus-security-muted">{t('Configured means values are present, not that verification succeeded. Hidden fields can be viewed individually after password verification.', '字段齐全仅表示已填写，不代表验证成功。隐藏字段可验证密码后逐项查看。')}</p>
+        <Space wrap>
+          <Select
+            aria-label={t('Provider to test', '测试验证码平台')}
+            value={testProvider}
+            disabled={busy || !!captchaTest}
+            style={{ minWidth: 210 }}
+            onChange={(value) => {
+              setTestProvider(value)
+              setTestMessage(null)
+            }}
+            options={[{ value: '', label: t('Current login combination', '当前登录组合') }, ...providers.map(([value, en, cn]) => ({ value, label: t(en, cn) }))]}
+          />
+          <Button disabled={busy || !!captchaTest} onClick={beginCaptchaTest}>{t('Test saved CAPTCHA', '测试已保存验证码')}</Button>
+        </Space>
+        {commercialTest && <Alert type="warning" showIcon message={t('Third-party SDK trust', '第三方 SDK 信任风险')} description={t('The vendor SDK runs in an isolated frame, with no access to administrator fields. Only saved settings are tested.', '官方 SDK 在独立隔离框架中运行，无法读取管理员输入。仅测试已保存的配置。')} />}
+
+        {testMessage && <Alert type={testMessage.type} message={testMessage.text} showIcon />}
+        {captchaTest && (
+          <div className="plus-security-subsection plus-security-captcha-test">
+            <Alert type="info" message={t('Complete the challenge and test server verification.', '完成验证码后测试服务端验证，不改变当前登录策略。')} />
+            {captchaTest.isolated ? <IsolatedTest key={captchaTest.requestId} challenge={captchaTest} lang={lang} /> : <NativeTest key={captchaTest.requestId} challenge={captchaTest} lang={lang} />}
+            <Button disabled={busy} onClick={clearCaptchaTest}>{t('Cancel test', '取消测试')}</Button>
+          </div>
+        )}
+      </section>
+    </>
+  )
+}
