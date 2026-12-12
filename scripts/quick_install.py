@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from manager import common, deploy, docker_install, host_env
+from manager import common, deploy, docker_install, host_compat, host_env
 
 COMPOSE_NAMES = ('compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml')
 OFFICIAL_TAG = '6.3.6'
@@ -101,7 +101,7 @@ def unit_matches_host(record, host):
         return False
     executable = Path(words[0]).name
     if executable in ('node', 'nodejs'):
-        entry = (host / 'src/app/app.js').resolve()
+        entry = (host / host_compat.APP_ENTRY).resolve()
         return any(
             (host / word).resolve() == entry for word in words[1:] if not word.startswith('-')
         )

@@ -5,15 +5,15 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import common
+from . import common, host_compat
 
 
 def host_ok(path):
     try:
         return (
             json.loads((path / 'package.json').read_text())['name'] == 'electerm-web'
-            and (path / 'src/app/lib/browser-auth.js').is_file()
-            and 'getLoginExtension' in (path / 'src/app/lib/extensions.js').read_text()
+            and (path / host_compat.BROWSER_AUTH).is_file()
+            and host_compat.LOGIN_HOOK in (path / host_compat.EXTENSIONS).read_text()
         )
     except (OSError, KeyError, ValueError):
         return False

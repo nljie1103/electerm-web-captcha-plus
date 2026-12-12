@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readFileSync, writeFileSync, unlinkSync, realpathSync } from 'node:fs'
 import { resolve, join } from 'node:path'
+import { hostFiles } from '../host-compat.js'
 
 const [action, directory] = process.argv.slice(2)
 if (!['install', 'status', 'uninstall'].includes(action) || !directory || process.argv.length !== 4) {
@@ -9,7 +10,7 @@ if (!['install', 'status', 'uninstall'].includes(action) || !directory || proces
 const host = realpathSync(resolve(directory))
 const config = join(host, 'config.js')
 const hostPackage = JSON.parse(readFileSync(join(host, 'package.json'), 'utf8'))
-if (hostPackage.name !== 'electerm-web' || !existsSync(join(host, 'src/app/lib/browser-auth.js'))) throw new Error('Expected a compatible Electerm Web source installation')
+if (hostPackage.name !== 'electerm-web' || !existsSync(join(host, hostFiles.browserAuth))) throw new Error('Expected a compatible Electerm Web source installation')
 const entry = new URL('../index.js', import.meta.url)
 const content = '// Managed by Electerm Web CAPTCHA Plus; do not edit this generated file.\nimport { createExtension } from ' + JSON.stringify(entry.href) + '\nexport const extensions = [createExtension()]\n'
 let state = 'absent'

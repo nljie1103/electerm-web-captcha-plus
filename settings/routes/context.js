@@ -2,6 +2,7 @@
 // mounted by settings/routes.js.
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
+import { sessionBinding } from '../../host-compat.js'
 import { createEmailEnrollment } from '../email-enrollment.js'
 import { credentialStatus, deploymentFieldStatus } from '../field-status.js'
 import { managedFields, secretFields, settingDefaults } from '../schema.js'
@@ -15,7 +16,7 @@ export const files = Object.fromEntries(['native.html', 'native.js', 'native.css
 const digest = value => createHash('sha256').update(value).digest()
 export const enabled = value => ['1', 'true'].includes(value)
 export const object = v => v && typeof v === 'object' && !Array.isArray(v)
-export const sessionBinding = req => (req.headers.cookie || '').split(';').map(s => s.trim()).find(s => /^electerm_session=[a-f0-9]{64}$/.test(s))
+export { sessionBinding }
 
 export function createRouteContext(requireSession, bootstrap, runtime, options) {
   const dir = bootstrap.CAPTCHA_SETTINGS_DIR
