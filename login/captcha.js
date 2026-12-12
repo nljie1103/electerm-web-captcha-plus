@@ -12,6 +12,7 @@ import { createTianai } from '../captcha/tianai.js'
 import { createTurnstile } from '../captcha/turnstile.js'
 import { parseCaptchaTypes } from '../captcha/types.js'
 import { makeCaptcha } from './legacy-captcha.js'
+import { logFailure } from '../failure-log.js'
 import { bound, clean, equal, maxEntries, minute, token } from './shared.js'
 
 // Rate limits use the verified visitor address when the host supplies one.
@@ -143,7 +144,10 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
       entry.publicData.challenges[index] = part
       entry.failed.delete(key)
       res.json({ part, expiresInMs: entry.expires - Date.now(), ...partState(entry, Date.now()) })
-    } catch { res.sendStatus(503) } finally {
+    } catch (e) {
+      logFailure('login', 'captcha-unavailable', e)
+      res.sendStatus(503)
+    } finally {
       entry.retrying = false
       rendering--
     }
@@ -232,7 +236,8 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
       const entry = { answers, requirements, ip, origin: req.headers.origin, browserKey, publicData, idle, independent, deadlines, failed: new Set(), expires: created + lifetime }
       captchas.set(id, entry)
       res.json(browserKey ? { ...publicData, expiresInMs: lifetime, verifiedParts: [], ...(idle ? { waiting: true } : {}), ...partState(entry, created) } : publicData)
-    } catch {
+    } catch (e) {
+      logFailure('login', 'captcha-unavailable', e)
       res.sendStatus(503)
     } finally {
       rendering--
@@ -260,7 +265,10 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
           ? await tianai.verify(entry.answers[key], proof)
           : await (await getCloud(provider)).verify(proof, req.socket.remoteAddress, id, diagnose)
       return passed === true
-    } catch { return false } finally {
+    } catch (e) {
+      logFailure('login', 'captcha-verification-error', e)
+      return false
+    } finally {
       cloudVerifications--
     }
   }

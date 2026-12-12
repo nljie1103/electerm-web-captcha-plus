@@ -3,6 +3,7 @@
 import QRCode from 'qrcode'
 import { Secret } from 'otpauth'
 import { enabled, route } from './context.js'
+import { logFailure } from '../../failure-log.js'
 import { createTotp } from '../../login/totp.js'
 import { smtpFailure } from '../../login/smtp.js'
 import { needsEmailEnrollment } from '../email-enrollment.js'
@@ -15,7 +16,10 @@ export function mountPolicy(app, ctx) {
     try {
       store = open()
       res.json(snapshot(store, req))
-    } catch { err(res, 503, 'storage-unavailable') } finally {
+    } catch (e) {
+      logFailure('settings', 'storage-unavailable', e)
+      err(res, 503, 'storage-unavailable')
+    } finally {
       store?.close()
     }
   })
@@ -24,7 +28,10 @@ export function mountPolicy(app, ctx) {
     try {
       store = open()
       res.json({ entries: store.listAudit(req.query.before === undefined ? Number.MAX_SAFE_INTEGER : Number(req.query.before), req.query.limit === undefined ? 50 : Number(req.query.limit)) })
-    } catch (e) { err(res, e instanceof TypeError ? 400 : 503, 'audit-unavailable') } finally {
+    } catch (e) {
+      if (!(e instanceof TypeError)) logFailure('settings', 'audit-unavailable', e)
+      err(res, e instanceof TypeError ? 400 : 503, 'audit-unavailable')
+    } finally {
       store?.close()
     }
   })
@@ -33,7 +40,10 @@ export function mountPolicy(app, ctx) {
       const secret = new Secret({ size: 20 })
       const { name, uri } = totpEnrollment(secret, enrollmentHostname(bootstrap.PUBLIC_ORIGIN, req.headers.host))
       res.json({ secret: secret.base32, name, qr: await QRCode.toDataURL(uri, { width: 200, margin: 2 }) })
-    } catch { err(res, 503, 'qr-unavailable') }
+    } catch (e) {
+      logFailure('settings', 'qr-unavailable', e)
+      err(res, 503, 'qr-unavailable')
+    }
   })
   app.post(route + '/api/check', ...protect, reauthorize, (req, res) => {
     let store
@@ -61,9 +71,16 @@ export function mountPolicy(app, ctx) {
         try {
           a.recordAudit('email-enrollment-send', req.body.revision)
         } finally { a.close() }
-      } catch { /* The code was sent; a failed audit write must not hide that. */ }
+      } catch (e) {
+        // The code was sent; a failed audit write must not hide that.
+        logFailure('settings', 'audit-write-failed', e)
+      }
       res.json({ id: result.id, expiresIn: result.expiresIn })
-    } catch (e) { err(res, 503, smtpFailure(e)) }
+    } catch (e) {
+      const code = smtpFailure(e)
+      logFailure('settings', code, e)
+      err(res, 503, code)
+    }
   })
   app.post(route + '/api/save', ...protect, reauthorize, proofLimit, async (req, res) => {
     let store
@@ -89,7 +106,10 @@ export function mountPolicy(app, ctx) {
       if (needsEmailEnrollment(before, effective)) {
         try {
           store.recordAudit('email-enrollment-verified', store.read().revision)
-        } catch { /* The settings are already saved and active. */ }
+        } catch (e) {
+          // The settings are already saved and active.
+          logFailure('settings', 'audit-write-failed', e)
+        }
       }
       enrollment.clear()
       tests.clear()

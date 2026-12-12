@@ -4,6 +4,7 @@
 import { randomInt } from 'node:crypto'
 import { parseMfaMode } from '../captcha/tianai-policy.js'
 import { bound, clean, equal, flag, maxEntries, minute, token } from './shared.js'
+import { logFailure } from '../failure-log.js'
 import { createMailer, smtpOptions } from './smtp.js'
 import { createTotp } from './totp.js'
 
@@ -56,7 +57,10 @@ export function createSecondFactor(env, { email, totp, alternativeMfa }, { sendE
       entry.code = code
       entry.emailSent = true
       return pendingResponse(id, entry, res)
-    } catch { return res.sendStatus(503) } finally {
+    } catch (e) {
+      logFailure('login', 'email-unavailable', e)
+      return res.sendStatus(503)
+    } finally {
       entry.sending = false
     }
   }
@@ -80,7 +84,8 @@ export function createSecondFactor(env, { email, totp, alternativeMfa }, { sendE
           return
         }
         entry.ready = true
-      } catch {
+      } catch (e) {
+        logFailure('login', 'email-unavailable', e)
         pending.delete(id)
         res.status(503).json({ error: 'email-unavailable', captchaConsumed: true })
         return
