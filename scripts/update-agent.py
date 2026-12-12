@@ -302,15 +302,19 @@ def repair_capability(settings, command):
     if command[:2] != ['source', 'upgrade']:
         return None
     try:
-        from proxy_web import helper_for, helper_state, read_plan, root_owned
+        import proxy_config
+        from proxy_repair import repair_plan, root_helper
 
-        plan = read_plan(settings)
-        helper = helper_for(
+        plan = repair_plan.read_plan(settings)
+        helper = root_helper.helper_for(
             Path(command[command.index('--host') + 1]).resolve(),
             command[command.index('--systemd') + 1],
         )
-        root_owned(helper)
-        if helper.resolve() != helper or helper_state(helper) not in ('current', 'compatible'):
+        proxy_config.root_owned(helper)
+        if helper.resolve() != helper or root_helper.helper_state(helper) not in (
+            'current',
+            'compatible',
+        ):
             return None
         key = (str(helper), plan['domain'], (settings / 'proxy-repair.json').stat().st_mtime_ns)
         previous = _repair_probe_cache.get(key)
@@ -340,15 +344,16 @@ def repair_notice(settings, command):
     if command[:2] != ['source', 'upgrade'] or not (settings / 'proxy-repair.json').is_file():
         return None
     try:
-        from proxy_web import helper_for, helper_state
+        from proxy_repair import root_helper
 
-        helper = helper_for(
+        helper = root_helper.helper_for(
             Path(command[command.index('--host') + 1]).resolve(),
             command[command.index('--systemd') + 1],
         )
         return (
             'helper-upgrade-required'
-            if helper.parent.is_dir() and helper_state(helper) not in ('current', 'compatible')
+            if helper.parent.is_dir()
+            and root_helper.helper_state(helper) not in ('current', 'compatible')
             else None
         )
     except Exception:
@@ -358,9 +363,9 @@ def repair_notice(settings, command):
 def recover_interrupted_repair(settings, command):
     """(state, error code) after undoing a repair the previous worker left running."""
     try:
-        from proxy_web import recover_repair
+        from proxy_repair import web_job
 
-        outcome = recover_repair(settings, command)
+        outcome = web_job.recover_repair(settings, command)
     except JobError as exc:
         return 'failed', exc.code
     except Exception:
@@ -454,9 +459,9 @@ def process_request(
         thread.start()
         if operation == 'repair-ip':
             if repair is None:
-                from proxy_web import repair_job
+                from proxy_repair import web_job
 
-                repair = repair_job
+                repair = web_job.repair_job
             repair(settings, destination, command, progress)
         elif perform is upgrade:
             perform(tag, settings, destination, command, progress)

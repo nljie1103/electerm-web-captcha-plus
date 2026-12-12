@@ -1,0 +1,149 @@
+"""The installed root helper: its files, digests, state and calls."""
+
+import hashlib
+import json
+import re
+import subprocess
+from pathlib import Path
+
+import job_errors
+import proxy_config
+from manager import common
+
+ROOT = Path('/usr/local/lib/captcha-plus-proxy')
+# Passwordless operations of the deployment user. revoke is deliberately
+# absent: only the administrator's own sudo can remove the repair.
+ACTIONS = ('check', 'status', 'apply', 'rollback', 'commit')
+
+
+# Installed in this order, so a partial upgrade never pairs a protocol 2
+# helper with a protocol 1 module (the helper refuses that combination).
+HELPER_FILES = (
+    ('proxy_config.py', 'scripts/proxy_config.py', '0644'),
+    ('helper', 'scripts/proxy-root.py', '0755'),
+)
+# SHA-256 -> protocol of every helper file a release installed. Files of the
+# current PROTOCOL keep working; older ones are replaced only with the
+# administrator's consent in the terminal; anything unlisted needs a person.
+# tools/check-release.py requires every released file to be listed here.
+RELEASED_HELPERS = {
+    'helper': {
+        'a501961b9a4494b34c2ade13766aa623c5a554028716c8cac76c0d1247119950': 1,  # v0.6.6, v0.6.7
+    },
+    'proxy_config.py': {
+        'bf7a1eb30bc8fa40b1332ed9c1864538a2da66c50601c5ac32c4e68c90cc594e': 1,  # v0.6.6, v0.6.7
+    },
+}
+USABLE = ('current', 'compatible')
+
+
+HELPER_CODE = re.compile(r'Proxy helper failed: ([a-z-]+)\s*\Z')
+
+
+class HelperFailed(common.InstallError):
+    """The root helper refused or failed, with its fixed code."""
+
+
+def sha256(data):
+    return hashlib.sha256(data if isinstance(data, bytes) else data.encode()).hexdigest()
+
+
+def policy_for(helper):
+    return Path('/etc/sudoers.d') / ('zz-captcha-plus-proxy-' + helper.parent.name)
+
+
+def helper_state(helper):
+    """State of the installed helper files.
+
+    'current': this release's files. 'compatible': released files of the
+    same protocol, usable as they are. 'upgradable': released files of an
+    older protocol (needs one terminal re-authorization). 'unknown': files
+    no release installed, or missing (needs a person).
+    """
+    protocols = []
+    for name, src, _ in HELPER_FILES:
+        try:
+            installed, bundled = (
+                sha256((helper.parent / name).read_bytes()),
+                sha256((common.ROOT / src).read_bytes()),
+            )
+        except OSError:
+            return 'unknown'
+        protocols.append(
+            'bundled' if installed == bundled else RELEASED_HELPERS[name].get(installed)
+        )
+    if all(v == 'bundled' for v in protocols):
+        return 'current'
+    if None in protocols:
+        return 'unknown'
+    if all(v in ('bundled', proxy_config.PROTOCOL) for v in protocols):
+        return 'compatible'
+    return 'upgradable'
+
+
+def identity(host, unit):
+    return hashlib.sha256((str(host) + '\0' + unit).encode()).hexdigest()[:16]
+
+
+def helper_for(host, unit):
+    return ROOT / identity(host, unit) / 'helper'
+
+
+def helper_call(helper, action, admin=False):
+    """Run one fixed helper operation; return its output or raise HelperFailed(code).
+
+    The deployment user's calls use a fresh, noninteractive sudo (no cached
+    password, no tty, no environment or arbitrary arguments). admin=True is
+    the administrator's own sudo, used only for revoke.
+    """
+    common.require(action in (ACTIONS + ('revoke',) if admin else ACTIONS), 'Invalid repair action')
+    proxy_config.root_owned(helper)
+    common.require(helper.resolve() == helper, 'Invalid helper path')
+    command = (
+        ['/usr/bin/sudo', '--', str(helper), action]
+        if admin
+        else ['/usr/bin/sudo', '-k', '-n', '--', str(helper), action]
+    )
+    result = subprocess.run(
+        command,
+        stdin=None if admin else subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    if result.returncode:
+        match = HELPER_CODE.search(result.stderr)
+        # No helper message means sudo itself refused: the grant is missing.
+        code = (
+            (match.group(1) if match.group(1) in job_errors.CODES else 'helper-failed')
+            if match
+            else 'repair-not-authorized'
+        )
+        raise HelperFailed('Web repair helper: ' + code, code)
+    return result.stdout
+
+
+def fixed_sudo(helper, action):
+    return helper_call(helper, action)
+
+
+def helper_status(helper):
+    status = json.loads(helper_call(helper, 'status'))
+    common.require(
+        set(status) == {'protocol', 'pending'}
+        and status['protocol'] == 2
+        and isinstance(status['pending'], bool),
+        'Unexpected helper status',
+    )
+    return status
+
+
+def install_helper_files(helper):
+    """Replace the helper code atomically, file by file; plan and backups are kept."""
+    for name, src, mode in HELPER_FILES:
+        staged = helper.parent / ('.' + name + '.new')
+        common.run(
+            'sudo', 'install', '-o', 'root', '-g', 'root', '-m', mode, common.ROOT / src, staged
+        )
+        common.run('sudo', 'mv', '-f', '-T', '--', staged, helper.parent / name)
+    common.require(helper_state(helper) == 'current', 'Helper upgrade did not complete')

@@ -5,8 +5,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import proxy_config as p
-import repair_proxy
 from manager import common
+from proxy_repair import env_file
 
 VHOST = """server {
     listen 443 ssl;
@@ -60,7 +60,7 @@ class ProxyRepairTests(unittest.TestCase):
         original = 'HOST=127.0.0.1\nSERVER_PASS=fixture\nPLUS_LOGIN_IP_SOURCE=disabled\n'
         token = 'a' * 64
         values = dict(zip(p.KEYS, ('trusted-proxy', '127.0.0.1', token)))
-        text = repair_proxy.edit_env(original, values, parse)
+        text = env_file.edit_env(original, values, parse)
         self.assertEqual(parse(text), {**parse(original), **values})
         self.assertEqual(text.count('PLUS_LOGIN_IP_SOURCE='), 1)
         self.assertIn('X-Electerm-Client-IP $remote_addr;', p.private_header(token))

@@ -9,8 +9,8 @@ from unittest.mock import mock_open, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import proxy_config  # noqa: E402
-import proxy_web as p  # noqa: E402
 from manager import common, host_env
+from proxy_repair import env_file, nginx_route, repair_plan, root_helper, terminal_setup
 
 
 def vhost(name, port=5577, listen='443 ssl'):
@@ -44,10 +44,10 @@ class InferenceTests(unittest.TestCase):
         }
         for origin, expected in cases.items():
             with self.subTest(origin=origin):
-                self.assertEqual(p.origin_hostname({'PUBLIC_ORIGIN': origin}), expected)
+                self.assertEqual(nginx_route.origin_hostname({'PUBLIC_ORIGIN': origin}), expected)
 
     def test_tls_proxy_hostnames_lists_only_matching_tls_sites(self):
-        files = p.split_dump(
+        files = proxy_config.split_dump(
             dump(
                 vhost('electerm.example'),
                 vhost('plain.example', listen='80'),
@@ -56,7 +56,8 @@ class InferenceTests(unittest.TestCase):
             )
         )
         self.assertEqual(
-            p.tls_proxy_hostnames(files, 5577), ['a.example', 'b.example', 'electerm.example']
+            nginx_route.tls_proxy_hostnames(files, 5577),
+            ['a.example', 'b.example', 'electerm.example'],
         )
 
     def test_unparseable_unrelated_file_is_skipped(self):
@@ -64,17 +65,19 @@ class InferenceTests(unittest.TestCase):
             '/etc/nginx/nginx.conf': 'server_name broken {',
             '/etc/nginx/sites-enabled/x': vhost('electerm.example'),
         }
-        self.assertEqual(p.tls_proxy_hostnames(files, 5577), ['electerm.example'])
+        self.assertEqual(nginx_route.tls_proxy_hostnames(files, 5577), ['electerm.example'])
 
 
 class DetectRouteTests(unittest.TestCase):
     def detect(self, text, env=None, domain=None, choose=None):
-        with patch.object(p, 'nginx_binary', return_value=Path('/usr/sbin/nginx')), patch.object(
-            common, 'run', return_value=text
-        ), patch.object(p, 'root_owned'), patch.object(proxy_config, 'root_owned'), patch.object(
+        with patch.object(
+            nginx_route, 'nginx_binary', return_value=Path('/usr/sbin/nginx')
+        ), patch.object(common, 'run', return_value=text), patch.object(
+            proxy_config, 'root_owned'
+        ), patch.object(proxy_config, 'root_owned'), patch.object(
             Path, 'lstat', return_value=SimpleNamespace(st_uid=0)
         ):
-            return p.detect_route(env or {}, 5577, domain, choose)
+            return nginx_route.detect_route(env or {}, 5577, domain, choose)
 
     def test_public_origin_wins(self):
         result = self.detect(
@@ -121,16 +124,20 @@ class NginxBinaryTests(unittest.TestCase):
             )
 
         with patch.object(
-            p.subprocess, 'run', return_value=SimpleNamespace(returncode=0)
-        ), patch.object(common, 'run', side_effect=run), patch.object(p, 'root_owned') as owned:
-            self.assertEqual(p.nginx_binary(), Path('/www/server/nginx/sbin/nginx'))
+            root_helper.subprocess, 'run', return_value=SimpleNamespace(returncode=0)
+        ), patch.object(common, 'run', side_effect=run), patch.object(
+            proxy_config, 'root_owned'
+        ) as owned:
+            self.assertEqual(nginx_route.nginx_binary(), Path('/www/server/nginx/sbin/nginx'))
         self.assertIn(('sudo', 'readlink', '-e', '--', '/proc/4242/exe'), calls)
         owned.assert_called_once_with(Path('/www/server/nginx/sbin/nginx'))
 
     def test_inactive_or_replaced_binary_is_explained(self):
-        with patch.object(p.subprocess, 'run', return_value=SimpleNamespace(returncode=3)):
+        with patch.object(
+            root_helper.subprocess, 'run', return_value=SimpleNamespace(returncode=3)
+        ):
             with self.assertRaisesRegex(common.InstallError, 'no active nginx.service'):
-                p.nginx_binary()
+                nginx_route.nginx_binary()
 
         def run(*args, capture=False, **kwargs):
             if args[0] == 'sudo':
@@ -138,10 +145,10 @@ class NginxBinaryTests(unittest.TestCase):
             return '4242\n'
 
         with patch.object(
-            p.subprocess, 'run', return_value=SimpleNamespace(returncode=0)
+            root_helper.subprocess, 'run', return_value=SimpleNamespace(returncode=0)
         ), patch.object(common, 'run', side_effect=run):
             with self.assertRaisesRegex(common.InstallError, 'reload Nginx'):
-                p.nginx_binary()
+                nginx_route.nginx_binary()
 
 
 class ConfigureTests(unittest.TestCase):
@@ -163,17 +170,19 @@ class ConfigureTests(unittest.TestCase):
         with patch.object(
             host_env, 'detect_host', return_value=Path('/srv/electerm-web')
         ), patch.object(
-            p, 'live_env', return_value=(Path('/srv/electerm-web/.env'), '', self.env, 5577)
-        ), patch.object(p, 'detect_route', side_effect=detect or (lambda *a: route)), patch(
-            'builtins.open', tty
+            repair_plan,
+            'live_env',
+            return_value=(Path('/srv/electerm-web/.env'), '', self.env, 5577),
         ), patch.object(
+            nginx_route, 'detect_route', side_effect=detect or (lambda *a: route)
+        ), patch('builtins.open', tty), patch.object(
             common, 'run', side_effect=lambda *a, **k: installs.append(a) or ''
-        ), patch.object(p, 'root_owned'), patch.object(p, 'fixed_sudo'), patch.object(
-            p, 'atomic_env'
-        ), patch.object(Path, 'exists', return_value=False), patch.object(
-            Path, 'is_symlink', return_value=False
-        ):
-            p.configure(self.args, self.settings, domain)
+        ), patch.object(proxy_config, 'root_owned'), patch.object(
+            root_helper, 'fixed_sudo'
+        ), patch.object(env_file, 'atomic_env'), patch.object(
+            Path, 'exists', return_value=False
+        ), patch.object(Path, 'is_symlink', return_value=False):
+            terminal_setup.configure(self.args, self.settings, domain)
         return installs, ''.join(call.args[0] for call in tty().write.call_args_list)
 
     def test_one_confirmation_shows_the_inferred_plan_and_grants(self):

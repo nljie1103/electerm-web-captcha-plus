@@ -371,13 +371,13 @@ class ReleasedHelperTests(unittest.TestCase):
                 ).stdout
             except (OSError, subprocess.CalledProcessError):
                 self.skipTest('release tags unavailable in this checkout')
-            import proxy_web
+            from proxy_repair import root_helper
 
             self.assertEqual(
-                proxy_web.RELEASED_HELPERS['helper'].get(hashlib.sha256(helper).hexdigest()), 1
+                root_helper.RELEASED_HELPERS['helper'].get(hashlib.sha256(helper).hexdigest()), 1
             )
             self.assertEqual(
-                proxy_web.RELEASED_HELPERS['proxy_config.py'].get(
+                root_helper.RELEASED_HELPERS['proxy_config.py'].get(
                     hashlib.sha256(config).hexdigest()
                 ),
                 1,

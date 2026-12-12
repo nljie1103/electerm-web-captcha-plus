@@ -17,9 +17,10 @@ from unittest.mock import Mock, call, patch
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
 import job_errors
-import proxy_web as p
-import repair_proxy
+import provision_updater
+import proxy_config
 from manager import common, host_env, systemd
+from proxy_repair import env_file, root_helper, sudo_rule, web_job
 
 
 def parse(text):
@@ -44,13 +45,13 @@ class Workspace(unittest.TestCase):
         self.settings = self.base / 'settings'
         self.settings.mkdir(mode=0o700)
         for patcher in (
-            patch.object(p, 'ROOT', self.base / 'helpers'),
-            patch.object(p, 'root_owned', lambda path: None),
+            patch.object(root_helper, 'ROOT', self.base / 'helpers'),
+            patch.object(proxy_config, 'root_owned', lambda path: None),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.unit = 'fixture.service'
-        self.helper = p.helper_for(self.host, self.unit)
+        self.helper = root_helper.helper_for(self.host, self.unit)
         self.command = ['source', 'upgrade', '--host', str(self.host), '--systemd', self.unit]
 
 
@@ -68,7 +69,7 @@ class HelperStateTests(Workspace):
             'helper': {sha('helper v1\n'): 1, sha('helper v2.0\n'): 2},
             'proxy_config.py': {sha('config v1\n'): 1, sha('config v2.0\n'): 2},
         }
-        patcher = patch.object(p, 'RELEASED_HELPERS', known)
+        patcher = patch.object(root_helper, 'RELEASED_HELPERS', known)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.helper.parent.mkdir(parents=True)
@@ -78,7 +79,7 @@ class HelperStateTests(Workspace):
         (self.helper.parent / 'proxy_config.py').write_text(config)
 
     def test_states(self):
-        self.assertEqual(p.helper_state(self.helper), 'unknown')  # nothing installed
+        self.assertEqual(root_helper.helper_state(self.helper), 'unknown')  # nothing installed
         for helper, config, state in (
             ('helper v2\n', 'config v2\n', 'current'),
             ('helper v1\n', 'config v1\n', 'upgradable'),
@@ -92,7 +93,7 @@ class HelperStateTests(Workspace):
         ):
             with self.subTest(helper=helper, config=config):
                 self.install(helper, config)
-                self.assertEqual(p.helper_state(self.helper), state)
+                self.assertEqual(root_helper.helper_state(self.helper), state)
 
     def test_upgrade_installs_module_before_helper_through_atomic_renames(self):
         self.install('helper v1\n', 'config v1\n')
@@ -102,10 +103,10 @@ class HelperStateTests(Workspace):
                 Path(args[-1]).write_text(Path(args[-2]).read_text())
 
         with patch.object(common, 'run', side_effect=run) as sudo:
-            p.install_helper_files(self.helper)
+            root_helper.install_helper_files(self.helper)
         targets = [str(c.args[-1]) for c in sudo.call_args_list if c.args[1] == 'mv']
         self.assertEqual(targets, [str(self.helper.parent / 'proxy_config.py'), str(self.helper)])
-        self.assertEqual(p.helper_state(self.helper), 'current')
+        self.assertEqual(root_helper.helper_state(self.helper), 'current')
 
 
 class HelperCallTests(Workspace):
@@ -113,8 +114,8 @@ class HelperCallTests(Workspace):
         self.helper.parent.mkdir(parents=True, exist_ok=True)
         self.helper.touch()
         result = subprocess.CompletedProcess([], returncode, stdout, stderr)
-        with patch.object(p.subprocess, 'run', return_value=result) as run:
-            output = p.helper_call(self.helper, action, admin=admin)
+        with patch.object(root_helper.subprocess, 'run', return_value=result) as run:
+            output = root_helper.helper_call(self.helper, action, admin=admin)
         return output, run.call_args.args[0]
 
     def test_codes_and_commands(self):
@@ -128,7 +129,7 @@ class HelperCallTests(Workspace):
             ('Proxy helper failed: not-a-code\n', 'helper-failed'),
             ('sudo: a password is required\n', 'repair-not-authorized'),
         ):
-            with self.subTest(stderr=stderr), self.assertRaises(p.HelperFailed) as caught:
+            with self.subTest(stderr=stderr), self.assertRaises(root_helper.HelperFailed) as caught:
                 self.call(1, stderr)
             self.assertEqual(caught.exception.code, code)
             with self.assertRaises(job_errors.JobError) as job:
@@ -158,7 +159,7 @@ class RecoveryTests(Workspace):
         backup.mkdir()
         (backup / 'env').write_text(self.original)
         if journal:
-            path = self.settings / p.JOURNAL
+            path = self.settings / web_job.JOURNAL
             path.write_text(
                 json.dumps(
                     {
@@ -171,12 +172,12 @@ class RecoveryTests(Workspace):
             path.chmod(0o600)
 
     def recover(self, pending, state='current'):
-        with patch.object(p, 'helper_state', return_value=state), patch.object(
-            p, 'helper_status', return_value={'protocol': 2, 'pending': pending}
-        ), patch.object(p, 'fixed_sudo') as sudo, patch.object(
+        with patch.object(root_helper, 'helper_state', return_value=state), patch.object(
+            root_helper, 'helper_status', return_value={'protocol': 2, 'pending': pending}
+        ), patch.object(root_helper, 'fixed_sudo') as sudo, patch.object(
             systemd, 'SystemdControl'
         ) as control:
-            outcome = p.recover_repair(self.settings, self.command)
+            outcome = web_job.recover_repair(self.settings, self.command)
         return (
             outcome,
             [c.args[1] for c in sudo.call_args_list],
@@ -187,7 +188,7 @@ class RecoveryTests(Workspace):
         self.prepare(self.updated)
         self.assertEqual(self.recover(True), ('recovered', ['rollback'], ['stop', 'start']))
         self.assertEqual((self.host / '.env').read_text(), self.original)
-        self.assertFalse((self.settings / p.JOURNAL).exists())
+        self.assertFalse((self.settings / web_job.JOURNAL).exists())
 
     def test_committed_repair_is_kept(self):
         self.prepare(self.updated)
@@ -204,7 +205,7 @@ class RecoveryTests(Workspace):
         with self.assertRaises(job_errors.JobError) as caught:
             self.recover(True)
         self.assertEqual(caught.exception.code, 'rollback-incomplete')
-        self.assertTrue((self.settings / p.JOURNAL).exists())
+        self.assertTrue((self.settings / web_job.JOURNAL).exists())
 
     def test_without_journal_only_the_helper_is_rolled_back(self):
         self.prepare(self.original, journal=False)
@@ -217,19 +218,19 @@ class RecoveryTests(Workspace):
         self.assertEqual(caught.exception.code, 'helper-upgrade-required')
 
     def test_repair_job_requires_protocol_2(self):
-        with patch.object(p, 'helper_state', return_value='upgradable'), self.assertRaises(
-            job_errors.JobError
-        ) as caught:
-            p.repair_job(self.settings, self.host, self.command, Mock())
+        with patch.object(
+            root_helper, 'helper_state', return_value='upgradable'
+        ), self.assertRaises(job_errors.JobError) as caught:
+            web_job.repair_job(self.settings, self.host, self.command, Mock())
         self.assertEqual(caught.exception.code, 'helper-upgrade-required')
 
 
 class EnvTests(unittest.TestCase):
     def test_remove_env_undoes_edit_env_without_touching_other_values(self):
         original = 'HOST=127.0.0.1\n# keep\nSERVER_PASS=x\n'
-        values = dict(zip(p.KEYS, ('trusted-proxy', '127.0.0.1', 'a' * 64)))
-        edited = repair_proxy.edit_env(original, values, parse)
-        removed = repair_proxy.remove_env(edited, p.KEYS, parse)
+        values = dict(zip(proxy_config.KEYS, ('trusted-proxy', '127.0.0.1', 'a' * 64)))
+        edited = env_file.edit_env(original, values, parse)
+        removed = env_file.remove_env(edited, proxy_config.KEYS, parse)
         self.assertEqual(parse(removed), parse(original))
         self.assertIn('# keep', removed)
         self.assertNotIn('authenticated local proxy', removed)
@@ -251,13 +252,15 @@ class RevokeTests(Workspace):
         (self.host / '.env').write_text(env)
         order = Mock()
         with patch.object(host_env, 'detect_host', return_value=self.host), patch.object(
-            p, 'settings_path', return_value=self.settings
-        ), patch.object(p, 'parse_env', side_effect=parse), patch.object(
-            p, 'existing_rule', return_value=True
-        ), patch.object(p, 'helper_state', return_value=state), patch.object(
-            p, 'install_helper_files', order.install
-        ), patch.object(p, 'helper_call', order.helper), patch.object(common, 'run', order.sudo):
-            changed = p.revoke(self.args)
+            provision_updater, 'settings_path', return_value=self.settings
+        ), patch.object(env_file, 'parse_env', side_effect=parse), patch.object(
+            sudo_rule, 'existing_rule', return_value=True
+        ), patch.object(root_helper, 'helper_state', return_value=state), patch.object(
+            root_helper, 'install_helper_files', order.install
+        ), patch.object(root_helper, 'helper_call', order.helper), patch.object(
+            common, 'run', order.sudo
+        ):
+            changed = web_job.revoke(self.args)
         return changed, order.mock_calls
 
     def test_rule_first_then_upgrade_then_admin_revoke_then_env(self):
@@ -271,7 +274,7 @@ class RevokeTests(Workspace):
         self.assertEqual(
             calls,
             [
-                call.sudo('sudo', 'rm', '--', p.policy_for(self.helper)),
+                call.sudo('sudo', 'rm', '--', root_helper.policy_for(self.helper)),
                 call.install(self.helper),
                 call.helper(self.helper, 'revoke', admin=True),
             ],
@@ -311,17 +314,19 @@ class AgentRecoveryTests(Workspace):
             ('recovered', ('failed', 'interrupted')),
         ):
             with self.subTest(outcome=outcome), patch.object(
-                p, 'recover_repair', return_value=outcome
+                web_job, 'recover_repair', return_value=outcome
             ):
                 self.assertEqual(
                     self.agent.recover_interrupted_repair(self.settings, self.command), expected
                 )
-        with patch.object(p, 'recover_repair', side_effect=job_errors.JobError('site-edited')):
+        with patch.object(
+            web_job, 'recover_repair', side_effect=job_errors.JobError('site-edited')
+        ):
             self.assertEqual(
                 self.agent.recover_interrupted_repair(self.settings, self.command),
                 ('failed', 'site-edited'),
             )
-        with patch.object(p, 'recover_repair', side_effect=OSError('x')):
+        with patch.object(web_job, 'recover_repair', side_effect=OSError('x')):
             self.assertEqual(
                 self.agent.recover_interrupted_repair(self.settings, self.command),
                 ('failed', 'rollback-incomplete'),
@@ -338,7 +343,9 @@ class AgentRecoveryTests(Workspace):
             ('unknown', 'helper-upgrade-required'),
             ('current', None),
         ):
-            with self.subTest(state=state), patch.object(p, 'helper_state', return_value=state):
+            with self.subTest(state=state), patch.object(
+                root_helper, 'helper_state', return_value=state
+            ):
                 self.assertEqual(self.agent.repair_notice(self.settings, self.command), notice)
 
 
