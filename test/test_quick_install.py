@@ -31,7 +31,7 @@ class QuickInstallTests(unittest.TestCase):
     def test_exit_no_changes(self):
         with patch.object(q, 'source_candidates', return_value=[]), patch.object(
             q, 'compose_candidates', return_value=[]
-        ), patch.object(q.manager, 'run') as run:
+        ), patch.object(q.common, 'run') as run:
             q.wizard(Terminal('0\n'))
             run.assert_not_called()
 
@@ -41,11 +41,11 @@ class QuickInstallTests(unittest.TestCase):
             q, 'compose_candidates', return_value=[]
         ), patch.object(q, 'systemd_candidates', return_value=[]), patch.object(
             q, 'source_registered', return_value=False
-        ), patch.object(q.manager, 'run') as run:
+        ), patch.object(q.common, 'run') as run:
             q.wizard(Terminal('\n\ny\nn\n'))
             run.assert_called_once_with(
                 'bash',
-                q.manager.ROOT / 'install.sh',
+                q.common.ROOT / 'install.sh',
                 'source',
                 'install',
                 '--host',
@@ -60,11 +60,11 @@ class QuickInstallTests(unittest.TestCase):
             q, 'compose_candidates', return_value=[path]
         ), patch.object(q, 'compose_project', return_value='existing-project'), patch.object(
             q, 'compose_registered', return_value=True
-        ), patch.object(q.manager, 'run') as run:
+        ), patch.object(q.common, 'run') as run:
             q.wizard(Terminal('upgrade\ny\ny\n'))
             run.assert_called_once_with(
                 'bash',
-                q.manager.ROOT / 'install.sh',
+                q.common.ROOT / 'install.sh',
                 'docker',
                 'upgrade',
                 '--compose-file',
@@ -81,8 +81,8 @@ class QuickInstallTests(unittest.TestCase):
                 q, 'compose_candidates', return_value=[path]
             ), patch.object(q, 'compose_project', return_value=None), patch.object(
                 q, 'compose_registered', return_value=False
-            ), patch.object(q.manager, 'run') as run:
-                with self.assertRaises(q.manager.InstallError):
+            ), patch.object(q.common, 'run') as run:
+                with self.assertRaises(q.common.InstallError):
                     q.wizard(Terminal(answers))
                 run.assert_not_called()
 
@@ -93,11 +93,11 @@ class QuickInstallTests(unittest.TestCase):
             q, 'compose_candidates', return_value=[]
         ), patch.object(q, 'systemd_candidates', return_value=['custom.service']), patch.object(
             q, 'source_registered', return_value=False
-        ), patch.object(q.manager, 'run') as run:
+        ), patch.object(q.common, 'run') as run:
             q.wizard(tty)
             run.assert_called_once_with(
                 'bash',
-                q.manager.ROOT / 'install.sh',
+                q.common.ROOT / 'install.sh',
                 'source',
                 'install',
                 '--host',
@@ -116,7 +116,7 @@ class QuickInstallTests(unittest.TestCase):
             q, 'compose_candidates', return_value=[]
         ), patch.object(q, 'systemd_candidates', return_value=['custom.service']), patch.object(
             q, 'source_registered', return_value=True
-        ), patch.object(q.manager, 'run') as run:
+        ), patch.object(q.common, 'run') as run:
             q.wizard(tty)
             self.assertIn('upgrade', run.call_args.args)
             self.assertIn('--online-update', run.call_args.args)
@@ -128,7 +128,7 @@ class QuickInstallTests(unittest.TestCase):
         paths = [Path('/one'), Path('/two')]
         self.assertEqual(q.choose_path(Terminal('2\n'), paths, 'Host'), paths[1])
         self.assertEqual(q.choose_path(Terminal('/manual\n'), [], 'Host'), Path('/manual'))
-        with self.assertRaises(q.manager.InstallError):
+        with self.assertRaises(q.common.InstallError):
             q.choose_path(Terminal(''), [], 'Host')
 
     def test_systemd_match_requires_host_and_known_command(self):
@@ -170,7 +170,7 @@ class QuickInstallTests(unittest.TestCase):
         with patch.object(q, 'source_candidates', return_value=[Path('/fixture')]), patch.object(
             q, 'compose_candidates', return_value=[]
         ), patch.object(q, 'source_registered', return_value=False), patch.object(
-            q.manager, 'run'
+            q.common, 'run'
         ) as run:
             q.wizard(Terminal('other\n0\n'))
             run.assert_not_called()
@@ -181,7 +181,7 @@ class QuickInstallTests(unittest.TestCase):
             q, 'compose_candidates', return_value=[path]
         ), patch.object(q, 'compose_registered', return_value=True), patch.object(
             q, 'compose_project', return_value='existing-project'
-        ), patch.object(q.manager, 'run') as run:
+        ), patch.object(q.common, 'run') as run:
             q.wizard(Terminal('\n\n'))
             self.assertIn('upgrade', run.call_args.args)
 
@@ -201,7 +201,7 @@ class QuickInstallTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             dest = Path(root) / 'new'
             with patch.object(q.shutil, 'which', return_value='/usr/bin/docker'), patch.object(
-                q.manager, 'run'
+                q.common, 'run'
             ) as run, patch.dict(os.environ, {'SERVER_PASS': 'fixture-overridden'}):
                 q.create_new(Terminal(str(dest) + '\n8090\n\ny\n\n'))
                 self.assertNotIn('SERVER_PASS', os.environ)
@@ -219,8 +219,8 @@ class QuickInstallTests(unittest.TestCase):
     def test_refuses_overwrite(self):
         with tempfile.TemporaryDirectory() as root, patch.object(
             q.shutil, 'which', return_value='/usr/bin/docker'
-        ), patch.object(q.manager, 'run'):
-            with self.assertRaises(q.manager.InstallError):
+        ), patch.object(q.common, 'run'):
+            with self.assertRaises(q.common.InstallError):
                 q.create_new(Terminal(root + '\n'))
 
 

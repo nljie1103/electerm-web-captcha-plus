@@ -11,9 +11,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-import install as m
 import proxy_config as pc
 import proxy_web as p
+from manager import common, deploy, host_env
 
 HOST = Path('/home/deployer/electerm-web')
 DOMAIN = 'login.example.test'
@@ -63,7 +63,7 @@ class LegacyDetectionTests(unittest.TestCase):
                 raise PermissionError(13, 'Permission denied')
 
         with patch.object(p, 'nginx_binary', return_value=Path('/usr/sbin/nginx')), patch.object(
-            m, 'run', side_effect=run
+            common, 'run', side_effect=run
         ), patch.object(p, 'root_owned', side_effect=owned), patch('proxy_config.root_owned'):
             return p.legacy_terminal_repair(HOST, env, 5577, domain)
 
@@ -108,7 +108,7 @@ class LegacyDetectionTests(unittest.TestCase):
                 self.assertIsNone(self.detect(site=site, env=env))
 
     def test_a_different_proof_is_refused(self):
-        with self.assertRaises(m.InstallError):
+        with self.assertRaises(common.InstallError):
             self.detect(proof=pc.private_header('d' * 64))
 
     def test_explicit_domain_must_be_the_repaired_one(self):
@@ -129,9 +129,9 @@ class TerminalRepairTests(unittest.TestCase):
         )()
         settings = Path('/home/deployer/electerm-data/captcha-plus')
         with patch.object(p.os, 'geteuid', return_value=1000), patch.object(
-            m, 'detect_host', return_value=HOST
-        ), patch.object(m, 'managed', return_value=True), patch.object(
-            m, 'version', return_value='0.7.1'
+            host_env, 'detect_host', return_value=HOST
+        ), patch.object(deploy, 'managed', return_value=True), patch.object(
+            deploy, 'version', return_value='0.7.1'
         ), patch.object(p, 'settings_path', return_value=settings), patch.object(
             p, 'parse_env', return_value={}
         ), patch.object(Path, 'read_text', return_value=''), patch.object(
@@ -160,9 +160,9 @@ class TerminalRepairTests(unittest.TestCase):
             },
         )()
         with patch.object(p.os, 'geteuid', return_value=1000), patch.object(
-            m, 'detect_host', return_value=HOST
-        ), patch.object(m, 'managed', return_value=True), patch.object(
-            m, 'version', return_value='0.7.1'
+            host_env, 'detect_host', return_value=HOST
+        ), patch.object(deploy, 'managed', return_value=True), patch.object(
+            deploy, 'version', return_value='0.7.1'
         ), patch.object(p, 'settings_path', return_value=Path('/s')), patch.object(
             p, 'parse_env', return_value={}
         ), patch.object(Path, 'read_text', return_value=''), patch.object(
@@ -172,7 +172,7 @@ class TerminalRepairTests(unittest.TestCase):
             'stat',
             return_value=type('S', (), {'st_uid': __import__('os').getuid(), 'st_mode': 0o40700})(),
         ), patch.object(p, 'configure', return_value=False), patch.object(p, 'repair_job') as job:
-            with self.assertRaises(m.InstallError):
+            with self.assertRaises(common.InstallError):
                 p.terminal_repair(args)
         job.assert_not_called()
 

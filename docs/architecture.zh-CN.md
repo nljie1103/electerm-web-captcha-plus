@@ -27,7 +27,7 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 | 控制台界面 | `settings/native-security.jsx`、`settings/console/`、`settings/*.jsx`、`settings/*.css` | React 与 Ant Design 安全控制台，由 esbuild 构建为 `settings/native.js`。`native-security.jsx` 持有草稿、共用密码与全部接口请求；各栏目（`console/sections/`）通过 `ConsoleContext` 渲染，`console/save-rules.js` 判断草稿能否保存。厂商 SDK 测试在独立沙箱页面（`isolated-test`）中运行。 |
 | 登录界面 | `form.jsx`、`ui/` | 登录表单组件，打包为 `form.js`，通过宿主的 `clientFile` 提供。 |
 | 天爱运行 | `runtime/`、`services/tianai/`、`assets/tianai/` | 在回环地址、随机端口上以独立令牌启动经过校验的内置 JAR，空闲时退出；SDK 从固定的本地资源提供。 |
-| 安装器 | `bootstrap.sh`、`scripts/quick_install.py`、`scripts/install.py`、`scripts/manage-host.js` | 源码宿主与官方 Docker Compose 部署的一键安装、升级、查询与卸载，带暂存、备份与回滚。 |
+| 安装器 | `bootstrap.sh`、`scripts/quick_install.py`、`scripts/install.py`、`scripts/manager/`、`scripts/manage-host.js` | 源码宿主与官方 Docker Compose 部署的一键安装、升级、查询与卸载，带暂存、备份与回滚。`install.py` 是命令行入口；`manager/` 是供置备、更新代理与代理修复共用的宿主管理模块（`common`、`host_env`、`deploy`、`systemd`、`source_install`、`docker_install`）。 |
 | 宿主任务 | `scripts/update-agent.py`、`scripts/provision_updater.py`、`scripts/job_errors.py` | 可选的更新服务（以部署用户运行的 systemd 服务）处理控制台发起的在线更新与反向代理修复。 |
 | 反向代理修复 | `scripts/proxy_web.py`、`scripts/repair_proxy.py`、`scripts/proxy-root.py`、`scripts/proxy_config.py` | 识别宿主前的 Nginx 站点，授权并调用 root 修复器，修改宿主 `.env`。 |
 | 工具 | `tools/`、`.github/` | 版本一致性、许可证与必需检查校验，CI、CodeQL、发布流程及一次性集成测试环境。历史 Electerm Web Plus 同步工具已归档在 `tools/legacy/`，不再对源码树运行。 |

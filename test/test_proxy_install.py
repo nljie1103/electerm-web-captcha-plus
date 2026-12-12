@@ -4,9 +4,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-import install as m
 import proxy_config as p
 import repair_proxy
+from manager import common
 
 VHOST = """server {
     listen 443 ssl;
@@ -44,9 +44,9 @@ class ProxyRepairTests(unittest.TestCase):
             ),
             'set_real_ip_from 0.0.0.0/0;\n' + VHOST,
         ):
-            with self.subTest(text=text), self.assertRaises((m.InstallError, ValueError)):
+            with self.subTest(text=text), self.assertRaises((common.InstallError, ValueError)):
                 p.locate_route({'/etc/nginx/test': text}, 'electerm.example', 5577)
-        with self.assertRaises((m.InstallError, ValueError)):
+        with self.assertRaises((common.InstallError, ValueError)):
             p.locate_route({'/etc/nginx/test': VHOST}, 'other.example', 5577)
 
     def test_env_edit_preserves_unrelated_values_and_private_header(self):
@@ -65,7 +65,7 @@ class ProxyRepairTests(unittest.TestCase):
         self.assertEqual(text.count('PLUS_LOGIN_IP_SOURCE='), 1)
         self.assertIn('X-Electerm-Client-IP $remote_addr;', p.private_header(token))
         self.assertIn('X-Electerm-Proxy-Token ' + token + ';', p.private_header(token))
-        with self.assertRaises((m.InstallError, ValueError)):
+        with self.assertRaises((common.InstallError, ValueError)):
             p.private_header('invalid')
 
     def test_dump_parser_preserves_original_content(self):
@@ -110,7 +110,7 @@ class ProxyRepairTests(unittest.TestCase):
                     '/www/server/panel/vhost/nginx-other/electerm.conf',
                 ),
             ]:
-                with self.subTest(site=site), self.assertRaises((m.InstallError, ValueError)):
+                with self.subTest(site=site), self.assertRaises((common.InstallError, ValueError)):
                     p.config_layout({main: 'http {}', site: VHOST}, site)
             site = '/www/server/panel/vhost/nginx/electerm.conf'
             main = '/www/server/nginx/conf/nginx.conf'
@@ -119,5 +119,5 @@ class ProxyRepairTests(unittest.TestCase):
                 'resolve',
                 lambda path: Path('/tmp/escape.conf') if str(path) == site else path,
             ):
-                with self.assertRaises((m.InstallError, ValueError)):
+                with self.assertRaises((common.InstallError, ValueError)):
                     p.config_layout({main: 'http {}', site: VHOST}, site)

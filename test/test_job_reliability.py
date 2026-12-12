@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import install as m  # noqa: E402
 import job_errors  # noqa: E402
+from manager import common, deploy, source_install
 
 spec = importlib.util.spec_from_file_location('agent_reliability', ROOT / 'scripts/update-agent.py')
 agent = importlib.util.module_from_spec(spec)
@@ -160,15 +161,15 @@ class RetentionTests(unittest.TestCase):
         self.parent = Path(self.temp.name)
         self.dest = self.parent / 'installed'
         self.dest.mkdir()
-        (self.dest / m.MARKER).write_text('managed\n')
+        (self.dest / deploy.MARKER).write_text('managed\n')
 
     def retired(self, name, failed=False, managed=True):
         entry = self.parent / ('installed-backup-' + name)
         entry.mkdir()
         if managed:
-            (entry / m.MARKER).write_text('managed\n')
+            (entry / deploy.MARKER).write_text('managed\n')
         if failed:
-            (entry / m.FAILED).write_text('failed\n')
+            (entry / deploy.FAILED).write_text('failed\n')
         time.sleep(0.01)
         return entry
 
@@ -178,31 +179,31 @@ class RetentionTests(unittest.TestCase):
         foreign = self.retired('c', managed=False)
         middle = self.retired('d')
         newest = self.retired('e')
-        removed = m.prune_extension_backups(self.dest, 2)
+        removed = deploy.prune_extension_backups(self.dest, 2)
         self.assertEqual(removed, [oldest.name])
         for kept in (failed, foreign, middle, newest, self.dest):
             self.assertTrue(kept.is_dir(), kept.name)
 
     def test_always_keeps_at_least_one_backup(self):
         only = self.retired('a')
-        m.prune_extension_backups(self.dest, 0)
+        deploy.prune_extension_backups(self.dest, 0)
         self.assertTrue(only.is_dir())
 
     def test_retention_setting_is_bounded(self):
-        self.assertEqual(m.keep_backups(None), 2)
-        self.assertEqual(m.keep_backups('5'), 5)
+        self.assertEqual(deploy.keep_backups(None), 2)
+        self.assertEqual(deploy.keep_backups('5'), 5)
         for bad in ('0', '21', 'two', '-1'):
-            with self.assertRaises(m.InstallError):
-                m.keep_backups(bad)
+            with self.assertRaises(common.InstallError):
+                deploy.keep_backups(bad)
 
     def test_restore_marks_the_failed_candidate(self):
         previous = self.retired('previous')
-        (self.dest / m.HEALTHY).write_text('stale\n')
-        m.restore(self.dest, previous)
-        failed = [p for p in self.parent.iterdir() if (p / m.FAILED).exists()]
+        (self.dest / deploy.HEALTHY).write_text('stale\n')
+        deploy.restore(self.dest, previous)
+        failed = [p for p in self.parent.iterdir() if (p / deploy.FAILED).exists()]
         self.assertEqual(len(failed), 1)
-        self.assertFalse((failed[0] / m.HEALTHY).exists())
-        self.assertTrue((self.dest / m.MARKER).exists())
+        self.assertFalse((failed[0] / deploy.HEALTHY).exists())
+        self.assertTrue((self.dest / deploy.MARKER).exists())
 
     def test_installer_exit_status_reflects_the_failure(self):
         for code, status in (
@@ -212,7 +213,9 @@ class RetentionTests(unittest.TestCase):
         ):
             with self.subTest(code=code), patch.object(
                 sys, 'argv', ['install.py', 'source', 'upgrade']
-            ), patch.object(m, 'source', side_effect=m.InstallError('fixture', code)):
+            ), patch.object(
+                source_install, 'source', side_effect=common.InstallError('fixture', code)
+            ):
                 self.assertEqual(m.main(), status)
 
 

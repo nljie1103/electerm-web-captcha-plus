@@ -16,10 +16,10 @@ from unittest.mock import Mock, call, patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
-import install as m
 import job_errors
 import proxy_web as p
 import repair_proxy
+from manager import common, host_env, systemd
 
 
 def parse(text):
@@ -61,7 +61,7 @@ class HelperStateTests(Workspace):
         release.mkdir(parents=True)
         (release / 'proxy-root.py').write_text('helper v2\n')
         (release / 'proxy_config.py').write_text('config v2\n')
-        patcher = patch.object(m, 'ROOT', self.base / 'release')
+        patcher = patch.object(common, 'ROOT', self.base / 'release')
         patcher.start()
         self.addCleanup(patcher.stop)
         known = {
@@ -101,7 +101,7 @@ class HelperStateTests(Workspace):
             if args[:2] == ('sudo', 'mv') or args[:2] == ('sudo', 'install'):
                 Path(args[-1]).write_text(Path(args[-2]).read_text())
 
-        with patch.object(m, 'run', side_effect=run) as sudo:
+        with patch.object(common, 'run', side_effect=run) as sudo:
             p.install_helper_files(self.helper)
         targets = [str(c.args[-1]) for c in sudo.call_args_list if c.args[1] == 'mv']
         self.assertEqual(targets, [str(self.helper.parent / 'proxy_config.py'), str(self.helper)])
@@ -137,9 +137,9 @@ class HelperCallTests(Workspace):
             self.assertEqual(job.exception.code, code)
         _, command = self.call(0, action='revoke', admin=True)
         self.assertEqual(command, ['/usr/bin/sudo', '--', str(self.helper), 'revoke'])
-        with self.assertRaises(m.InstallError):
+        with self.assertRaises(common.InstallError):
             self.call(0, action='revoke')
-        with self.assertRaises(m.InstallError):
+        with self.assertRaises(common.InstallError):
             self.call(0, action='shell', admin=True)
 
 
@@ -173,7 +173,9 @@ class RecoveryTests(Workspace):
     def recover(self, pending, state='current'):
         with patch.object(p, 'helper_state', return_value=state), patch.object(
             p, 'helper_status', return_value={'protocol': 2, 'pending': pending}
-        ), patch.object(p, 'fixed_sudo') as sudo, patch.object(m, 'SystemdControl') as control:
+        ), patch.object(p, 'fixed_sudo') as sudo, patch.object(
+            systemd, 'SystemdControl'
+        ) as control:
             outcome = p.recover_repair(self.settings, self.command)
         return (
             outcome,
@@ -248,13 +250,13 @@ class RevokeTests(Workspace):
     def revoke(self, env, state='upgradable'):
         (self.host / '.env').write_text(env)
         order = Mock()
-        with patch.object(m, 'detect_host', return_value=self.host), patch.object(
+        with patch.object(host_env, 'detect_host', return_value=self.host), patch.object(
             p, 'settings_path', return_value=self.settings
         ), patch.object(p, 'parse_env', side_effect=parse), patch.object(
             p, 'existing_rule', return_value=True
         ), patch.object(p, 'helper_state', return_value=state), patch.object(
             p, 'install_helper_files', order.install
-        ), patch.object(p, 'helper_call', order.helper), patch.object(m, 'run', order.sudo):
+        ), patch.object(p, 'helper_call', order.helper), patch.object(common, 'run', order.sudo):
             changed = p.revoke(self.args)
         return changed, order.mock_calls
 
@@ -289,7 +291,7 @@ class RevokeTests(Workspace):
         self.assertNotIn(call.install(self.helper), calls)
 
     def test_unknown_helper_is_left_for_a_person(self):
-        with self.assertRaises(m.InstallError):
+        with self.assertRaises(common.InstallError):
             self.revoke('HOST=127.0.0.1\n', 'unknown')
         self.assertTrue((self.settings / 'proxy-repair.json').exists())
 

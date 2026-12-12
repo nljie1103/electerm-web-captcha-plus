@@ -12,7 +12,7 @@ import tempfile
 import time
 from pathlib import Path
 
-import install as manager
+from manager import common, deploy, docker_install, host_env, systemd
 from quick_install import unit_matches_host
 
 MARK = '# Managed by Electerm Web CAPTCHA Plus online updater'
@@ -25,7 +25,7 @@ def unit_name(mode, path, service):
 
 def quote(value):
     value = str(value)
-    manager.require(
+    common.require(
         not any(ord(c) < 32 or ord(c) == 127 for c in value), 'Unsupported systemd argument'
     )
     return (
@@ -36,7 +36,7 @@ def quote(value):
 
 
 def properties(unit):
-    result = manager.run(
+    result = common.run(
         'systemctl',
         'show',
         unit,
@@ -75,13 +75,13 @@ def settings_path(raw, host):
     data = Path(raw.get('DB_PATH') or 'data')
     settings = raw.get('CAPTCHA_SETTINGS_DIR')
     if settings:
-        manager.require(Path(settings).is_absolute(), 'CAPTCHA_SETTINGS_DIR must be absolute')
+        common.require(Path(settings).is_absolute(), 'CAPTCHA_SETTINGS_DIR must be absolute')
         return Path(settings)
     return (host / data / 'captcha-plus').absolute()
 
 
 def private_settings(path):
-    manager.require(
+    common.require(
         path.is_dir()
         and not path.is_symlink()
         and path.stat().st_uid == os.getuid()
@@ -90,7 +90,7 @@ def private_settings(path):
     )
     for filename in ('settings.key', 'settings.sqlite'):
         p = path / filename
-        manager.require(
+        common.require(
             p.is_file()
             and not p.is_symlink()
             and p.stat().st_uid == os.getuid()
@@ -101,13 +101,13 @@ def private_settings(path):
 
 
 def permission_rule(user, binary, unit):
-    manager.require(
+    common.require(
         re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]*', user)
         and re.fullmatch(r'[A-Za-z0-9_.@-]+\.service', unit)
         and not unit.startswith('-'),
         'Unsupported authorization target',
     )
-    manager.require(re.fullmatch(r'/[A-Za-z0-9_/.-]+', binary), 'Unsupported systemctl path')
+    common.require(re.fullmatch(r'/[A-Za-z0-9_/.-]+', binary), 'Unsupported systemctl path')
     return (
         MARK
         + '\n'
@@ -125,11 +125,11 @@ def permission_rule(user, binary, unit):
 
 
 def validate_service_for_grant(info):
-    manager.require(
+    common.require(
         info.get('LoadState') == 'loaded' and not info.get('DropInPaths'),
         'Automatic authorization requires a standard systemd unit without drop-ins',
     )
-    manager.require(
+    common.require(
         not any(
             info.get(key)
             for key in (
@@ -146,17 +146,17 @@ def validate_service_for_grant(info):
     fragment = Path(info.get('FragmentPath') or '/nonexistent').resolve(strict=True)
     for path in (fragment, *fragment.parents):
         st = path.stat()
-        manager.require(
+        common.require(
             st.st_uid == 0 and not st.st_mode & 0o022,
             'Service unit and its parent directories must be root-owned and not writable by other users',
         )
     # Privileged systemd executable prefixes must not run as root.
     text = fragment.read_text()
-    manager.require(
+    common.require(
         not re.search(r'^\s*Exec\w+\s*=\s*[-:@|]*[+!]', text, re.M),
         'Privileged service directives require manual authorization',
     )
-    manager.require(
+    common.require(
         not re.search(
             r'^\s*(OnFailure|OnSuccess|FailureAction|SuccessAction|StartLimitAction|RootDirectory|RootImage|BindPaths|BindReadOnlyPaths)\s*=\s*[^\s#]',
             text,
@@ -170,7 +170,7 @@ def verify_service_authorization(ctl):
     # sudo-rs and sudo.ws both support ignoring cached authentication with
     # -k and refusing prompts with -n. Prove only the approved operations.
     def command(action):
-        manager.run(ctl.sudo, '-k', '-n', '--', ctl.binary, action, ctl.unit)
+        common.run(ctl.sudo, '-k', '-n', '--', ctl.binary, action, ctl.unit)
 
     # Verify start while the original service is still running before stopping it.
     command('start')
@@ -182,7 +182,7 @@ def verify_service_authorization(ctl):
     finally:
         if stopped:
             # Recover using the original interactive admin authorization.
-            manager.run(ctl.sudo, '--', ctl.binary, 'start', ctl.unit)
+            common.run(ctl.sudo, '--', ctl.binary, 'start', ctl.unit)
 
 
 def authorize_service(args, info, ctl, user):
@@ -194,12 +194,12 @@ def authorize_service(args, info, ctl, user):
     content = permission_rule(user, ctl.binary, ctl.unit)
     # A previous grant is already consented; never silently replace a rule.
     if target.exists() or target.is_symlink():
-        manager.require(
+        common.require(
             not target.is_symlink() and target.stat().st_uid == 0,
             'Existing authorization file must be reviewed manually',
         )
-        manager.require(
-            manager.run('sudo', 'cat', target, capture=True) == content,
+        common.require(
+            common.run('sudo', 'cat', target, capture=True) == content,
             'Existing authorization file differs; preserve it',
         )
         verify_service_authorization(ctl)
@@ -222,17 +222,17 @@ def authorize_service(args, info, ctl, user):
                 approved = reader.readline().strip().lower() in ('y', 'yes')
         except OSError:
             approved = False
-        manager.require(approved, 'Host update authorization was not granted')
+        common.require(approved, 'Host update authorization was not granted')
     visudo = shutil.which('visudo') or '/usr/sbin/visudo'
-    manager.require(Path(visudo).is_file(), 'visudo is required')
+    common.require(Path(visudo).is_file(), 'visudo is required')
     with tempfile.TemporaryDirectory(prefix='captcha-plus-auth-') as work:
         candidate = Path(work) / name
         candidate.write_text(content)
         candidate.chmod(0o440)
-        manager.run('sudo', visudo, '-cf', candidate)
-        manager.run('sudo', 'install', '-o', 'root', '-g', 'root', '-m', '0440', candidate, target)
+        common.run('sudo', visudo, '-cf', candidate)
+        common.run('sudo', 'install', '-o', 'root', '-g', 'root', '-m', '0440', candidate, target)
     try:
-        manager.run('sudo', visudo, '-c')
+        common.run('sudo', visudo, '-c')
         verify_service_authorization(ctl)
     except BaseException:
         subprocess.run(['sudo', 'rm', '--', str(target)], check=False)
@@ -241,8 +241,8 @@ def authorize_service(args, info, ctl, user):
 
 
 def source_plan(args):
-    manager.require(args.systemd, 'Automatic updater needs a systemd-managed source host')
-    host = manager.detect_host(args.host)
+    common.require(args.systemd, 'Automatic updater needs a systemd-managed source host')
+    host = host_env.detect_host(args.host)
     destination = (
         Path(args.extension_dir).expanduser().absolute()
         if args.extension_dir
@@ -250,20 +250,20 @@ def source_plan(args):
     )
     info = properties(args.systemd)
     user = pwd.getpwuid(os.getuid()).pw_name
-    manager.require(
+    common.require(
         info.get('User') == user and unit_matches_host(info, host),
         'Host service must run as the installer user and match the source directory',
     )
     # Check noninteractive authorization without making policy changes.
-    ctl = manager.SystemdControl.__new__(manager.SystemdControl)
+    ctl = systemd.SystemdControl.__new__(systemd.SystemdControl)
     ctl.unit = args.systemd
     ctl.binary = shutil.which('systemctl')
     ctl.sudo = shutil.which('sudo')
-    manager.require(ctl.binary and ctl.sudo, 'systemctl and sudo are required')
+    common.require(ctl.binary and ctl.sudo, 'systemctl and sudo are required')
     pid = info.get('MainPID', '')
-    manager.require(pid.isdecimal() and int(pid) > 0, 'Host service must be running')
+    common.require(pid.isdecimal() and int(pid) > 0, 'Host service must be running')
     entries = Path('/proc') / pid / 'environ'
-    manager.require(entries.stat().st_uid == os.getuid(), 'Cannot verify the host process owner')
+    common.require(entries.stat().st_uid == os.getuid(), 'Cannot verify the host process owner')
     env = {}
     for part in entries.read_bytes().split(b'\0'):
         key, sep, value = part.partition(b'=')
@@ -271,7 +271,7 @@ def source_plan(args):
             env[key.decode()] = value.decode()
     # dotenv variables are added after process start and may not appear in /proc.
     code = """const fs=require('node:fs'),u=require('node:util');let e={};if(fs.existsSync(process.argv[1]))e=u.parseEnv(fs.readFileSync(process.argv[1],'utf8'));console.log(JSON.stringify({DB_PATH:e.DB_PATH,CAPTCHA_SETTINGS_DIR:e.CAPTCHA_SETTINGS_DIR}));"""
-    dotenv = json.loads(manager.run('node', '-e', code, host / '.env', capture=True))
+    dotenv = json.loads(common.run('node', '-e', code, host / '.env', capture=True))
     directory = private_settings(settings_path({**dotenv, **env}, host))
     authorize_service(args, info, ctl, user)
     command = [
@@ -288,36 +288,36 @@ def source_plan(args):
 
 
 def docker_plan(args):
-    path, cmd, name, service = manager.compose_base(args)
+    path, cmd, name, service = docker_install.compose_base(args)
     destination = path.parent / ('.captcha-plus-' + name) / 'extension'
     combined = cmd + ['-f', str(destination.parent / 'compose.override.json')]
-    ids = manager.run(*combined, 'ps', '-q', name, capture=True).split()
-    manager.require(len(ids) == 1, 'Expected one running Compose service')
+    ids = common.run(*combined, 'ps', '-q', name, capture=True).split()
+    common.require(len(ids) == 1, 'Expected one running Compose service')
     mounts = json.loads(
-        manager.run('docker', 'inspect', '--format', '{{json .Mounts}}', ids[0], capture=True)
+        common.run('docker', 'inspect', '--format', '{{json .Mounts}}', ids[0], capture=True)
     )
     selected = [
         v
         for v in mounts
-        if v.get('Destination') == manager.DATA
+        if v.get('Destination') == docker_install.DATA
         and v.get('RW')
         and v.get('Type') in ('bind', 'volume')
         and v.get('Source')
     ]
-    manager.require(len(selected) == 1, 'Could not identify the live persistent data mount')
+    common.require(len(selected) == 1, 'Could not identify the live persistent data mount')
     directory = private_settings(Path(selected[0]['Source']).absolute() / 'captcha-plus')
     probe = "console.log(JSON.stringify({uid:process.getuid(),dir:process.env.CAPTCHA_SETTINGS_DIR||process.env.DB_PATH+'/captcha-plus'}))"
-    info = json.loads(manager.run(*combined, 'exec', '-T', name, 'node', '-e', probe, capture=True))
-    manager.require(
-        info == {'uid': os.getuid(), 'dir': manager.DATA + '/captcha-plus'},
+    info = json.loads(common.run(*combined, 'exec', '-T', name, 'node', '-e', probe, capture=True))
+    common.require(
+        info == {'uid': os.getuid(), 'dir': docker_install.DATA + '/captcha-plus'},
         'Container settings directory and owner must match host deployment user',
     )
     project = args.project_name
     if not project:
-        project = json.loads(manager.run(*cmd, 'config', '--format', 'json', capture=True)).get(
+        project = json.loads(common.run(*cmd, 'config', '--format', 'json', capture=True)).get(
             'name'
         )
-    manager.require(
+    common.require(
         isinstance(project, str) and re.fullmatch(r'[a-z0-9][a-z0-9_-]*', project),
         'Cannot identify the Compose project name',
     )
@@ -371,31 +371,31 @@ def render_unit(user, destination, command):
 
 
 def provision(args):
-    manager.require(
+    common.require(
         sys.platform.startswith('linux') and os.getuid() != 0,
         'Automatic updater requires a non-root Linux deployment user',
     )
-    manager.require(
+    common.require(
         shutil.which('systemctl') and shutil.which('sudo'),
         'systemd and sudo are required for boot-time updater registration',
     )
     name, destination, command = source_plan(args) if args.mode == 'source' else docker_plan(args)
-    manager.require(manager.managed(destination), 'Installer-managed extension required')
+    common.require(deploy.managed(destination), 'Installer-managed extension required')
     user = pwd.getpwuid(os.getuid()).pw_name
-    manager.require(
+    common.require(
         re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]*', user), 'Unsupported deployment account name'
     )
     unit = Path('/etc/systemd/system') / name
     content = render_unit(user, destination, command)
     created = False
     if unit.exists() or unit.is_symlink():
-        manager.require(
+        common.require(
             not unit.is_symlink()
             and unit.stat().st_uid == 0
             and unit.read_text().startswith(MARK + '\n'),
             'Existing custom updater unit preserved',
         )
-        manager.require(
+        common.require(
             unit.read_text() == content,
             'Existing updater configuration differs; review it manually',
         )
@@ -404,19 +404,17 @@ def provision(args):
             candidate = Path(work) / name
             candidate.write_text(content)
             if shutil.which('systemd-analyze'):
-                manager.run('systemd-analyze', 'verify', candidate)
-            manager.run(
-                'sudo', 'install', '-o', 'root', '-g', 'root', '-m', '0644', candidate, unit
-            )
+                common.run('systemd-analyze', 'verify', candidate)
+            common.run('sudo', 'install', '-o', 'root', '-g', 'root', '-m', '0644', candidate, unit)
         created = True
     heartbeat_after = time.time() * 1000
     try:
         if created:
-            manager.run('sudo', 'systemctl', 'daemon-reload')
+            common.run('sudo', 'systemctl', 'daemon-reload')
         enabled = subprocess.run(['systemctl', 'is-enabled', '--quiet', name]).returncode == 0
         active = subprocess.run(['systemctl', 'is-active', '--quiet', name]).returncode == 0
         if not enabled or not active:
-            manager.run('sudo', 'systemctl', 'enable', '--now', name)
+            common.run('sudo', 'systemctl', 'enable', '--now', name)
         elif not created:
             # Manual terminal upgrades must load the new worker code too.
             # Do not stop a worker that is processing an existing web job.
@@ -424,8 +422,8 @@ def provision(args):
             if (queue / 'active.json').exists() or (queue / 'request.json').exists():
                 print('Online update: existing job is active; worker refresh deferred.')
             else:
-                manager.run('sudo', 'systemctl', 'restart', name)
-        manager.run('systemctl', 'is-active', '--quiet', name)
+                common.run('sudo', 'systemctl', 'restart', name)
+        common.run('systemctl', 'is-active', '--quiet', name)
         status = Path(command[command.index('--settings-dir') + 1]) / 'online-update/status.json'
         for _ in range(15):
             try:
@@ -440,8 +438,8 @@ def provision(args):
                 pass
             time.sleep(1)
         else:
-            raise manager.InstallError('Updater started but did not produce a fresh heartbeat')
-    except (OSError, subprocess.SubprocessError, manager.InstallError):
+            raise common.InstallError('Updater started but did not produce a fresh heartbeat')
+    except (OSError, subprocess.SubprocessError, common.InstallError):
         if created:
             subprocess.run(['sudo', 'systemctl', 'disable', '--now', name], check=False)
             subprocess.run(['sudo', 'rm', '--', str(unit)], check=False)
@@ -458,20 +456,20 @@ def disable(args):
     if args.mode == 'source':
         if not args.systemd:
             return
-        name = unit_name('source', manager.detect_host(args.host), args.systemd)
+        name = unit_name('source', host_env.detect_host(args.host), args.systemd)
     else:
-        path, _cmd, service, _config = manager.compose_base(args)
+        path, _cmd, service, _config = docker_install.compose_base(args)
         name = unit_name('docker', path, service)
     unit = Path('/etc/systemd/system') / name
     if not unit.exists() and not unit.is_symlink():
         return
-    manager.require(
+    common.require(
         not unit.is_symlink()
         and unit.stat().st_uid == 0
         and unit.read_text().startswith(MARK + '\n'),
         'Existing custom updater unit preserved',
     )
-    manager.run('sudo', 'systemctl', 'disable', '--now', name)
+    common.run('sudo', 'systemctl', 'disable', '--now', name)
     print('Online update: service disabled:', name)
     if args.mode == 'source':
         user = pwd.getpwuid(os.getuid()).pw_name
@@ -485,8 +483,8 @@ def disable(args):
             and policy.exists()
             and not policy.is_symlink()
             and policy.stat().st_uid == 0
-            and manager.run('sudo', 'cat', policy, capture=True)
+            and common.run('sudo', 'cat', policy, capture=True)
             == permission_rule(user, binary, args.systemd)
         ):
-            manager.run('sudo', 'rm', '--', policy)
+            common.run('sudo', 'rm', '--', policy)
             print('Online update: removed installer-owned stop/start authorization')

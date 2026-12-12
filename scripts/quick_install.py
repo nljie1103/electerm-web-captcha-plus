@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-import install as manager
+from manager import common, deploy, docker_install, host_env
 
 COMPOSE_NAMES = ('compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml')
 OFFICIAL_TAG = '6.3.6'
@@ -21,13 +21,13 @@ def ask(tty, prompt, default=None):
     tty.flush()
     line = tty.readline()
     if not line:
-        raise manager.InstallError('Input closed; no automatic confirmation.')
+        raise common.InstallError('Input closed; no automatic confirmation.')
     return line.strip() or default or ''
 
 
 def confirm(tty, prompt):
     if ask(tty, prompt + ' (Y/n)', 'Y').lower() not in ('y', 'yes'):
-        raise manager.InstallError('Cancelled.')
+        raise common.InstallError('Cancelled.')
 
 
 def query_systemd(*args):
@@ -129,7 +129,7 @@ def source_candidates():
         for record in systemd_units().values()
         if record.get('WorkingDirectory', '').startswith('/')
     ]
-    return sorted({p.resolve() for p in (*locations, *discovered) if manager.host_ok(p)})
+    return sorted({p.resolve() for p in (*locations, *discovered) if host_env.host_ok(p)})
 
 
 def compose_candidates():
@@ -208,7 +208,7 @@ def choose_path(tty, candidates, label):
     if choice.isdecimal() and 1 <= int(choice) <= len(candidates):
         return candidates[int(choice) - 1]
     if not choice:
-        raise manager.InstallError('Specify a path.')
+        raise common.InstallError('Specify a path.')
     return Path(choice).expanduser().resolve()
 
 
@@ -230,7 +230,7 @@ def compose_project(path):
         if len(names) == 1:
             return names.pop()
         if len(names) > 1:
-            raise manager.InstallError(
+            raise common.InstallError(
                 'Multiple Compose projects use this file; specify --project-name explicitly.'
             )
     except (OSError, subprocess.SubprocessError, ValueError):
@@ -239,8 +239,8 @@ def compose_project(path):
 
 
 def create_new(tty):
-    manager.require(shutil.which('docker'), 'Install Docker Engine and Compose first.')
-    manager.run('docker', 'compose', 'version')
+    common.require(shutil.which('docker'), 'Install Docker Engine and Compose first.')
+    common.run('docker', 'compose', 'version')
     target = (
         Path(
             ask(
@@ -252,18 +252,18 @@ def create_new(tty):
         .expanduser()
         .absolute()
     )
-    manager.require(
+    common.require(
         not target.exists() and not target.is_symlink(),
         'New deployment directory must not exist; no existing files are overwritten.',
     )
     port = ask(tty, '本地监听端口 / Local port', '8082')
-    manager.require(port.isdecimal() and 1024 <= int(port) <= 65535, 'Port must be 1024–65535.')
+    common.require(port.isdecimal() and 1024 <= int(port) <= 65535, 'Port must be 1024–65535.')
     origin = ask(tty, 'HTTPS 反代域名（没有则留空） / HTTPS origin (optional)')
     if origin:
         from urllib.parse import urlsplit
 
         u = urlsplit(origin)
-        manager.require(
+        common.require(
             u.scheme == 'https'
             and u.hostname
             and not u.path
@@ -288,7 +288,7 @@ def create_new(tty):
     # A new project must not accidentally reuse a stopped project's named volume.
     project = 'electerm-captcha-' + secrets.token_hex(6)
     config.write_text(
-        'name: ' + project + '\n' + (manager.ROOT / 'examples/docker-compose.yml').read_text()
+        'name: ' + project + '\n' + (common.ROOT / 'examples/docker-compose.yml').read_text()
     )
     envfile = target / '.env'
     fd = os.open(envfile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -313,7 +313,7 @@ def create_new(tty):
     if tianai:
         args += ['--tianai']
     args += ['--online-update']
-    manager.run('bash', manager.ROOT / 'install.sh', *args)
+    common.run('bash', common.ROOT / 'install.sh', *args)
     tty.write(
         f'\n部署成功 / Deployed: {origin or f"http://127.0.0.1:{port}"}\n'
         f'管理员密码保存在 / Administrator password saved in: {envfile}\n'
@@ -323,10 +323,10 @@ def create_new(tty):
 
 def source_registered(host):
     dest = host.parent / 'electerm-web-captcha-plus-installed'
-    if not manager.managed(dest):
+    if not deploy.managed(dest):
         return False
     try:
-        return 'registration: managed' in manager.run(
+        return 'registration: managed' in common.run(
             'node', dest / 'scripts/manage-host.js', 'status', host, capture=True
         )
     except (OSError, subprocess.SubprocessError):
@@ -363,12 +363,13 @@ def compose_registered(path):
         override = home / 'compose.override.json'
         return (
             not home.is_symlink()
-            and manager.managed(dest)
+            and deploy.managed(dest)
             and not override.is_symlink()
             and override.is_file()
-            and json.loads(override.read_text()) == manager.compose_override(dest, eligible[0])
+            and json.loads(override.read_text())
+            == docker_install.compose_override(dest, eligible[0])
         )
-    except (manager.InstallError, OSError, subprocess.SubprocessError, ValueError):
+    except (common.InstallError, OSError, subprocess.SubprocessError, ValueError):
         return False
 
 
@@ -452,9 +453,9 @@ def wizard(tty):
             return
         if mode == '3':
             return create_new(tty)
-        manager.require(mode in ('1', '2'), 'Choose 1, 2, 3 or 0.')
+        common.require(mode in ('1', '2'), 'Choose 1, 2, 3 or 0.')
         action = ask(tty, '操作 / Action (install/upgrade/status/uninstall)', 'install')
-    manager.require(action in ('install', 'upgrade', 'status', 'uninstall'), 'Invalid action.')
+    common.require(action in ('install', 'upgrade', 'status', 'uninstall'), 'Invalid action.')
     if mode == '1':
         path = choose_path(tty, composes, 'Compose file')
         registered = compose_registered(path) if action == 'install' else action == 'upgrade'
@@ -499,7 +500,7 @@ def wizard(tty):
                 '自动继承已安装的天爱环境 / Preserve existing Tianai runtime automatically.\n'
             )
         args += ['--online-update']
-    manager.run('bash', manager.ROOT / 'install.sh', *args)
+    common.run('bash', common.ROOT / 'install.sh', *args)
 
 
 def main():
@@ -514,7 +515,7 @@ def main():
                 flush = writer.flush
 
             wizard(Terminal())
-    except (manager.InstallError, OSError, subprocess.CalledProcessError, ValueError) as exc:
+    except (common.InstallError, OSError, subprocess.CalledProcessError, ValueError) as exc:
         print('Quick setup:', exc, file=sys.stderr)
         print(
             'Use explicit install.sh source/docker arguments for non-interactive deployment.',

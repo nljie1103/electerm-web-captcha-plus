@@ -6,8 +6,8 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-import install as m
 import proxy_web as p
+from manager import common, systemd
 
 
 class WebRepairTests(unittest.TestCase):
@@ -18,9 +18,9 @@ class WebRepairTests(unittest.TestCase):
         self.assertNotIn('ALL=(ALL)', rule)
         for action in p.ACTIONS:
             self.assertIn(str(helper) + ' ' + action, rule)
-        with self.assertRaises(m.InstallError):
+        with self.assertRaises(common.InstallError):
             p.rule('fixture', Path('/tmp/helper'))
-        with self.assertRaises(m.InstallError):
+        with self.assertRaises(common.InstallError):
             p.rule('bad user', helper)
 
     def test_repair_worker_success_and_rollback_on_probe_failure(self):
@@ -51,9 +51,9 @@ class WebRepairTests(unittest.TestCase):
                     p, 'live_env', return_value=(path, original, parse(original), 5577)
                 ), patch.object(p, 'parse_env', side_effect=parse), patch.object(
                     p, 'helper_call'
-                ) as sudo, patch.object(m, 'SystemdControl') as control, patch.object(
-                    m, 'check_source_http'
-                ), patch.object(m, 'run', return_value='404' if fail else '204'):
+                ) as sudo, patch.object(systemd, 'SystemdControl') as control, patch.object(
+                    systemd, 'check_source_http'
+                ), patch.object(common, 'run', return_value='404' if fail else '204'):
                     progress = Mock()
                     if fail:
                         with self.assertRaises(p.JobError) as failure:
