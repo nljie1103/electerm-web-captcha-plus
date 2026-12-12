@@ -7,10 +7,10 @@ import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import common, deploy
+from . import common, deploy, host_compat
 
 MOUNT = '/opt/electerm-captcha-plus'
-DOCKER_HOST = '/app/electerm-web'
+DOCKER_HOST = host_compat.CONTAINER_HOST
 DATA = '/home/electerm/data'
 
 
@@ -186,7 +186,12 @@ def docker_preflight(cmd, name, service, path, override):
             stderr=subprocess.DEVNULL,
         ).returncode:
             common.run('docker', 'pull', image)
-    probe = """test "$(pwd)" = /app/electerm-web && test -f src/app/lib/browser-auth.js && grep -q getLoginExtension src/app/lib/extensions.js && test ! -e config.js && test ! -L config.js && node -e 'process.exit(+process.versions.node.split(".")[0]>=24?0:1)'"""
+    probe = (
+        f'test "$(pwd)" = {DOCKER_HOST} && test -f {host_compat.BROWSER_AUTH}'
+        f' && grep -q {host_compat.LOGIN_HOOK} {host_compat.EXTENSIONS}'
+        ' && test ! -e config.js && test ! -L config.js'
+        """ && node -e 'process.exit(+process.versions.node.split(".")[0]>=24?0:1)'"""
+    )
     common.run('docker', 'run', '--rm', '--entrypoint', 'sh', image, '-c', probe)
     return image, prior_mode
 

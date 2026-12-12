@@ -50,6 +50,10 @@ single source.
 - `docs/architecture.md` describes the module boundaries; update it with any
   change to them. Archived historical tools stay in `tools/legacy/` and are
   never run.
+- Anything relied on in Electerm Web beyond the extension contract (the
+  session cookie, the files that identify a host) is declared only in
+  `host-compat.js` and `scripts/manager/host_compat.py`, and
+  `test/host-compat.test.js` checks it against every pinned host.
 - Host-side Python packages (`scripts/manager/`, `scripts/proxy_repair/`)
   import modules, not their names (`common.run(...)`,
   `proxy_config.root_owned(...)`), so a test patches one place for every
