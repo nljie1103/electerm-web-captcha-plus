@@ -79,6 +79,7 @@ jobs:
         with:
           node-version: '24'
       - run: npm ci --include=dev
+      - run: npm ci --prefix tools/test
       - name: Prepare official host
         run: tools/ci/prepare-host.sh "$HOST_SHA" "$RUNNER_TEMP/host"
         env:
@@ -125,7 +126,8 @@ jobs:
           distribution: temurin
           java-version: '21'
       - run: npm ci --include=dev
-      - run: npx playwright install --with-deps chromium
+      - run: npm ci --prefix tools/test
+      - run: tools/test/node_modules/.bin/playwright install --with-deps chromium
       - name: Prepare and build official host
         run: tools/ci/prepare-host.sh "$HOST_F9BCA38" "$RUNNER_TEMP/host" --build
       - run: npm run test:browser

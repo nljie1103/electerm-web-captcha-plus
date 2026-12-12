@@ -1,6 +1,6 @@
 {
   "name": "electerm-web-captcha-plus",
-  "version": "0.7.8",
+  "version": "0.7.9",
   "private": true,
   "type": "module",
   "description": "Multi-provider CAPTCHA, email OTP and TOTP login extension for Electerm Web",
@@ -35,10 +35,8 @@
   },
   "devDependencies": {
     "esbuild": "0.28.1",
-    "playwright": "1.64.1",
     "react": "19.2.6",
-    "react-dom": "19.2.6",
-    "smtp-server": "^3.21.9"
+    "react-dom": "19.2.6"
   },
   "allowScripts": {
     "esbuild": true,

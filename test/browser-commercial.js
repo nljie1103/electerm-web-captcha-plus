@@ -1,8 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { build } from 'esbuild'
-import { chromium } from 'playwright'
 import { fileURLToPath } from 'node:url'
+import { requireTool } from './tools.js'
+
+const { chromium } = requireTool('playwright')
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 test('commercial widgets remain mounted throughout pending and successful server states', { timeout: 30000 }, async (t) => {

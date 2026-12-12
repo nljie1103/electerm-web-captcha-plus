@@ -5,10 +5,12 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { chromium } from 'playwright'
 import { Secret, TOTP } from 'otpauth'
 import { openMailbox } from './mailbox.js'
 import { host } from './host.js'
+import { requireTool } from './tools.js'
+
+const { chromium } = requireTool('playwright')
 
 // The sandboxed test frame runs out of process. A click dispatched in the same
 // frame as Playwright's automatic scroll can reach Chromium before the frame's

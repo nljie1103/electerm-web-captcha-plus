@@ -39,8 +39,9 @@ single source.
 - JavaScript follows `tools/lint/eslint.config.js` (ESLint with @stylistic:
   2-space indent, single quotes, no semicolons); Python follows `ruff.toml`
   (Ruff lint and format, Python 3.8 compatible). CI fails on any finding.
-  Lint tooling lives in `tools/lint/` with its own lockfile so host
-  installations never download it.
+  Lint tooling (`tools/lint/`) and test-only packages (`tools/test/`) have
+  their own lockfiles so host installations never download them; the root
+  `package.json` lists only what hosts need to run and build the extension.
 - Fix findings at the cause. Never disable a rule for a whole file to make
   it pass, except where `ruff.toml` documents why (the root helper keeps its
   layout until its next deliberate change).
@@ -122,6 +123,7 @@ Every release passes both stages. Stage A never substitutes for Stage B.
 docker run --rm -v "$PWD:/mnt:ro" -w /mnt koalaman/shellcheck:v0.12.0 --severity=warning $(git ls-files '*.sh')
 npm ci --include=dev && npm run build        # frontend build verification
 npm ci --prefix tools/lint && npm run lint   # ESLint
+npm ci --prefix tools/test                   # test-only packages (Playwright, SMTP server)
 docker run --rm -v "$PWD:/src:ro" -w /src ghcr.io/astral-sh/ruff:0.17.7 check --no-cache .
 docker run --rm -v "$PWD:/src:ro" -w /src ghcr.io/astral-sh/ruff:0.17.7 format --check --no-cache .
 python3 tools/check-release.py               # version consistency
