@@ -1,3 +1,4 @@
+import { logFailure } from '../failure-log.js'
 import { parseTianaiTypes } from './tianai-policy.js'
 const maxResponse = 2 * 1024 * 1024
 const validId = id => typeof id === 'string' && id.length > 0 && id.length <= 128 && !/[^A-Za-z0-9_:-]/.test(id)
@@ -66,7 +67,10 @@ export function createTianai(env, request = globalThis.fetch) {
       try {
         if (Buffer.byteLength(JSON.stringify(proof)) > 60 * 1024) return false
         return (await call('/verify', { id, data: proof }))?.ok === true
-      } catch { return false }
+      } catch (e) {
+        logFailure('captcha', 'tianai-unavailable', e)
+        return false
+      }
     }
   })
 }

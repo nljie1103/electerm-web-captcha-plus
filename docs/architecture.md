@@ -58,6 +58,7 @@ console (settings/native.js) ▶ appExtend ─▶ settings/routes.js
 |:---|:---|:---|
 | Policy, encrypted credentials, audit log, recovery-code digests, used TOTP steps | `settings.sqlite` in the settings directory (default `DB_PATH/captcha-plus`) | Directory 0700; secret fields AES-256-GCM with `settings.key`; never returned by ordinary API calls |
 | Challenges, receipts, rate limits | Process memory | Expire; a restart invalidates them |
+| Server failure log (`failure-log.js`) | The host process's standard error (systemd journal or container log) | One line per area and fixed code with the error's class and system code (`EACCES`, `ECONNREFUSED`), never its message or any value; repeats within a minute are counted, not printed |
 | Update and repair requests and status | `online-update/` in the settings directory | Private files exchanged with the update agent; the agent never executes paths or commands from them |
 | Repair plan | Root-owned plan file written once with administrator consent | Read only by the root helper |
 

@@ -1,5 +1,6 @@
 // Online update and proxy repair requests, handed to the host update agent.
 import { route } from './context.js'
+import { logFailure } from '../../failure-log.js'
 import { currentVersion } from '../updates.js'
 
 export function mountUpdates(app, ctx) {
@@ -7,7 +8,10 @@ export function mountUpdates(app, ctx) {
   app.get(route + '/api/update', ...protect, async (_req, res) => {
     try {
       res.json({ ...await checkRelease(), agent: updateQueue.status() })
-    } catch { res.status(503).json({ error: 'release-unavailable', currentVersion }) }
+    } catch (e) {
+      logFailure('updates', 'release-unavailable', e)
+      res.status(503).json({ error: 'release-unavailable', currentVersion })
+    }
   })
   app.get(route + '/api/update/status', ...protect, (_req, res) => res.json(updateQueue.status()))
   app.post(route + '/api/update/start', ...protect, reauthorize, proofLimit, async (req, res) => {
@@ -16,7 +20,10 @@ export function mountUpdates(app, ctx) {
       const release = await checkRelease()
       if (!release.updateAvailable || req.body.tag !== release.latest?.tag) return err(res, 409, 'no-stable-update')
       return res.status(202).json(updateQueue.enqueue(release.latest.tag))
-    } catch { return err(res, 503, 'update-unavailable-or-busy') }
+    } catch (e) {
+      logFailure('updates', 'update-unavailable-or-busy', e)
+      return err(res, 503, 'update-unavailable-or-busy')
+    }
   })
   app.post(route + '/api/proxy-repair/start', ...protect, reauthorize, proofLimit, (req, res) => {
     if (Object.keys(req.body).sort().join(',') !== 'backupConfirmed,directProxyConfirmed,password' || req.body.backupConfirmed !== true || req.body.directProxyConfirmed !== true) return err(res, 400, 'repair-confirmation-required')
@@ -26,6 +33,9 @@ export function mountUpdates(app, ctx) {
     if (runtime.ipStatus(req).currentIp) return err(res, 409, 'ip-already-verified')
     try {
       return res.status(202).json(updateQueue.enqueueRepair())
-    } catch { return err(res, 503, 'repair-unavailable-or-busy') }
+    } catch (e) {
+      logFailure('updates', 'repair-unavailable-or-busy', e)
+      return err(res, 503, 'repair-unavailable-or-busy')
+    }
   })
 }

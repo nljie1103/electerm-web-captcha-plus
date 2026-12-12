@@ -4,6 +4,7 @@ import { object, route, sessionBinding } from './context.js'
 import { parseCaptchaTypes } from '../../captcha/types.js'
 import { sendSmtpTest, smtpFailure } from '../../login/smtp.js'
 import { emailFields } from '../schema.js'
+import { logFailure } from '../../failure-log.js'
 import { openSecurityStore } from '../store.js'
 import { validateSettings } from '../validation.js'
 
@@ -55,7 +56,10 @@ export function mountTests(app, ctx) {
         try {
           s.recordAudit(success ? 'smtp-test-success' : 'smtp-test-failure', revision)
         } finally { s.close() }
-      } catch { /* The test result stands even if the audit entry cannot be written. */ }
+      } catch (e) {
+        // The test result stands even if the audit entry cannot be written.
+        logFailure('settings', 'audit-write-failed', e)
+      }
     }
   })
   // Tests run in a separate engine and cannot issue Electerm sessions.
