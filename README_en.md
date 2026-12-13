@@ -7,7 +7,7 @@
 Add CAPTCHA, multi-factor authentication and access controls
 to a self-hosted Electerm Web without replacing its terminal or patching its authentication source.
 
-[![Version](https://img.shields.io/badge/version-v0.8.1-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.8.1)
+[![Version](https://img.shields.io/badge/version-v0.8.2-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.8.2)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -69,7 +69,7 @@ Stable versions are published through GitHub Releases. Before every release, Git
 After reviewing and trusting the [bootstrap script](bootstrap.sh), paste this single command in your server terminal (curl required):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.1/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.2/bootstrap.sh | bash
 ```
 
 The script fetches a pinned version and discovers compatible source hosts and official Compose projects. A unique match is installed or upgraded directly; the menu appears only when detection is ambiguous. The installer first inspects read-only, then shows one complete plan (backups, restarts, Tianai, online update, permissions, web repair) and asks **once**; nothing changes before you confirm.
@@ -136,7 +136,8 @@ The default settings directory is `DB_PATH/captcha-plus`. A custom `CAPTCHA_SETT
 - Ordinary configuration responses omit secret values. Reauthenticated individual viewing is audited without values; display expires after 30 seconds, section changes or window blur. The clipboard is not automatically cleared.
 - Commercial CAPTCHA tests load vendor SDKs in an isolated sandbox without same-origin access; editing and saving continue without a reload. Verification is server-side; never use test keys for production protection.
 - Behind a reverse proxy without a trusted IP source, all visitors share the proxy address's CAPTCHA issuance allowance (8 a minute); after IP repair each real visitor address is counted separately.
-- Multi-instance deployment is not certified. Session revocation, continuous whitelist session IP validation and host backoff coordination require upstream support; see the [interface proposal](docs/host-extension-api.md).
+- Behind a reverse proxy, the official host's own login backoff counts every visitor as the proxy address, allowlisted administrators included; the extension cannot change that through the extension API. See the [known limitation](docs/install.md#known-limitation-the-hosts-login-backoff-behind-a-proxy) for what helps.
+- Multi-instance deployment is not certified. Session revocation and continuous whitelist session IP validation would need host support; see [possible host capabilities](docs/host-extension-api.md).
 - In a lockout, restrict external access and restore a known-good complete backup rather than deleting the key or database.
 
 ---

@@ -26,15 +26,6 @@ export function partComplete(part, answers) {
   return Object.hasOwn(answers, answerKey(part)) && !!answers[answerKey(part)] && typeof answers[answerKey(part)] === 'object'
 }
 
-export function captchaComplete(challenge, answers) {
-  const parts = captchaParts(challenge)
-  return parts.length > 0 && parts.every(part => partComplete(part, answers))
-}
-
-export function captchaPayload(challenge, answers) {
-  return challenge?.type === 'multiple' ? answers : answers[challenge?.answerKey || challenge?.type]
-}
-
 const tianaiNames = {
   SLIDER: ['Slider puzzle', '滑块拼图'],
   ROTATE: ['Rotation', '旋转验证'],

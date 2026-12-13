@@ -18,7 +18,7 @@ set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 repo=$(cd -- "$here/../../.." && pwd -P)
 scenario=${1:?usage: run.sh <scenario>|all}
-SCENARIOS='source-lifecycle nginx-repair helper-upgrade terminal-migration authorization-reuse nginx-repair-sudo-rs authorization-reuse-sudo-rs nginx-repair-panel nginx-repair-panel-sudo-rs docker-compose'
+SCENARIOS='source-lifecycle nginx-repair helper-upgrade terminal-migration authorization-reuse nginx-repair-sudo-rs authorization-reuse-sudo-rs nginx-repair-panel nginx-repair-panel-sudo-rs login-limiter docker-compose'
 containers=()
 
 cleanup() {
@@ -62,7 +62,7 @@ run_one() {
     *-panel-sudo-rs) in_container "${1%-panel-sudo-rs}" panel-ubuntu-26.04 ;;
     *-sudo-rs) in_container "${1%-sudo-rs}" ubuntu-26.04 ;;
     *-panel) in_container "${1%-panel}" panel ;;
-    source-lifecycle|nginx-repair|helper-upgrade|terminal-migration|authorization-reuse) in_container "$1" ;;
+    source-lifecycle|nginx-repair|helper-upgrade|terminal-migration|authorization-reuse|login-limiter) in_container "$1" ;;
     *) echo "unknown scenario: $1" >&2; exit 2 ;;
   esac
   echo "PASS integration $1"

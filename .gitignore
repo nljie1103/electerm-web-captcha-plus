@@ -1,14 +1,16 @@
+# Dependencies and local configuration
 node_modules/
 .env
-form.js
 
+# Bundles built at installation (npm run build)
+/form.js
+/settings/native.js
+/settings/isolated-test.js
+
+# Java runtime installed by npm run setup; Tianai JAR build output
 .runtime/
-settings/test-frame.js
+/services/tianai/target/
 
-settings/native.js
-settings/test-frame.css
-
+# Python bytecode
 __pycache__/
 *.pyc
-
-/settings/isolated-test.js

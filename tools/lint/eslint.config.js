@@ -17,8 +17,7 @@ export default [
       // Build outputs (see package.json "build").
       'form.js',
       'settings/native.js',
-      'settings/isolated-test.js',
-      'settings/test-frame.js'
+      'settings/isolated-test.js'
     ]
   },
   js.configs.recommended,

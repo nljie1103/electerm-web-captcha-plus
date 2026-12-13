@@ -7,7 +7,7 @@
 面向自托管 Electerm Web 的部署管理员，
 在保留官方终端与登录界面的同时，按需增加验证码、二次验证和访问防护。
 
-[![Version](https://img.shields.io/badge/version-v0.8.1-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.8.1)
+[![Version](https://img.shields.io/badge/version-v0.8.2-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.8.2)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -72,7 +72,7 @@
 确认信任本项目的 [安装脚本](bootstrap.sh) 后，在服务器终端复制以下一条命令（需要 curl）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.1/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.2/bootstrap.sh | bash
 ```
 
 自动下载固定版本、检测常见宿主路径和官方 Compose 项目；唯一匹配时直接安装或升级，存在歧义时才显示部署选择。执行前先只读检测，显示一份完整计划（备份、重启、天爱、在线更新、授权、网页修复），**只确认一次**；确认前不做任何更改：
@@ -139,7 +139,8 @@ node scripts/manage-host.js install /opt/electerm-web
 - 常规配置接口不返回密钥原值；查看单个隐藏字段必须重新验证管理员密码，并记录不含原值的审计。30 秒、切换栏目或窗口失焦时自动隐藏，剪贴板不会自动清空。
 - 商业验证码测试在无同源权限的独立沙箱中加载供应商 SDK，后台编辑及保存无需刷新。验证码由服务端核验，不能用测试密钥保护生产服务。
 - 反向代理部署未配置可信 IP 来源时，所有访客共用代理地址的验证码签发额度（每分钟 8 次）；完成 IP 修复后按真实访客地址分别计算。
-- 当前不保证多实例部署；会话撤销、白名单会话持续 IP 校验及宿主退避协调仍需官方接口支持，详见 [上游接口提案](docs/host-extension-api.md)。
+- 反向代理之后，官方宿主自带的登录退避把所有访客都算作代理地址，白名单管理员也不例外；扩展无法通过扩展接口改变这一点，应对方法见 [已知限制](docs/install.zh-CN.md#已知限制代理之后的宿主登录退避)。
+- 当前不保证多实例部署；会话撤销与白名单会话持续 IP 校验需要宿主支持，详见 [可能的宿主能力](docs/host-extension-api.md)。
 - 不要删除密钥或数据库来恢复登录；应先限制外部访问，从已知良好的完整备份恢复。
 
 ---

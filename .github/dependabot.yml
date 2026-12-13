@@ -1,0 +1,38 @@
+# Monthly update proposals, one grouped pull request per ecosystem and
+# directory. Pins stay pins: Dependabot replaces exact npm versions, action
+# SHAs (with their version comments) and image digests with newer ones.
+# Proposals are never merged as they are: the release gate's checks run on
+# them, and accepted changes are taken into the next release commit
+# (AGENTS.md). Maven updates change the committed Tianai JAR, so they also
+# need services/tianai/build-jar.sh and a new runtime/SHA256SUMS.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ['*']
+  - package-ecosystem: npm
+    directories: [/, /tools/lint, /tools/test]
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    groups:
+      npm:
+        patterns: ['*']
+  - package-ecosystem: maven
+    directory: /services/tianai
+    schedule:
+      interval: monthly
+    groups:
+      maven:
+        patterns: ['*']
+  - package-ecosystem: docker
+    directories: [/services/tianai, /tools/ci/integration]
+    schedule:
+      interval: monthly
+    groups:
+      images:
+        patterns: ['*']

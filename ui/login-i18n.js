@@ -116,15 +116,9 @@ const zh = {
 
 const LANGS = { en, zh }
 
-// Options for the top-right picker. Each label is written in its own language -
-// a picker that says "English" to someone who reads Chinese is no use.
-export const LOGIN_LANGS = [
-  { id: 'en', label: 'English' },
-  { id: 'zh', label: '中文' }
-]
-
-// Only the pre-login screens read this: once the config is in, the app's own
-// language setting takes over and this is not consulted again.
+// The host's pre-login language picker keeps the visitor's choice under this
+// key (src/client/simple-auth/login-i18n.js). Only the pre-login screens read
+// it: once the config is in, the app's own language setting takes over.
 const STORE_KEY = 'electermWebLoginLang'
 
 function stored() {
@@ -143,14 +137,6 @@ export function loginLang() {
   const set = store && store.config && store.config.language
   const lang = String(stored() || set || navigator.language || '')
   return /^zh/i.test(lang) ? 'zh' : 'en'
-}
-
-export function setLoginLang(lang) {
-  try {
-    window.localStorage.setItem(STORE_KEY, lang)
-  } catch (e) {
-    // choice just will not survive a reload
-  }
 }
 
 export function loginText(lang) {

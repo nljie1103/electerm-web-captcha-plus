@@ -115,6 +115,13 @@ limits:
   the README concise; version history belongs in GitHub Releases.
 - Never commit `node_modules`, `.env`, keys, databases, backups or build
   outputs.
+- Dependencies: `.github/dependabot.yml` opens grouped update proposals
+  monthly. They are never merged as they are and never auto-merged: an
+  accepted update goes into the next version's commit, pins stay exact (npm
+  versions, action SHAs, image digests), and every required check runs as
+  for any change. Packages that only build the bundles (esbuild, react,
+  react-dom, antd, altcha) are devDependencies and are pruned on hosts after
+  the build; `tools/check-licenses.py` still checks the bundled ones.
 
 ## Branches
 
@@ -154,7 +161,7 @@ npm ci --prefix tools/test                   # test-only packages (Playwright, S
 docker run --rm -v "$PWD:/src:ro" -w /src ghcr.io/astral-sh/ruff:0.17.7 check --no-cache .
 docker run --rm -v "$PWD:/src:ro" -w /src ghcr.io/astral-sh/ruff:0.17.7 format --check --no-cache .
 python3 tools/check-release.py               # version consistency
-python3 tools/check-licenses.py              # production dependency licenses
+python3 tools/check-licenses.py              # licenses of installed and bundled packages
 services/tianai/build-jar.sh --check         # bundled JAR reproduces from source
 npm test                                     # unit and regression (host f9bca38)
 ELECTERM_WEB_DIR=../hosts/0ea3040 npm test   # oldest supported host
@@ -170,7 +177,9 @@ machine's CPU and disk; running them together has produced a timeout that
 does not reproduce alone. Before starting a run, confirm no earlier one is
 still going (`pgrep -af 'integration/run.sh'`): two runs share log files and
 produce garbage. A failure seen under contention is still rerun alone and
-explained, never ignored. Keep `/data` below 90 % full.
+explained, never ignored. Keep `/data` below 90 % full, and check the root
+disk before Stage A: Docker lives there, it cannot be grown, and the
+integration containers need about 2 GB of it at their peak.
 
 ### Stage B: GitHub Actions
 

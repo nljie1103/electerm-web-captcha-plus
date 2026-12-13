@@ -36,10 +36,12 @@ original to this project (MIT).
 ## Installed and bundled at installation · 安装时安装与打包
 
 Installation runs `npm ci` and builds the login form and console with
-esbuild, so the following direct dependencies and their transitive
-dependencies end up in the installed extension and its bundles. They are not
-stored in this repository; their license files are installed with them in
-`node_modules`.
+esbuild. Of the packages below, altcha, antd, react and react-dom are
+bundled into the login form and console (esbuild keeps their legal comments)
+and then pruned with the other build-only packages; the others stay
+installed in the extension's `node_modules` with their license files. None
+of them is stored in this repository. `tools/check-licenses.py` checks the
+licenses of both groups and their transitive dependencies in CI.
 
 | Package | Version | License |
 |:---|:---|:---|
@@ -48,7 +50,7 @@ stored in this repository; their license files are installed with them in
 | nodemailer | 10.6.3 | MIT-0 |
 | otpauth | 9.6.0 | MIT |
 | qrcode | 1.5.4 | MIT |
-| react, react-dom (bundled into the console and login form) | 19.2.6 | MIT |
+| react, react-dom | 19.2.6 | MIT |
 | tencentcloud-sdk-nodejs-captcha | 4.1.347 | Apache-2.0 |
 | @napi-rs/canvas (optional) | 0.1.65 | MIT |
 | captcha-canvas (optional) | 3.4.0 | Apache-2.0 |

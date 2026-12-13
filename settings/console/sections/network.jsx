@@ -58,7 +58,7 @@ export default function NetworkSection() {
             </div>
           </div>
         ))}
-        <Alert type="warning" showIcon message={t('Global pause can also block legitimate new logins. Keep host recovery access.', '全局暂停也会阻止正常用户的新登录，请保留主机恢复权限。')} />
+        <Alert type="warning" showIcon message={t('The global pause also blocks legitimate new sign-ins, except from allowlisted addresses; only failures after a solved CAPTCHA count toward it. Keep host recovery access.', '全局暂停也会阻止正常用户的新登录（白名单地址除外），且只统计已完成验证码之后的失败。请保留主机恢复权限。')} />
       </section>
     </>
   )

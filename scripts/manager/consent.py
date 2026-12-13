@@ -19,6 +19,7 @@ from . import common
 
 SECTIONS = (
     ('detected', '检测结果 / Detected'),
+    ('caution', '注意 / Caution'),
     ('preserve', '保留不变 / Kept as is'),
     ('reuse', '沿用已有授权 / Existing permissions reused'),
     ('install', '安装 / To install'),
@@ -138,12 +139,6 @@ def accept(plan, assume_yes=False, tty=None):
         return False
     _accepted = plan
     return True
-
-
-def approve_all(plan):
-    """Accept a plan the caller already confirmed (the wizard, for a new deployment)."""
-    global _accepted
-    _accepted = plan
 
 
 def unattended():
