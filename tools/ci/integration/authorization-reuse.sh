@@ -3,7 +3,8 @@
 # across ordinary updates. An unattended upgrade (as the online updater runs
 # it) needs no terminal and leaves the root helper alone; the worker keeps
 # offering repair; a terminal upgrade asks once, reuses both permissions and
-# brings the helper up to this release.
+# brings the helper up to this release. A deployment user with passwordless
+# root is told so in the plan; its sudoers rule is left alone.
 # Run on Debian 12 (sudo.ws) and Ubuntu 26.04 (sudo-rs).
 set -euo pipefail
 . /it/lib.sh
@@ -61,3 +62,15 @@ log=$(with_tty y bash "$EXT_SRC/install.sh" source upgrade --host "$HOST_DIR" --
 expect_confirmations 1 "$log" 'second terminal upgrade'
 grep -q 'Web proxy repair: existing fixed authorization reused and verified' <<<"$log" || { echo "$log"; fail 'repair authorization not reused'; }
 pass 'repair reused and verified'
+
+step 'F18: passwordless root for the deployment user is stated, never changed'
+! grep -q '注意 / Caution' <<<"$log" || { echo "$log"; fail 'caution shown without broad sudo'; }
+rule=/etc/sudoers.d/zz-ci-unrestricted
+printf 'deployer ALL=(ALL) NOPASSWD: ALL\n' | admin tee "$rule" >/dev/null
+admin chmod 0440 "$rule"
+log=$(with_tty y bash "$EXT_SRC/install.sh" source upgrade --host "$HOST_DIR" --systemd electerm-web.service --online-update 2>&1) || { echo "$log"; fail 'upgrade with broad sudo failed'; }
+expect_confirmations 1 "$log" 'upgrade with broad sudo'
+grep -q 'the narrow permissions this installer grants add no isolation' <<<"$log" || { echo "$log"; fail 'broad sudo not stated in the plan'; }
+[ "$(admin cat "$rule")" = 'deployer ALL=(ALL) NOPASSWD: ALL' ] || fail 'the installer changed the rule'
+admin rm "$rule"
+pass 'stated in the plan, still one confirmation; the rule left as the administrator set it'

@@ -43,7 +43,11 @@ console (settings/native.js) ▶ appExtend ─▶ settings/routes.js
    TCP peer; a verified part yields a one-time receipt.
 2. `beforePassword` applies the login guard (temporary IP ban, global pause),
    then requires every configured part to have a valid, unused receipt. Only
-   then does the host check the password.
+   then does the host check the password. A request refused at that point
+   counts toward its address's ban but not toward the global pause, which an
+   allowlisted address is not held by (docs/install.md, Login protection).
+   The host's own backoff counts every refusal per TCP peer (known
+   limitation in docs/install.md).
 3. `verify` runs after a correct password. With email OTP or TOTP enabled it
    starts a second step; the host issues its session only when that step
    succeeds. A whitelisted address skips CAPTCHA and MFA but not the
@@ -87,9 +91,10 @@ The web process runs as the deployment user and never gains general sudo.
   queue, downloads only stable tagged releases of this repository and runs
   the installer from that release. Stopping and starting a source host uses
   sudoers entries for exactly those `systemctl` commands.
-- **Root helper.** `proxy-root.py` and `proxy_config.py` are copied once,
-  root-owned, with explicit consent in a terminal, and are never replaced by
-  web updates. They accept only `check`, `status`, `apply`, `rollback` and
+- **Root helper.** `proxy-root.py` and `proxy_config.py` are installed
+  root-owned with explicit consent in a terminal and updated only by a
+  terminal install or upgrade, within its one plan; web updates never
+  replace them. They accept only `check`, `status`, `apply`, `rollback` and
   `commit` against a fixed root-owned plan; `revoke` needs the administrator's
   own sudo. Before Nginx parses anything as root the helper verifies the
   whole include tree. Every change is journaled with backups and rollback.
@@ -98,6 +103,10 @@ The web process runs as the deployment user and never gains general sudo.
   it and require one terminal re-authorization per host. Digests of every
   released helper are recorded in `RELEASED_HELPERS` and checked by
   `tools/check-release.py`.
+- **Existing broad sudo.** When the deployment user can already run every
+  command as root without a password, the installer states in the plan that
+  the narrow grants add no isolation; it never changes the user's sudoers
+  rules (docs/install.md, Privileges of the deployment user).
 
 ## Compatibility
 
@@ -121,4 +130,7 @@ the required GitHub Actions checks (`tools/ci/required-checks.txt`). They
 cover unit and regression tests on both supported hosts, the installer with
 mocked system calls, a real Chromium with stubbed vendor SDKs, the real Java
 Tianai service, and real systemd, sudo, Nginx and Docker scenarios in
-disposable containers. See [AGENTS.md](../AGENTS.md) for the release gate.
+disposable containers. One of them, `login-limiter`, records how the official
+host's own login backoff behaves behind Nginx (a known limitation, not a
+behaviour of this extension). See [AGENTS.md](../AGENTS.md) for the release
+gate.

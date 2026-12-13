@@ -42,6 +42,30 @@ def sudo_listing_allows(listing, command):
     return decision
 
 
+def unrestricted_sudo():
+    """True when this user may run any command as root without a password.
+
+    Decided from the same `sudo -n -ll` listing as SystemdControl.no_password:
+    a passwordless rule for ALL (or for a shell) makes every process of this
+    user root-equivalent, whatever narrower rules the installer adds. False
+    when it cannot be determined: as root, without sudo, or when listing
+    needs a password (then no rule is passwordless for ALL either).
+    """
+    sudo = shutil.which('sudo')
+    if os.geteuid() == 0 or not sudo:
+        return False
+    result = subprocess.run(
+        [sudo, '-n', '-ll'],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        env={**os.environ, 'LC_ALL': 'C'},
+    )
+    return result.returncode == 0 and any(
+        sudo_listing_allows(result.stdout, shell) for shell in ('/bin/sh', '/usr/bin/sh')
+    )
+
+
 # Units whose stop and start this run performed with fresh, noninteractive sudo.
 _proven = {}
 

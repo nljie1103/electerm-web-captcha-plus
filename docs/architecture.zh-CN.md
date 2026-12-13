@@ -36,7 +36,7 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 ## 登录流程
 
 1. 登录表单向 `challenge` 请求已配置的各验证码部分。每部分在服务端生成，并绑定浏览器 Cookie 与 TCP 对端；通过验证后获得一次性回执。
-2. `beforePassword` 先执行登录防护（临时 IP 封禁、全局暂停），再要求每个已配置部分都有有效且未使用的回执，之后宿主才校验密码。
+2. `beforePassword` 先执行登录防护（临时 IP 封禁、全局暂停），再要求每个已配置部分都有有效且未使用的回执，之后宿主才校验密码。在这一步被拒绝的请求计入该地址的封禁，但不计入全局暂停；白名单地址不受全局暂停影响（见 docs/install.zh-CN.md 的“登录保护”）。宿主自带的退避按 TCP 对端统计所有拒绝（见该文档的已知限制）。
 3. 密码正确后执行 `verify`。启用邮箱 OTP 或 TOTP 时开始第二步，只有第二步通过宿主才签发会话。白名单地址跳过验证码与二次验证，但不跳过密码。
 4. 保存配置时先完整准备新策略再原子替换；旧策略下未完成的挑战、回执及第二步全部失效。已有宿主会话不会被撤销，因为会话归宿主管理（见 [host-extension-api.md](host-extension-api.md)）。
 
@@ -59,8 +59,9 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 网页进程以部署用户运行，永远不获得通用 sudo 权限。
 
 - **更新服务**：仅在安装器征得同意后安装，作为同一用户的 systemd 服务。只接受私有队列中的固定请求类型，只下载本仓库的正式版本标签，并运行该版本中的安装器。源码宿主的停启只通过精确授权这两条 `systemctl` 命令的 sudoers 规则完成。
-- **root 修复器**：`proxy-root.py` 与 `proxy_config.py` 经管理员在终端明确同意后一次性复制为 root 所有文件，网页更新永远不会替换它们。只接受针对固定 root 所有计划的 `check`、`status`、`apply`、`rollback` 与 `commit`；`revoke` 需要管理员本人的 sudo。Nginx 以 root 解析任何配置前，修复器先校验整个 include 树；每次变更都有事务日志、备份与回滚。
+- **root 修复器**：`proxy-root.py` 与 `proxy_config.py` 经管理员在终端明确同意后安装为 root 所有文件，只在终端安装或升级的同一份计划中更新，网页更新永远不会替换它们。只接受针对固定 root 所有计划的 `check`、`status`、`apply`、`rollback` 与 `commit`；`revoke` 需要管理员本人的 sudo。Nginx 以 root 解析任何配置前，修复器先校验整个 include 树；每次变更都有事务日志、备份与回滚。
 - **协议版本**：两个修复器文件中的 `PROTOCOL` 标识接口版本。兼容改动保持不变；安全修复或接口变化会递增，每台主机需要在终端重新授权一次。每个已发布修复器的摘要记录在 `RELEASED_HELPERS` 中，由 `tools/check-release.py` 校验。
+- **已有的宽泛 sudo**：部署用户本已可免密码以 root 运行任意命令时，安装器在计划中说明有限授权不会增加隔离，并且从不修改该用户的 sudoers 规则（见 docs/install.zh-CN.md 的“部署用户的权限”）。
 
 ## 兼容性
 
@@ -76,4 +77,4 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 
 ## 测试
 
-每个版本都须通过两个阶段：开发机上的本地测试，以及 GitHub Actions 的全部必需检查（`tools/ci/required-checks.txt`）。覆盖两个支持宿主上的单元与回归测试、模拟系统调用的安装器测试、使用模拟厂商 SDK 的真实 Chromium、真实天爱 Java 服务，以及一次性容器中的真实 systemd、sudo、Nginx 与 Docker 场景。发布门禁见 [AGENTS.md](../AGENTS.md)。
+每个版本都须通过两个阶段：开发机上的本地测试，以及 GitHub Actions 的全部必需检查（`tools/ci/required-checks.txt`）。覆盖两个支持宿主上的单元与回归测试、模拟系统调用的安装器测试、使用模拟厂商 SDK 的真实 Chromium、真实天爱 Java 服务，以及一次性容器中的真实 systemd、sudo、Nginx 与 Docker 场景。其中 `login-limiter` 记录官方宿主自带登录退避在 Nginx 之后的行为（已知限制，并非本扩展的行为）。发布门禁见 [AGENTS.md](../AGENTS.md)。

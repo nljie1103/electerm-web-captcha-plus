@@ -12,6 +12,11 @@ export function loginGuardPolicy(env) {
 }
 // Process-local, bounded rolling windows. Reserve attempts before awaiting
 // authentication. Only actual HTTP 401 login failures consume failure quota.
+// Every failure counts toward its address's ban. Toward the global pause
+// count only failures that got past the CAPTCHA: a request without a solved
+// CAPTCHA costs nothing to send, so counting it would let anyone pause every
+// sign-in. An address on the allowlist, as verified by the trusted IP source,
+// is not held by the global pause; its own ban still applies.
 export function createLoginGuard(env, { clock = Date.now, audit = () => {} } = {}) {
   let policy = loginGuardPolicy(env)
   const ips = new Map()
@@ -40,10 +45,10 @@ export function createLoginGuard(env, { clock = Date.now, audit = () => {} } = {
     const pauseUntil = enabled('ENABLE_LOGIN_GLOBAL_PAUSE') ? globalUntil : 0
     return { ipUntil: ipUntil > now ? ipUntil : 0, globalUntil: pauseUntil > now ? pauseUntil : 0 }
   }
-  function admit(req, trustedIp) {
+  function admit(req, trustedIp, { allowlisted = false } = {}) {
     const now = clock()
     const ip = normalizeIp(trustedIp) || normalizeIp(req.socket?.remoteAddress) || 'unknown'
-    if (!enabled('ENABLE_LOGIN_IP_BAN') && !enabled('ENABLE_LOGIN_GLOBAL_PAUSE')) return { finish() {} }
+    if (!enabled('ENABLE_LOGIN_IP_BAN') && !enabled('ENABLE_LOGIN_GLOBAL_PAUSE')) return { finish() {}, captchaRejected() {} }
     prune(global, now)
     for (const [key, row] of ips) {
       prune(row.failures, now)
@@ -51,42 +56,50 @@ export function createLoginGuard(env, { clock = Date.now, audit = () => {} } = {
     }
     let row = ips.get(ip)
     const blocked = status(ip, now)
-    const until = Math.max(blocked.ipUntil, blocked.globalUntil)
-    if (until > now) return { retry: Math.max(1, Math.ceil((until - now) / 1000)), reason: blocked.globalUntil >= blocked.ipUntil ? 'global-login-paused' : 'ip-login-banned' }
+    const paused = allowlisted ? 0 : blocked.globalUntil
+    const until = Math.max(blocked.ipUntil, paused)
+    if (until > now) return { retry: Math.max(1, Math.ceil((until - now) / 1000)), reason: paused >= blocked.ipUntil ? 'global-login-paused' : 'ip-login-banned' }
     if ((!row && ips.size >= cap) || pending >= 128) return { retry: 1, reason: 'login-busy' }
     row ??= { failures: [], pending: 0, until: 0 }
     if (enabled('ENABLE_LOGIN_IP_BAN') && recent(row.failures, now, 'LOGIN_IP_WINDOW_SECONDS') + row.pending >= +policy.LOGIN_IP_FAILURE_LIMIT && row.pending) return { retry: 1, reason: 'login-busy' }
-    if (enabled('ENABLE_LOGIN_GLOBAL_PAUSE') && recent(global, now, 'LOGIN_GLOBAL_WINDOW_SECONDS') + pending >= +policy.LOGIN_GLOBAL_FAILURE_LIMIT && pending) return { retry: 1, reason: 'login-busy' }
+    if (!allowlisted && enabled('ENABLE_LOGIN_GLOBAL_PAUSE') && recent(global, now, 'LOGIN_GLOBAL_WINDOW_SECONDS') + pending >= +policy.LOGIN_GLOBAL_FAILURE_LIMIT && pending) return { retry: 1, reason: 'login-busy' }
     ips.set(ip, row)
     row.pending++
     pending++
     let finished = false
-    return { finish(failed) {
-      if (finished) return
-      finished = true
-      row.pending--
-      pending--
-      const at = clock()
-      if (failed) {
-        prune(row.failures, at)
-        prune(global, at)
-        row.failures.push(at)
-        global.push(at)
-        if (row.failures.length > 100) row.failures.shift()
-        if (global.length > 1000) global.shift()
-        if (enabled('ENABLE_LOGIN_IP_BAN') && row.until <= at && recent(row.failures, at, 'LOGIN_IP_WINDOW_SECONDS') >= +policy.LOGIN_IP_FAILURE_LIMIT) {
-          row.until = at + seconds('LOGIN_IP_BAN_SECONDS')
-          row.failures.length = 0
-          emit('login-ip-ban')
+    let beforeCaptcha = false
+    return {
+      // The request was refused before its CAPTCHA was solved.
+      captchaRejected() { beforeCaptcha = true },
+      finish(failed) {
+        if (finished) return
+        finished = true
+        row.pending--
+        pending--
+        const at = clock()
+        if (failed) {
+          prune(row.failures, at)
+          row.failures.push(at)
+          if (row.failures.length > 100) row.failures.shift()
+          if (enabled('ENABLE_LOGIN_IP_BAN') && row.until <= at && recent(row.failures, at, 'LOGIN_IP_WINDOW_SECONDS') >= +policy.LOGIN_IP_FAILURE_LIMIT) {
+            row.until = at + seconds('LOGIN_IP_BAN_SECONDS')
+            row.failures.length = 0
+            emit('login-ip-ban')
+          }
         }
-        if (enabled('ENABLE_LOGIN_GLOBAL_PAUSE') && globalUntil <= at && recent(global, at, 'LOGIN_GLOBAL_WINDOW_SECONDS') >= +policy.LOGIN_GLOBAL_FAILURE_LIMIT) {
-          globalUntil = at + seconds('LOGIN_GLOBAL_PAUSE_SECONDS')
-          global.length = 0
-          emit('login-global-pause')
+        if (failed && !beforeCaptcha) {
+          prune(global, at)
+          global.push(at)
+          if (global.length > 1000) global.shift()
+          if (enabled('ENABLE_LOGIN_GLOBAL_PAUSE') && globalUntil <= at && recent(global, at, 'LOGIN_GLOBAL_WINDOW_SECONDS') >= +policy.LOGIN_GLOBAL_FAILURE_LIMIT) {
+            globalUntil = at + seconds('LOGIN_GLOBAL_PAUSE_SECONDS')
+            global.length = 0
+            emit('login-global-pause')
+          }
         }
+        if (!row.pending && !row.failures.length && row.until <= at) ips.delete(ip)
       }
-      if (!row.pending && !row.failures.length && row.until <= at) ips.delete(ip)
-    } }
+    }
   }
   return { configure, admit, status }
 }

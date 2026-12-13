@@ -3,7 +3,7 @@
 For a built Electerm Web with the official login extension API. Linux/macOS with Bash, Python 3, Git and tar are required. Source mode requires Node.js 24+ and npm; Docker mode uses Node inside the official image and requires Docker Engine, a compatible Compose v2+ CLI and Docker permissions. The installer does not install OS packages or elevate the build process. Managing systemd services may request sudo authorization.
 
 ```bash
-git clone --branch v0.8.1 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
+git clone --branch v0.8.2 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
 cd electerm-web-captcha-plus
 ```
 
@@ -34,7 +34,7 @@ Advanced options leave a capability out: omit `--online-update` (no online updat
 Back up existing host data and keys first. Review and trust [bootstrap.sh](../bootstrap.sh). Run in an interactive terminal with curl, Git, Python 3, Bash and tar:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.1/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.2/bootstrap.sh | bash
 ```
 
 A uniquely detected compatible source host or official Compose project is used directly: a registered extension is upgraded, otherwise it is installed (with Tianai Java and online update). The installer then shows the run's single plan and asks once. You choose only when detection is ambiguous (several deployments, no unique systemd service) or for a new Docker deployment, whose directory, port and HTTPS origin you enter before its single plan; nothing is created before you confirm, and a failed new deployment removes everything it created. For status, uninstall or to leave a capability out, use the explicit commands below. A new deployment binds to localhost by default and stores a generated administrator password in a mode-0600 .env file. Use an HTTPS proxy for remote access. No OS dependency installation is performed.
@@ -42,7 +42,7 @@ A uniquely detected compatible source host or official Compose project is used d
 Explicit arguments run the same single-plan flow. Without a terminal, add `--yes` to accept the plan, after backup:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.1/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml --yes
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.2/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml --yes
 ```
 
 ## Existing source host
@@ -65,7 +65,7 @@ The default installation directory is electerm-web-captcha-plus-installed beside
 
 ```bash
 ./install.sh source status --host /opt/electerm-web
-./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.8.1
+./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.8.2
 ./install.sh source uninstall --host /opt/electerm-web --stopped
 ```
 
@@ -93,7 +93,7 @@ Otherwise a recreated container will not load the extension. Do not use the over
 
 ```bash
 ./install.sh docker status --compose-file /opt/electerm/docker-compose.yml
-./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.8.1
+./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.8.2
 ./install.sh docker uninstall --compose-file /opt/electerm/docker-compose.yml
 ```
 
@@ -148,7 +148,7 @@ For an unverified client IP, a supported local Nginx/systemd source host can be 
 
 If you upgraded online or skipped authorization, provision it once on the host (substitute your hostname):
 
-    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.1/bootstrap.sh | bash -s -- source authorize-repair --domain login.example.com
+    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.2/bootstrap.sh | bash -s -- source authorize-repair --domain login.example.com
 
 The host worker shares the exclusive update queue. The browser can submit only a fixed repair action; the domain, Nginx binary and site are pinned in a root-owned helper and plan. Authorization permits only the helper's five exact operations (check, status, apply, rollback, commit), not general sudo commands. Before Nginx parses anything as root, the helper verifies that every file and directory the running configuration loads (includes, modules and Lua code) is root-owned and not writable by group or others, and afterwards that `nginx -T` loaded exactly those files; otherwise it changes nothing and the console shows the reason. Inline Lua blocks, embedded Perl and wildcard include directories cannot be verified this way and need manual repair. A restart may interrupt the session; sign in again for the result. If the host worker stops in the middle of a repair (crash, reboot or power loss), it undoes that repair when it starts again: the site and .env are restored only if they still hold exactly what the repair wrote, and the console reports the recovery. Web updates never replace the privileged helper.
 
@@ -156,14 +156,14 @@ The host worker shares the exclusive update queue. The browser can submit only a
 
 **Removing web repair.** Uninstalling with the designated systemd service, or running
 
-    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.1/bootstrap.sh | bash -s -- source revoke-repair
+    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.2/bootstrap.sh | bash -s -- source revoke-repair
 
 removes the passwordless rule first, then, with your own sudo, restores the Nginx site, deletes the private include, helper, plan and backups, and removes the proxy keys from .env if they still hold the authorized values. A site edited since the repair is left unchanged for manual recovery. A later install asks for authorization again.
 
 To run a repair from the host terminal instead of the console, use:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.1/bootstrap.sh | bash -s -- source repair-ip
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.2/bootstrap.sh | bash -s -- source repair-ip
 ```
 
 It runs the same job as Repair now, through the same root helper, with your own sudo, after showing its plan and asking once. On a host without a helper it first installs one for the inferred site (in the same plan) but grants no passwordless rule, so the console's Repair now stays unavailable until authorize-repair. Add `--domain login.example.com` only when several sites match.
@@ -185,3 +185,39 @@ Supported Nginx arrangements:
 - **BT/aaPanel reverse-proxy files**: a site whose `location /` lives in /www/server/panel/vhost/nginx/proxy/SITE/*.conf, included from the site's server block, as the panel's reverse-proxy feature writes it. Within that location, `if` blocks are accepted only when they contain nothing but `set`, `expires` or `add_header`. The change is written to the file that holds the location, with the same backup and rollback.
 
 In every case the running master must not use `-p`, and may use `-c` only with the binary's compiled configuration file. It creates an independent private proxy proof, verifies the actual HTTPS forwarding path, and attempts rollback on failure. It never automatically adds an IP or enables the whitelist and never grants web-side system permissions. CDN/multi-hop, Docker, other unrecognized config paths and complex real-IP/header inheritance require manual review. Never whitelist a shared proxy address. Legacy manual trusted-proxy mode still requires one overwritten X-Forwarded-For value from an exact configured peer. When PLUS_TRUSTED_PROXY_TOKEN is set, a single private X-Electerm-Proxy-Token and X-Electerm-Client-IP are required instead; keep the token private.
+
+## Login protection
+
+Each kind of sign-in request has its own limit; none replaces the host password.
+
+| Request | Limited by |
+|:---|:---|
+| Getting a CAPTCHA | the extension's issuance limit per verified client and a global budget |
+| Solving one CAPTCHA part | challenges expire and are bound to the browser; replacing a part counts as a new issuance |
+| Signing in without a solved CAPTCHA | the address's ban (when enabled) and the host's backoff (below) |
+| Wrong password, or a wrong email or TOTP code | the address's ban, the global pause (both when enabled) and the host's backoff |
+
+- **Address ban** (`ENABLE_LOGIN_IP_BAN`): too many failures from one address within the window ban that address, allowlisted or not.
+- **Global pause** (`ENABLE_LOGIN_GLOBAL_PAUSE`): too many failures from all addresses within the window pause every sign-in. Only failures after a solved CAPTCHA count, since a request without one costs nothing to send. An address on the IP allowlist, as verified by the trusted IP source, is not held by the pause; it still needs the password, and its own ban still applies. Forwarding headers from outside the trusted proxy never count as the allowlisted address.
+
+## Known limitation: the host's login backoff behind a proxy
+
+The official host keeps its own sign-in backoff (`src/app/lib/browser-auth.js`, unchanged from 2026-11-25 to at least 6.5.8, commit ac354c7, including the pinned f9bca38 and 0ea3040). It counts failures per TCP peer: after 5 failures within 15 minutes it answers 429 for 1 s, doubling up to 60 s.
+
+- Exposed directly, each client has its own budget.
+- Behind Nginx every visitor reaches the host from 127.0.0.1 and shares one budget. Failures from anyone, including requests the extension refuses because no CAPTCHA was solved, hold everyone, allowlisted administrators too, and one failure a minute keeps the backoff at 60 s. The `login-limiter` integration scenario reproduces this with the official host, Nginx and the extension.
+- The extension cannot change this: the host counts any refusal before the password, and the extension does not patch the host. A complete fix needs the host to key its backoff on the verified client address.
+
+What helps until then:
+
+1. Where administrators sign in from known networks, restrict the site in Nginx (`allow`/`deny`) or put it behind a VPN or an access gateway. This is the only complete protection.
+2. To recover, restart the service (`sudo systemctl restart electerm-web.service`). This clears the backoff and signs everyone out.
+3. Watch the host log: a burst of `Login failed from 127.0.0.1` lines behind a proxy means somebody is filling the shared budget.
+
+## Privileges of the deployment user
+
+Electerm Web, its local terminal when enabled and the online-update worker run as the deployment user. The installer adds only passwordless stop and start of the one service unit and the root helper's fixed operations.
+
+When that user can already run every command as root without a password (cloud images often create `/etc/sudoers.d/90-cloud-init-users` with `NOPASSWD:ALL`), the plan says so under **Caution**: anything running as that user is then equivalent to root, and the narrow grants add no isolation. The installer never edits or removes such a rule.
+
+For stronger isolation, remove the passwordless rule and keep sudo with a password for administration, keep `DISABLE_LOCAL_TERMINAL=1` unless you need the local terminal, and enable TOTP. Running Electerm Web as a separate service user is not managed by the installer: it grants its permissions to the user who runs it, so such a layout is a manual deployment that needs its own review.

@@ -123,7 +123,7 @@ export function createExtension(env = process.env, options) {
             async beforePassword(req, signal) {
               const policy = current
               const res = req.res
-              const attempt = guard.admit(req, ipSource.resolve(req))
+              const attempt = guard.admit(req, ipSource.resolve(req), { allowlisted: !!policy.whitelist.matches(req) })
               if (attempt.retry) {
                 res.set('Retry-After', String(attempt.retry)).status(429).json({ error: attempt.reason })
                 return false
@@ -150,7 +150,7 @@ export function createExtension(env = process.env, options) {
                 : await mfa.verifyCaptcha(req, Date.now(), browserKey(req))
               if (req.body?.challengeId !== undefined && !ready) {
                 res.status(401).json({ error: 'mfa-expired' })
-              }
+              } else if (!ready) attempt.captchaRejected()
               return ready === true && current === policy && !signal?.aborted
             },
             verify(req, res, signal) {

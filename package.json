@@ -1,6 +1,6 @@
 {
   "name": "electerm-web-captcha-plus",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "private": true,
   "type": "module",
   "description": "Multi-provider CAPTCHA, email OTP and TOTP login extension for Electerm Web",
@@ -19,9 +19,7 @@
     "test:installer": "python3 -m unittest discover -s test -p 'test_*.py'"
   },
   "dependencies": {
-    "altcha": "3.8.0",
     "altcha-lib": "2.10.0",
-    "antd": "6.5.1",
     "nodemailer": "10.6.3",
     "otpauth": "9.6.0",
     "qrcode": "1.5.4",
@@ -34,6 +32,8 @@
     "skia-canvas": "4.0.2"
   },
   "devDependencies": {
+    "altcha": "3.8.0",
+    "antd": "6.5.1",
     "esbuild": "0.28.1",
     "react": "19.2.6",
     "react-dom": "19.2.6"

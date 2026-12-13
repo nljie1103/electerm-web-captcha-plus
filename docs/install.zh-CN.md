@@ -7,7 +7,7 @@
 先备份现有宿主数据与密钥，确认信任 [bootstrap.sh](../bootstrap.sh)。在有交互终端且已安装 curl、Git、Python 3、Bash、tar 的服务器上执行：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.1/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.2/bootstrap.sh | bash
 ```
 
 唯一识别到官方 Compose 或源码宿主时直接使用：扩展已注册则升级，否则安装（含天爱 Java 与在线更新）。随后显示本次运行的一份完整计划，只确认一次。只有检测结果不唯一（多个部署、找不到唯一的 systemd 服务）时才需要选择；全新 Docker 部署需填写目录、端口和 HTTPS 域名，再显示一份计划并确认一次，确认前不创建任何文件，部署失败时删除本次创建的全部内容。查看状态、卸载或排除某项功能请使用下文的显式命令。全新部署默认只监听本机，随机管理员密码保存在权限 0600 的 .env 文件中；需要远程访问时配置 HTTPS 反向代理。脚本不会安装系统依赖，也不会以 root 运行构建。
@@ -15,7 +15,7 @@ curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus
 显式参数执行同样的单一计划流程。没有交互终端时，备份后加 `--yes` 接受计划，例如标准 Compose 安装：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.1/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml --yes
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.2/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml --yes
 ```
 
 ## 一份计划，一次确认
@@ -41,7 +41,7 @@ curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus
 ## 下载安装管理器
 
 ```bash
-git clone --branch v0.8.1 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
+git clone --branch v0.8.2 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
 cd electerm-web-captcha-plus
 ```
 
@@ -67,7 +67,7 @@ cd electerm-web-captcha-plus
 
 ```bash
 ./install.sh source status --host /opt/electerm-web
-./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.8.1
+./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.8.2
 ./install.sh source uninstall --host /opt/electerm-web --stopped
 ```
 
@@ -95,7 +95,7 @@ docker compose -f docker-compose.yml -f .captcha-plus-electerm-web/compose.overr
 
 ```bash
 ./install.sh docker status --compose-file /opt/electerm/docker-compose.yml
-./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.8.1
+./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.8.2
 ./install.sh docker uninstall --compose-file /opt/electerm/docker-compose.yml
 ```
 
@@ -150,7 +150,7 @@ chmod 600 /opt/electerm/.env
 
 如果通过网页升级，或者之前跳过了授权，在宿主补做一次授权（替换为实际域名）：
 
-    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.1/bootstrap.sh | bash -s -- source authorize-repair --domain login.example.com
+    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.2/bootstrap.sh | bash -s -- source authorize-repair --domain login.example.com
 
 独立宿主任务进程与在线更新共享独占任务队列。网页只能请求固定修复动作，不传入域名、命令或文件路径；已授权站点及 Nginx 路由固定在 root 所有的专用程序和计划文件中。仅允许该程序的 check/status/apply/rollback/commit 五种固定操作，不授予通用 sudo 权限。专用程序在 Nginx 以 root 解析任何配置之前，先确认运行中配置加载的每个文件和目录（include、模块与 Lua 代码）都归 root 所有且组和其他用户不可写，事后再确认 `nginx -T` 加载的正是这些文件；否则不做任何修改，并在控制台显示原因。内联 Lua 块、嵌入式 Perl 和通配目录的 include 无法这样校验，需手动修复。修复期间网页可能暂时断开，若会话失效需重新登录。宿主任务进程若在修复中途停止（崩溃、重启或断电），再次启动时会撤销该次修复：仅当站点与 .env 仍是本次修复写入的内容时才恢复，并在控制台提示已恢复。系统级修复器不随网页在线升级替换。
 
@@ -158,14 +158,14 @@ chmod 600 /opt/electerm/.env
 
 **撤销网页修复。** 按指定 systemd 服务卸载，或运行
 
-    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.1/bootstrap.sh | bash -s -- source revoke-repair
+    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.2/bootstrap.sh | bash -s -- source revoke-repair
 
 会先删除免密规则，再使用你自己的 sudo 恢复 Nginx 站点，删除私有 include、修复器、计划文件和备份；若 .env 中的代理配置仍是授权时的值，一并删除。修复后被修改过的站点保持原样，以便手动恢复。之后重新安装时会再次请求授权。
 
 也可以在宿主终端执行修复，而不经过控制台：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.1/bootstrap.sh | bash -s -- source repair-ip
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.2/bootstrap.sh | bash -s -- source repair-ip
 ```
 
 它与「立即修复」执行同一任务、使用同一 root 修复器，显示计划并确认一次后以你本人的 sudo 运行。主机尚无修复器时，先为推断出的站点安装（包含在同一计划中），但不授予免密规则，因此控制台的「立即修复」在运行 authorize-repair 之前仍不可用。仅当存在多个候选站点时才需加 `--domain login.example.com`。
@@ -189,3 +189,39 @@ curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus
 各种方式下，运行中的 master 都不得使用 `-p`，`-c` 只能指向程序编译时的配置文件。命令先识别路由并明确确认，再备份 .env 与 Nginx 配置，配置专用 IP 头和随机私有代理校验值，验证 Nginx 语法、重载 Nginx、重启指定 Electerm 服务，并从独立 loopback 地址实际通过 HTTPS 验证伪造头被覆盖。失败时尝试恢复配置。不会自动打开白名单或添加任何 IP，也不向网页进程授予系统权限。
 
 成功后刷新控制台，对照自身公网出口地址确认“当前可信 IP”，再添加当前 IP、启用白名单并保存。域名并不证明访客地址。如果有 Cloudflare/CDN、远程代理、多个代理层、Docker、其他未经识别的 Nginx 配置路径、继承头部或复杂 real-IP 设置，自动修复会拒绝或不适用，需管理员核实每一跳。不要将 CDN 或共享代理的地址加入白名单。手动方式仍可设置 PLUS_LOGIN_IP_SOURCE=trusted-proxy 和精确的 PLUS_TRUSTED_PROXY_IPS，前提是可信代理覆盖而非追加单值 X-Forwarded-For；若设置 PLUS_TRUSTED_PROXY_TOKEN，则改为严格核验专用 X-Electerm-Proxy-Token 与单值 X-Electerm-Client-IP。私有校验值必须由宿主和代理安全保存，不得输出给网页或用户端。
+
+## 登录保护
+
+各类登录请求各有限制，均不替代宿主密码。
+
+| 请求 | 限制 |
+|:---|:---|
+| 获取验证码 | 扩展按已验证客户端的签发限制和全局预算 |
+| 完成单个验证码步骤 | 挑战有有效期且绑定浏览器；更换某一步骤按一次新签发计算 |
+| 未完成验证码即登录 | 地址封禁（启用时）与宿主自身的退避（见下文） |
+| 密码错误，或邮件、TOTP 验证码错误 | 地址封禁、全局暂停（均在启用时）与宿主自身的退避 |
+
+- **地址封禁**（`ENABLE_LOGIN_IP_BAN`）：同一地址在时间窗内失败过多即被封禁，是否在白名单中都一样。
+- **全局暂停**（`ENABLE_LOGIN_GLOBAL_PAUSE`）：所有地址在时间窗内失败过多即暂停全部登录。只统计已完成验证码之后的失败，因为未完成验证码的请求没有任何成本。经可信 IP 来源核实、位于 IP 白名单中的地址不受全局暂停影响，但仍须输入密码，其自身的地址封禁照常生效。可信代理之外的转发头永远不会被当作白名单地址。
+
+## 已知限制：代理之后的宿主登录退避
+
+官方宿主自带登录退避（`src/app/lib/browser-auth.js`，自 2026-11-25 至少到 6.5.8（提交 ac354c7）未变，包括固定的 f9bca38 与 0ea3040）。它按 TCP 对端地址统计失败：15 分钟内失败 5 次后返回 429，先等待 1 秒，逐次翻倍，最多 60 秒。
+
+- 直接对外提供服务时，每个客户端各有独立额度。
+- 位于 Nginx 之后时，所有访问者都从 127.0.0.1 到达宿主，共用同一额度。任何人的失败（包括扩展因未完成验证码而拒绝的请求）都会让所有人等待，白名单管理员也不例外；每分钟一次失败即可让退避保持在 60 秒。集成场景 `login-limiter` 用官方宿主、Nginx 与本扩展复现了这一行为。
+- 扩展无法改变这一点：宿主会统计密码之前的任何拒绝，而扩展不修改宿主代码。彻底解决需要宿主按已验证的客户端地址统计退避。
+
+在此之前可以：
+
+1. 管理员从固定网络登录时，在 Nginx 中限制访问（`allow`/`deny`），或置于 VPN、访问网关之后。这是唯一完整的防护。
+2. 需要恢复时重启服务（`sudo systemctl restart electerm-web.service`），这会清除退避，并使所有人退出登录。
+3. 留意宿主日志：代理之后连续出现 `Login failed from 127.0.0.1`，说明有人在消耗共用额度。
+
+## 部署用户的权限
+
+Electerm Web、启用时的本地终端与在线更新工作进程都以部署用户运行。安装器只增加两项权限：免密码停止、启动这一个服务单元，以及 root 修复器的固定操作。
+
+如果该用户本已可以免密码以 root 运行任意命令（云镜像常会创建含 `NOPASSWD:ALL` 的 `/etc/sudoers.d/90-cloud-init-users`），计划会在 **注意 / Caution** 中说明：此时以该用户运行的一切都等同于 root，有限的授权不会增加隔离。安装器从不修改或删除这类规则。
+
+如需更强的隔离：移除免密码规则，保留需要密码的 sudo 用于管理；除非需要本地终端，保持 `DISABLE_LOCAL_TERMINAL=1`；并启用 TOTP。以独立服务用户运行 Electerm Web 不在安装器的管理范围内：安装器把权限授予运行它的用户，因此这种布局属于手动部署，需要单独评估。

@@ -5,11 +5,12 @@ run would do to a consent.Plan; install.py shows that plan once and runs it
 only after the administrator accepts it.
 """
 
+import getpass
 import json
 import os
 from pathlib import Path
 
-from . import common, deploy, host_env
+from . import common, deploy, host_env, systemd
 
 SAFETY = (
     '先暂存并构建新版本，切换前备份当前扩展与宿主注册；服务未通过健康检查则自动回滚 / '
@@ -53,6 +54,25 @@ def installed_version(destination):
     return deploy.version(destination) if deploy.managed(destination) else None
 
 
+UNRESTRICTED_SUDO = (
+    '{user} 可免密码以 root 身份运行任意命令，因此在此主机上，以该用户运行的一切（Electerm Web 进程、'
+    '启用时的本地终端、在线更新工作进程）都等同于 root，本安装器授予的有限权限不会增加隔离。'
+    '如需隔离，请移除该规则（例如 /etc/sudoers.d/90-cloud-init-users）或改用专用服务用户，'
+    '见 docs/install.zh-CN.md / '
+    '{user} can run any command as root without a password, so everything that runs as this user '
+    '(the Electerm Web process, its local terminal when enabled, the online-update worker) is '
+    'equivalent to root on this host; the narrow permissions this installer grants add no '
+    'isolation. To isolate it, remove that rule (for example /etc/sudoers.d/90-cloud-init-users) '
+    'or use a dedicated service user; see docs/install.md'
+)
+
+
+def privilege_caution(plan):
+    """State plainly when the deployment user already has passwordless root."""
+    if systemd.unrestricted_sudo():
+        plan.note('caution', UNRESTRICTED_SUDO.format(user=getpass.getuser()))
+
+
 def source(args, plan):
     """Plan the extension part of a source run; returns (host, destination, installed)."""
     host = host_env.detect_host(args.host)
@@ -88,6 +108,7 @@ def source(args, plan):
         'Installation directory exists and is not managed.',
     )
     host_env.check_source_auth(host, args.auth_configured)
+    privilege_caution(plan)
     version = target_version(args)
     plan.note(
         'detected',

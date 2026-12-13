@@ -9,7 +9,16 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from manager import common, deploy, docker_install, host_env, source_install, systemd
+from manager import (
+    common,
+    consent,
+    deploy,
+    docker_install,
+    host_env,
+    preflight,
+    source_install,
+    systemd,
+)
 
 # `sudo -n -ll` as printed by sudo.ws 1.9.13 (Debian 12) and sudo-rs 0.2.13
 # (Ubuntu 26.04) for an administrator with the installer's stop/start grant.
@@ -50,6 +59,15 @@ ADMIN_ENTRY = """
 Sudoers entry:
     RunAsUsers: ALL
     RunAsGroups: ALL
+    Commands:
+\tALL
+"""
+# A cloud image's default rule for its first user (NOPASSWD: ALL).
+UNRESTRICTED_ENTRY = """User deployer may run the following commands on host:
+
+Sudoers entry:
+    RunAsUsers: ALL
+    Options: !authenticate
     Commands:
 \tALL
 """
@@ -191,6 +209,37 @@ class InstallTests(unittest.TestCase):
         wildcard = SUDO_RS_LISTING.replace('\t' + stop, '\t/usr/bin/systemctl *')
         self.assertFalse(systemd.sudo_listing_allows(wildcard, stop))
         self.assertFalse(systemd.sudo_listing_allows('', stop))
+
+    def test_unrestricted_passwordless_sudo_is_detected(self):
+        cases = (
+            ('passwordless ALL', 0, UNRESTRICTED_ENTRY, True),
+            ('passwordless ALL, later password rule', 0, UNRESTRICTED_ENTRY + ADMIN_ENTRY, False),
+            ('narrow grants only, sudo.ws', 0, SUDO_WS_LISTING, False),
+            ('narrow grants only, sudo-rs', 0, SUDO_RS_LISTING, False),
+            ('listing needs a password', 1, '', False),
+        )
+        for name, code, listing, expected in cases:
+            with self.subTest(name), patch.object(
+                systemd.os, 'geteuid', return_value=1000
+            ), patch.object(systemd.shutil, 'which', return_value='/usr/bin/sudo'), patch.object(
+                systemd.subprocess,
+                'run',
+                return_value=SimpleNamespace(returncode=code, stdout=listing),
+            ):
+                self.assertIs(systemd.unrestricted_sudo(), expected)
+        with patch.object(systemd.os, 'geteuid', return_value=0):
+            self.assertFalse(systemd.unrestricted_sudo())
+
+    def test_plan_states_unrestricted_sudo_without_asking_for_it(self):
+        for found in (True, False):
+            with self.subTest(found=found):
+                plan = consent.Plan('t')
+                with patch.object(systemd, 'unrestricted_sudo', return_value=found):
+                    preflight.privilege_caution(plan)
+                self.assertEqual(len(plan.lines['caution']), int(found))
+                self.assertFalse(plan.changes())
+                if found:
+                    self.assertIn('add no isolation', plan.render())
 
     def test_systemd_root_no_sudo(self):
         with patch.object(common.os, 'geteuid', return_value=0), patch.object(

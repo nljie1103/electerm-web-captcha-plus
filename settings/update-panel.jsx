@@ -35,7 +35,7 @@ export default function UpdatePanel({ lang, disabled, password, onPasswordRequir
     const poll = async () => {
       try {
         const response = await fetch('api/update/status', { credentials: 'same-origin', cache: 'no-store' })
-        if (response.ok && alive)setAgent(await response.json())
+        if (response.ok && alive) setAgent(await response.json())
       } catch { /* The host can be offline briefly during a restart. */ }
     }
     const timer = setInterval(poll, 3000)

@@ -223,14 +223,16 @@ class ApprovedTests(unittest.TestCase):
     def test_operation_outside_the_accepted_plan_is_not_performed(self):
         plan = consent.Plan('t')
         plan.need('a', {'x': 1}, 'install', 'a')
-        consent.approve_all(plan)
+        with patch('sys.stdout', io.StringIO()):
+            consent.accept(plan, assume_yes=True)
         self.assertTrue(consent.approved('a', {'x': 1}, lambda plan: None))
         self.assertFalse(consent.approved('b', {'x': 1}, lambda plan: None))
 
     def test_changed_facts_raise(self):
         plan = consent.Plan('t')
         plan.need('a', {'x': 1}, 'install', 'a')
-        consent.approve_all(plan)
+        with patch('sys.stdout', io.StringIO()):
+            consent.accept(plan, assume_yes=True)
         with self.assertRaises(consent.PlanChanged):
             consent.approved('a', {'x': 2}, lambda plan: None)
 

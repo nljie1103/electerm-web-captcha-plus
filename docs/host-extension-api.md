@@ -1,26 +1,65 @@
-# Proposal: optional Electerm Web login extension session lifecycle hooks
+# Possible host capabilities for login extensions
 
-Status: design proposal only; not implemented or accepted upstream.
-Baseline: official Electerm Web 6.3.6, commit 0ea3040.
+Status: design notes only. Nothing here has been proposed to or accepted by
+upstream, and CAPTCHA Plus does not depend on any of it: the extension works
+with the official host as it is, through its documented `login`, `settings`
+and `appExtend` contracts and the host details declared in `host-compat.js`.
+Baseline: official Electerm Web 6.3.6 (`0ea3040`) to 6.5.8 (`ac354c7`), whose
+`src/app/lib/browser-auth.js` is unchanged.
 
-## Why
+Ordered from the smallest change to the largest. Each is optional and
+additive; hosts and extensions without it keep working.
 
-The existing login extension can provide challenge, beforePassword, verify, clientFile, and authenticated appExtend routes. It cannot authorize access to a previously issued host session, enumerate/revoke sessions, or classify a pre-password policy rejection independently of the host's fixed failure backoff. The extension deliberately does not patch the host, issue its own session cookie, or intercept protected routes.
+## 1. An opaque session handle (finding F13)
 
-## Proposed optional host-owned capabilities
+Today an extension that keeps state per signed-in browser must read the
+host's `electerm_session` cookie, the session's bearer secret.
 
-1. **Session policy metadata and validation.** After successful host password verification and extension verification, permit an extension to attach bounded, non-secret session policy metadata (e.g. a security revision and whether the whitelist exempted CAPTCHA/MFA). The host owns the session ID, expiry, and revocation. An optional validation hook receives only the relevant immutable metadata and trusted request context. Check on protected HTTP and WebSocket handshake; track open sockets and close them when their session becomes invalid. No raw cookie value, session map, or mutable host session object is exposed. No hook means current behavior.
-2. **Authenticated session-control capability.** Pass a narrow host-managed capability to authenticated extension management routes. Support revocation of other sessions on a committed security policy change, preserving the current verified administrator session when appropriate. Failed writes do not revoke sessions. Revoke associated WebSockets using the same host lifecycle path as logout/expiry. This must not issue sessions or permit access without the normal host password check.
-3. **Typed pre-password denial.** Introduce a documented, validated result for a retryable policy denial (e.g. an already active cooldown with bounded Retry-After). Denials remain denied; a retryable result must never proceed to password verification or issue a cookie. Do not count an already blocked request repeatedly as a fresh failed password submission. Actual wrong passwords and rejected MFA proofs retain host backoff. Existing boolean hooks remain compatible; unknown results fail closed.
+- The host passes a fourth argument to `appExtend`:
+  `{ apiVersion: 2, session: { id(req), onEnd(listener) } }`. The version is
+  stated once, in that object; extensions feature-test it.
+- `session.id(req)` returns a random 128-bit handle created with an
+  authenticated host session, or `undefined` without one. It is never
+  derived from the cookie, never sent to browsers and never accepted as
+  authentication. Reading it does not extend the session's idle timer.
+- It names authenticated sessions only. Pre-authentication state (a pending
+  CAPTCHA, an email or TOTP step) belongs to the extension and stays bound to
+  its own browser cookie; a new handle exists only once the host has issued
+  the session.
+- `session.onEnd(listener)` calls `listener(handle)` once when the session
+  ends by logout, expiry or replacement at the next login (every path through
+  the host's `revoke()`), after the session is removed. Listeners cannot
+  block or undo it, must return quickly, and their errors are caught and
+  logged by the host. They are not called when the process stops.
 
-## Acceptance requirements
+With it, CAPTCHA Plus would key console sessions and vendor test windows by
+the handle and drop their state at logout. Until then `host-compat.js` keeps
+the cookie binding, and a pinned-host test fails first if the host changes it.
 
-- Existing upstream login behavior is unchanged when hooks are absent.
-- Host password verification remains mandatory; invalid/expired sessions and provider failures cannot issue sessions.
-- Policy revocation affects protected HTTP and active WebSockets; other accounts and unrelated extensions are unaffected.
-- A whitelist-exempted session is invalidated when trusted network identity changes, including an unavailable trusted source; do not trust arbitrary forwarding headers. Continuous validation of an existing WebSocket must use the host's verified connection context and revocation events.
-- A failed policy write does not revoke current sessions. Cancellation, timeouts and concurrent policy changes cannot create stale authorization.
-- Rate-limit responses remain non-successful, are bounded, and preserve normal host backoff on genuine failures.
-- Unit tests and real HTTP/WebSocket integration tests demonstrate backward compatibility and all lifecycle guarantees.
+## 2. A login backoff keyed on the verified client (finding F21)
 
-Until the official host exposes and implements such capabilities, the extension cannot provide those guarantees. The current extension preserves host session ownership; apply security settings to subsequent sign-ins and follow the documented controlled restart procedure if an existing session must be invalidated.
+The host's own sign-in backoff counts failures per TCP peer, so behind a
+reverse proxy every visitor shares one budget (docs/install.md, known
+limitation). A login extension that verifies the client address could supply
+it, for example through an optional `login.clientKey(req)` returning a
+stable key or `undefined`; the host would use it for its backoff and fall
+back to the peer. Wrong passwords keep the host's backoff; requests the
+extension already refused would not need to be counted twice.
+
+## 3. Session policy and revocation
+
+Larger capabilities that would let an extension's policy reach existing
+sessions:
+
+- bounded, non-secret policy metadata attached to a session at sign-in (for
+  example the policy revision, or that the allowlist exempted CAPTCHA and
+  MFA), with an optional validation hook the host runs on later requests;
+- a narrow capability for authenticated management routes to revoke other
+  sessions after a committed security change, through the same path as
+  logout and expiry, WebSockets included;
+- a typed, retryable pre-password denial (an active cooldown with a bounded
+  Retry-After) that is never counted as a fresh failed password.
+
+Until the host offers such capabilities, CAPTCHA Plus applies security
+settings to subsequent sign-ins; to end existing sessions, restart the host
+service.
