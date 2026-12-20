@@ -286,7 +286,7 @@ class RevokeTests(Workspace):
 
     def test_trust_set_by_someone_else_is_kept(self):
         env = (
-            'HOST=127.0.0.1\nPLUS_LOGIN_IP_SOURCE=trusted-proxy\nPLUS_TRUSTED_PROXY_IPS=10.0.0.1\nPLUS_TRUSTED_PROXY_TOKEN='
+            'HOST=127.0.0.1\nPLUS_LOGIN_IP_SOURCE=trusted-proxy\nPLUS_TRUSTED_PROXY_IPS=198.51.100.10\nPLUS_TRUSTED_PROXY_TOKEN='
             + 'c' * 64
             + '\n'
         )

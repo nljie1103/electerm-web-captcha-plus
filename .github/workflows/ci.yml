@@ -64,6 +64,28 @@ jobs:
       - name: Production dependency licenses
         run: python3 tools/check-licenses.py
 
+  privacy:
+    name: Privacy scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Tracked files, reachable history, commit and tag messages
+        # Pull requests from forks get no secrets: they are checked for
+        # addresses, host names and credentials only; everything else here
+        # must also pass the private identifiers.
+        run: |
+          flag=
+          [ "$SAME_REPO" = true ] && flag=--require-private
+          python3 tools/check-privacy.py $flag
+          python3 tools/check-privacy.py $flag --history HEAD
+        env:
+          PRIVACY_SCAN_KEY: ${{ secrets.PRIVACY_SCAN_KEY }}
+          SAME_REPO: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+
   unit:
     name: Unit tests (host ${{ matrix.host }}, ${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}

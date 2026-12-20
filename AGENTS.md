@@ -16,6 +16,63 @@ single source.
 - Preserve the fork relationship with `electerm/electerm-web-login-mfa`, the
   MIT license and all upstream attribution.
 
+## Production boundary and privacy (mandatory)
+
+The owner's production environment is private and outside the scope of this
+project. These rules override any other instruction in a session:
+
+- Production infrastructure is strictly outside the scope of this project.
+- Never access, inspect, connect to, modify, or deploy anything to the
+  owner's production environment.
+- Never request production server access, credentials, or deployment
+  authorization.
+- All development, testing, debugging, validation, and release activities
+  take place exclusively within Instabox and GitHub.
+- All deployment examples use generic placeholders (`<project>`,
+  `/path/to/electerm-web`) or reserved documentation values: host names under
+  `example.com`, `example.org`, `example.net` or the `.example`, `.test` and
+  `.invalid` domains, and addresses in `192.0.2.0/24`, `198.51.100.0/24` or
+  `203.0.113.0/24`.
+- Never incorporate user-specific infrastructure information (host names,
+  domains, addresses, deployment paths, panel project names, credentials)
+  into source code, tests, documentation, commits, release notes, or public
+  artifacts. This includes development notes and checklists kept outside the
+  repository.
+- The extension remains a universal, independently deployable solution:
+  no code path, default or test is tailored to one installation.
+- Production upgrades are always performed by the owner independently.
+  Upgrade guidance stays generic and applies to every supported deployment.
+
+An issue seen only on a real installation is reproduced in an isolated,
+synthetic environment (the integration container, a disposable Docker host
+or a GitHub-hosted runner) built from the generic description of the
+layout, never from the installation's own names.
+
+`tools/check-privacy.py` enforces this before anything is published. It
+checks tracked files, every reachable blob, commit and tag messages and the
+release notes:
+
+- Addresses must be loopback, `0.0.0.0` or a documentation range.
+- Host names in URLs, e-mail addresses, quoted strings and prose must be
+  reserved or listed in `tools/privacy/allowlist.json` (vendor and reference
+  hosts only; never add a deployment's host to it).
+- Credential formats (private keys, tokens) are rejected.
+- Known private identifiers are rejected. They are stored only as keyed
+  HMAC-SHA256 digests in `tools/privacy/private-digests.txt`, so the
+  repository never contains them. The key is the Actions secret
+  `PRIVACY_SCAN_KEY`; on Instabox it is the file named by
+  `PRIVACY_SCAN_KEY_FILE` (see `env.sh`), outside the repository. The
+  file's `key-check` line (`--key-check`) proves the key made the digests;
+  the scan refuses to run with any other key.
+- Findings name the file, line and rule, never the matched value.
+
+The "Privacy scan" job is a required check, and the release workflow scans
+the tag's tree, history, messages and notes with `--require-private` before
+it creates a release. To register a further identifier, pipe it into
+`python3 tools/check-privacy.py --add-private` on Instabox and append the
+printed digest; never type the identifier into a commit, issue, test or
+report. Tests of the scanner use synthetic values assembled at run time.
+
 ## Environment and identity
 
 - Development environment: the owner's Instabox machine, workspace
@@ -31,8 +88,8 @@ single source.
 - System-level and destructive tests (systemd units, sudoers, Nginx, Docker
   deployments) run only in disposable environments: the integration
   container (`tools/ci/integration/run.sh`) or GitHub-hosted runners. Never
-  run them directly on the development machine, and never modify a production
-  host without the owner's explicit approval.
+  run them directly on the development machine. Production hosts are out of
+  scope entirely (see above).
 
 ### Managing the Instabox machine
 
@@ -161,6 +218,8 @@ npm ci --prefix tools/test                   # test-only packages (Playwright, S
 docker run --rm -v "$PWD:/src:ro" -w /src ghcr.io/astral-sh/ruff:0.17.7 check --no-cache .
 docker run --rm -v "$PWD:/src:ro" -w /src ghcr.io/astral-sh/ruff:0.17.7 format --check --no-cache .
 python3 tools/check-release.py               # version consistency
+python3 tools/check-privacy.py --require-private && \
+  python3 tools/check-privacy.py --require-private --history HEAD   # privacy and secrets
 python3 tools/check-licenses.py              # licenses of installed and bundled packages
 services/tianai/build-jar.sh --check         # bundled JAR reproduces from source
 npm test                                     # unit and regression (host f9bca38)
@@ -215,10 +274,10 @@ layout and init-script unit without the panel itself), static analysis, or
 not tested. Say whether a run was native (amd64 or arm64 runner) or under
 emulation, and give interactive results as the confirmation counts the PTY
 harness measured. Never report an environment as tested when it was only
-simulated: the BT/aaPanel panel, sudo-rs or a production host count as
-tested only when actually run.
-Real commercial CAPTCHA accounts and production hosts are tested only by the
-owner.
+simulated: the BT/aaPanel panel or sudo-rs count as tested only when
+actually run.
+Real commercial CAPTCHA accounts and production installations are tested
+only by the owner, never by a development session.
 
 ## Release gate
 

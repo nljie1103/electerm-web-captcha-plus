@@ -3,7 +3,7 @@
 For a built Electerm Web with the official login extension API. Linux/macOS with Bash, Python 3, Git and tar are required. Source mode requires Node.js 24+ and npm; Docker mode uses Node inside the official image and requires Docker Engine, a compatible Compose v2+ CLI and Docker permissions. The installer does not install OS packages or elevate the build process. Managing systemd services may request sudo authorization.
 
 ```bash
-git clone --branch v0.9.0 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
+git clone --branch v0.9.1 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
 cd electerm-web-captcha-plus
 ```
 
@@ -34,7 +34,7 @@ Advanced options leave a capability out: omit `--online-update` (no online updat
 Back up existing host data and keys first. Review and trust [bootstrap.sh](../bootstrap.sh). Run in an interactive terminal with curl, Git, Python 3, Bash and tar:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.9.0/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.9.1/bootstrap.sh | bash
 ```
 
 This opens the installer menu. It first detects deployments read-only (one is selected directly; with several you choose; with none you enter a path or create a new Docker deployment), then shows the deployment, the installed version, the service state and the optional components:
@@ -52,7 +52,7 @@ The menu shows one language at a time (chosen on first use and saved; `--lang zh
 Explicit arguments run the same single-plan flow. Without a terminal, add `--yes` to accept the plan, after backup:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.9.0/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml --yes
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.9.1/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml --yes
 ```
 
 ## Existing source host
@@ -75,7 +75,7 @@ The default installation directory is electerm-web-captcha-plus-installed beside
 
 ```bash
 ./install.sh source status --host /opt/electerm-web
-./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.9.0
+./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.9.1
 ./install.sh source uninstall --host /opt/electerm-web --stopped
 ```
 
@@ -125,7 +125,7 @@ The generated `config.js` checks the image before loading CAPTCHA Plus: an Elect
 
 ```bash
 ./install.sh docker status --compose-file /opt/electerm/docker-compose.yml
-./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.9.0
+./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.9.1
 ./install.sh docker uninstall --compose-file /opt/electerm/docker-compose.yml
 ```
 
@@ -136,7 +136,7 @@ Add --tianai if required. Uninstall restores the Compose file and the base servi
 Most Docker hosts, including BT/aaPanel's Docker Compose (`/www/server/panel/data/compose/<name>/docker-compose.yaml`), are administered as root, and the official image runs as root inside the container. Run the installer as root there; it then sets up the optional host components as a root **host agent**:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.9.0/bootstrap.sh | bash -s -- docker upgrade --compose-file /www/server/panel/data/compose/example-project/docker-compose.yaml --online-update
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.9.1/bootstrap.sh | bash -s -- docker upgrade --compose-file /www/server/panel/data/compose/<project>/docker-compose.yaml --online-update
 ```
 
 **Persistence guard.** On these hosts the agent always runs, whatever else is enabled, and keeps CAPTCHA Plus registered: when the CAPTCHA Plus lines are missing from the Compose file (for example the panel saved its own copy) it puts them back (verified as above); when the container runs without the CAPTCHA Plus mounts (for example the panel recreated it from another copy of the file) it recreates it from the registered file; and when CAPTCHA Plus does not answer inside a newly started container, it **stops the container** rather than leave sign-in protected by the host password alone. It never touches a container while an installer runs. `docker status` shows its last action; uninstall stops it before removing the registration.
@@ -158,14 +158,14 @@ Online update never changes Nginx; a repair grant never installs software; neith
 
 ```bash
 # One console repair, valid 24 hours (1-168 with --grant-hours), single use:
-bash -s -- docker authorize-repair --compose-file /www/server/panel/data/compose/example-project/docker-compose.yaml --domain electerm.example.com
+bash -s -- docker authorize-repair --compose-file /www/server/panel/data/compose/<project>/docker-compose.yaml --domain electerm.example.com
 # Or repair now from the terminal:
 bash -s -- docker repair-ip --compose-file … --domain electerm.example.com
 # Undo: restores the Nginx site and removes the proxy trust:
 bash -s -- docker revoke-repair --compose-file …
 ```
 
-(Prefix each with `curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.9.0/bootstrap.sh |`.) A repair adds the private proof to the site through the fixed root helper (Nginx tested before reload), writes the matching trust to `host/proxy-trust.env` (root-owned, mounted read-only and read by the generated `config.js`; a value set in the Compose file always wins), restarts the container, and requires the real HTTPS route to prove the client address end to end; any failure rolls everything back. The console prints the exact `docker authorize-repair` command for its own deployment.
+(Prefix each with `curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.9.1/bootstrap.sh |`.) A repair adds the private proof to the site through the fixed root helper (Nginx tested before reload), writes the matching trust to `host/proxy-trust.env` (root-owned, mounted read-only and read by the generated `config.js`; a value set in the Compose file always wins), restarts the container, and requires the real HTTPS route to prove the client address end to end; any failure rolls everything back. The console prints the exact `docker authorize-repair` command for its own deployment.
 
 **Console states.** Access protection shows one of: *Not configured* (no trusted IP source and nothing needs one), *Configuration required* (a local proxy or Docker gateway is in front, or the whitelist needs a source), *Configured, not verified for this connection* (for example the request bypassed Nginx), *Degraded* (the proxy no longer sends its proof, for example after the site was regenerated), *Verified*, *Repair failed (rolled back)*.
 
@@ -220,7 +220,7 @@ Docker deployments use their own commands (see [Docker hosts administered as roo
 
 If you upgraded online or skipped authorization, provision it once on the host (substitute your hostname):
 
-    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.9.0/bootstrap.sh | bash -s -- source authorize-repair --domain login.example.com
+    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.9.1/bootstrap.sh | bash -s -- source authorize-repair --domain login.example.com
 
 The host worker shares the exclusive update queue. The browser can submit only a fixed repair action; the domain, Nginx binary and site are pinned in a root-owned helper and plan. Authorization permits only the helper's five exact operations (check, status, apply, rollback, commit), not general sudo commands. Before Nginx parses anything as root, the helper verifies that every file and directory the running configuration loads (includes, modules and Lua code) is root-owned and not writable by group or others, and afterwards that `nginx -T` loaded exactly those files; otherwise it changes nothing and the console shows the reason. Inline Lua blocks, embedded Perl and wildcard include directories cannot be verified this way and need manual repair. A restart may interrupt the session; sign in again for the result. If the host worker stops in the middle of a repair (crash, reboot or power loss), it undoes that repair when it starts again: the site and .env are restored only if they still hold exactly what the repair wrote, and the console reports the recovery. Web updates never replace the privileged helper.
 
@@ -228,14 +228,14 @@ The host worker shares the exclusive update queue. The browser can submit only a
 
 **Removing web repair.** Uninstalling with the designated systemd service, or running
 
-    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.9.0/bootstrap.sh | bash -s -- source revoke-repair
+    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.9.1/bootstrap.sh | bash -s -- source revoke-repair
 
 removes the passwordless rule first, then, with your own sudo, restores the Nginx site, deletes the private include, helper, plan and backups, and removes the proxy keys from .env if they still hold the authorized values. A site edited since the repair is left unchanged for manual recovery. A later install asks for authorization again.
 
 To run a repair from the host terminal instead of the console, use:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.9.0/bootstrap.sh | bash -s -- source repair-ip
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.9.1/bootstrap.sh | bash -s -- source repair-ip
 ```
 
 It runs the same job as Repair now, through the same root helper, with your own sudo, after showing its plan and asking once. On a host without a helper it first installs one for the inferred site (in the same plan) but grants no passwordless rule, so the console's Repair now stays unavailable until authorize-repair. Add `--domain login.example.com` only when several sites match.

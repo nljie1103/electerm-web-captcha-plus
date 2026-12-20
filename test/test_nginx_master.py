@@ -319,7 +319,7 @@ class PanelProxyLocationTests(unittest.TestCase):
 
     def test_if_blocks_that_could_change_headers_need_review(self):
         for inner in (
-            'proxy_set_header X-Real-IP 1.2.3.4;',
+            'proxy_set_header X-Real-IP 203.0.113.77;',
             'return 403;',
             'proxy_pass http://127.0.0.1:9;',
             'location /x { }',

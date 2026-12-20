@@ -37,6 +37,14 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}
+      - name: Privacy scan of the release (tree, history, messages, notes)
+        # Fails closed without the key: nothing is published unchecked.
+        run: |
+          python3 tools/check-privacy.py --require-private --rev "$TAG"
+          python3 tools/check-privacy.py --require-private --history "$TAG" --text ".github/releases/$TAG.md"
+        env:
+          TAG: ${{ github.ref_name }}
+          PRIVACY_SCAN_KEY: ${{ secrets.PRIVACY_SCAN_KEY }}
       - name: Publish stable release
         run: |
           notes=".github/releases/$TAG.md"

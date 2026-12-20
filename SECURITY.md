@@ -4,7 +4,7 @@
 
 ## 支持的版本
 
-只有最新的正式版本（[GitHub Releases](https://github.com/nljie1103/electerm-web-captcha-plus/releases/latest)）接收安全修复。修复以新的补丁版本发布，不改写已发布的版本或标签；请通过后台在线更新或安装器升级。
+只有最新的正式版本（[GitHub Releases](https://github.com/nljie1103/electerm-web-captcha-plus/releases/latest)）接收安全修复。修复以新的补丁版本发布，不改写已发布的版本或标签；请通过后台在线更新或安装器升级。唯一的例外是 v0.9.1 的隐私修复：为移除误入仓库的部署信息，历史提交与标签经维护者批准重写过一次，版本号、发布日期与功能不变（影响见 v0.9.1 发布说明）。
 
 ## 报告漏洞
 
@@ -36,12 +36,13 @@
 - 可信 IP：本机回环与容器网关对端从不被当作访客；容器网关只有同时带有私有令牌才被信任；从不信任网段或单独的转发头。
 - 密钥字段使用 AES-256-GCM 加密存储在私有目录（0700）；常规接口不返回原值，查看单个隐藏字段需要重新验证管理员密码并留下审计记录。
 - 每个版本在发布前须通过本地与 GitHub Actions 的全部必需检查，包括 CodeQL、依赖审计与一次性容器中真实的 systemd、sudo、Nginx 与 Docker 集成测试。
+- 隐私与密钥扫描：文件、全部可达历史、提交与标签说明和发布说明在发布前都要通过 `tools/check-privacy.py`。已知的私有标识只以带密钥的 HMAC 摘要保存，扫描结果只给出位置与规则，不回显匹配内容。
 
 <a id="english"></a>
 
 ## Supported versions
 
-Only the latest stable release receives security fixes. Fixes ship as a new patch release; published releases and tags are never rewritten. Upgrade through the console's online update or the installer.
+Only the latest stable release receives security fixes. Fixes ship as a new patch release; published releases and tags are never rewritten. Upgrade through the console's online update or the installer. The single exception is the v0.9.1 privacy remediation: to remove deployment details committed by mistake, the history and tags were rewritten once with the maintainer's approval; version numbers, release dates and functionality are unchanged (see the v0.9.1 release notes for the consequences).
 
 ## Reporting a vulnerability
 
@@ -70,5 +71,6 @@ Out of scope: issues in the official Electerm Web host (report them [upstream](h
 - Trusted client IP: loopback and container-gateway peers are never taken for visitors; a container gateway is trusted only together with the private token; never a subnet or forwarding headers alone.
 - Secret fields are stored with AES-256-GCM in a private (0700) directory. Ordinary API responses never return them; revealing one field requires the administrator password again and is audited.
 - Every release must pass all required checks locally and in GitHub Actions, including CodeQL, dependency audit and real systemd, sudo, Nginx and Docker integration tests in disposable containers.
+- Privacy and secret scan: files, all reachable history, commit and tag messages and the release notes must pass `tools/check-privacy.py` before publication. Known private identifiers are stored only as keyed HMAC digests, and findings give the location and rule, never the matched text.
 - Release integrity: installs and updates fetch this repository's stable tags over HTTPS. Tags are annotated but not signed, and the update service verifies no signature, so trust rests on the GitHub account and the repository rulesets that require every check. The bundled Tianai JAR is rebuilt byte for byte in CI and its checksum is committed.
 - Known limitation: behind a reverse proxy, the official host's own login backoff is shared by all visitors (see [the installation guide](docs/install.md#known-limitation-the-hosts-login-backoff-behind-a-proxy)).

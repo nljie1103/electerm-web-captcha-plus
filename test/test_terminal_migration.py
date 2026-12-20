@@ -92,7 +92,7 @@ class LegacyDetectionTests(unittest.TestCase):
         other = hashlib.sha256((str(HOST) + '\0other.example').encode()).hexdigest()[:16]
         cases = {
             'no trust': ({**ENV, 'PLUS_LOGIN_IP_SOURCE': 'disabled'}, SITE),
-            'other proxy': ({**ENV, 'PLUS_TRUSTED_PROXY_IPS': '10.0.0.1'}, SITE),
+            'other proxy': ({**ENV, 'PLUS_TRUSTED_PROXY_IPS': '198.51.100.10'}, SITE),
             'another host or domain': (ENV, SITE.replace(IDENTITY, other)),
             'two includes': (
                 ENV,

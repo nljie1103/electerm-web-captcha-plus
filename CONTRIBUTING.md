@@ -37,6 +37,7 @@ tools/ci/integration/run.sh all   # 一次性容器中的真实 systemd/sudo/Ngi
 - 改动 `scripts/proxy-root.py` 或 `scripts/proxy_config.py` 会改变主机上以 root 运行的代码，必须遵守 AGENTS.md 中“特权代码”一节，包括记录已发布修复器的摘要和协议版本规则。
 - 说明文档以简体中文为主，`README_en.md` 等英文文档须保持完整对应。
 - 不提交 `node_modules`、`.env`、密钥、数据库、备份或构建产物。
+- 不写入任何真实部署的信息：示例、测试与文档只用占位符（`<project>`、`/path/to/electerm-web`）、保留域名（`example.com`、`.example`、`.test`）与文档地址段（`192.0.2.0/24`、`198.51.100.0/24`、`203.0.113.0/24`）。`python3 tools/check-privacy.py` 检查文件与提交历史，“Privacy scan”是必需检查。
 
 ## 提交与发布
 
@@ -62,6 +63,7 @@ You need Node.js 24+, npm and Python 3.11+ (the installer itself supports the se
 - Changing `scripts/proxy-root.py` or `scripts/proxy_config.py` changes code that runs as root on hosts: follow "Privileged code" in AGENTS.md, including the released-helper digests and protocol rules.
 - Documentation is Simplified Chinese first, with complete English equivalents.
 - Never commit `node_modules`, `.env`, keys, databases, backups or build outputs.
+- Never include details of a real deployment: examples, tests and documents use placeholders (`<project>`, `/path/to/electerm-web`), reserved domains (`example.com`, `.example`, `.test`) and documentation address ranges (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`). `python3 tools/check-privacy.py` checks the files and the commit history; "Privacy scan" is a required check.
 
 ## Commits and releases
 

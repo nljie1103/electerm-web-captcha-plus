@@ -2,6 +2,7 @@
 # Names match the job names in .github/workflows/ci.yml and codeql.yml.
 # Keep this list and the repository ruleset in sync.
 Static checks and release consistency
+Privacy scan
 Unit tests (host 0ea3040, amd64)
 Unit tests (host 0ea3040, arm64)
 Unit tests (host f9bca38, amd64)

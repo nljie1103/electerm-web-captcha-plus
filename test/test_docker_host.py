@@ -60,7 +60,7 @@ class Grants(unittest.TestCase):
         )
         for bad in (
             'PLUS_LOGIN_IP_SOURCE=direct\n',
-            'OTHER=1\n' + docker_host.trust_env('1.2.3.4', 'b' * 64),
+            'OTHER=1\n' + docker_host.trust_env('203.0.113.77', 'b' * 64),
         ):
             with self.assertRaises(common.InstallError):
                 docker_host.parse_trust(bad)
@@ -108,7 +108,7 @@ class ContainerFacts(unittest.TestCase):
                 docker_host.published_port(self.info(ports=ports), 5577)
         for networks in (
             {},
-            {'a': {'Gateway': '192.0.2.254'}, 'b': {'Gateway': '172.20.0.1'}},
+            {'a': {'Gateway': '192.0.2.254'}, 'b': {'Gateway': '198.51.100.254'}},
             {'a': {'Gateway': ''}},
         ):
             with self.assertRaises(common.InstallError):

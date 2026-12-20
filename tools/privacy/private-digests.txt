@@ -1,0 +1,7 @@
+# Keyed HMAC-SHA256 digests of private identifiers that must never be published.
+# See AGENTS.md, "Production boundary and privacy". The key is not in the repository.
+key-check 19669825d8363e69aaf35a797a48dd5b6d05c94b9a40f7d5cf9410af7f23ca7f
+139f245ddeb6d62dfc610bf320ea91aca4db2266cab1d06e9183238fb149920e
+e8c1f353c2d4f63a2e5ebff28d40446afd0b564ab2a48c6952207af1528bacbe
+605e809d53681e58ced1ceebb686223cfeb80a37e2e8d49bd438db934c58d245
+c621b30465e44f161d6317b5107f4288844d78f482f310bff8103eed5bd2022c
