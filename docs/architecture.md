@@ -98,6 +98,43 @@ The web process runs as the deployment user and never gains general sudo.
   `commit` against a fixed root-owned plan; `revoke` needs the administrator's
   own sudo. Before Nginx parses anything as root the helper verifies the
   whole include tree. Every change is journaled with backups and rollback.
+- **Docker host agent.** On a Docker host administered as root, the same
+  service runs as root (`docker_agent.py`, started by `update-agent.py
+  --docker-home`) for one registered Compose service. It always guards the
+  registration (persistence, below). Its other capabilities
+  (`agent/capabilities.json`: online update, and an expiring single-use
+  console repair grant) are granted separately in the terminal. The
+  container's only writable host path is its request folder (`queue/`,
+  mounted over the settings directory's `online-update/`); the agent opens it
+  once from its root-owned parent and reads entries through `O_PATH`
+  descriptors that follow no links. Updates recreate only that service with
+  `--pull never`; repairs reuse the root helper, write the proxy trust to
+  `host/proxy-trust.env` (root-owned, mounted read-only), restart the
+  container and prove the HTTPS route end to end.
+
+## Persistence
+
+CAPTCHA Plus stays registered by default, so the host's own updates,
+rebuilds, container recreation and restarts never leave sign-in protected by
+the password alone; when the registration cannot be kept, the host does not
+serve sign-in at all.
+
+| | Registration | Kept by | Fails closed when |
+|:---|:---|:---|:---|
+| Source | the host's `config.js` (untracked by upstream git) | `git pull`, `npm ci`, rebuilds; the systemd drop-in `50-captcha-plus.conf` restores a missing `config.js` before every start (`manage-host.js ensure`) | the host would not call the extension at sign-in or `config.js` was replaced (no start); CAPTCHA Plus does not answer after the start (`manage-host.js verify` fails the start) |
+| Docker | four bind mounts in the deployment's own Compose file, between marker comments (`scripts/manager/compose_registration.py`) | every recreation from that file (panel rebuild and image update, `docker compose up`), restarts; on root hosts the agent's guard restores the lines and recreates a container that lacks the mounts | the image would not call the extension (no start); on root hosts the guard stops a container in which CAPTCHA Plus does not answer |
+
+Both generated `config.js` files run `host-guard.js` first: it checks, in the
+host's own files, the code paths through which the host loads the login
+extension and calls it before the password and at verification
+(`host-compat.js` lists the files; `test/host-compat.test.js` runs the check
+against every pinned host), and throws before anything is loaded when one is
+missing. The host treats a throwing `config.js` as a startup failure. The
+Docker `config.js` also loads `host-state.js`, which reads the host state
+folder (deployment facts and proxy trust; values set in the Compose file
+win). Compose edits are textual insertions verified with `docker compose
+config` (the service must be identical apart from exactly these mounts), the
+original file is backed up, and uninstall restores it when it is unchanged.
 - **Protocol.** `PROTOCOL` in both helper files versions the interface.
   Compatible changes keep it; security fixes and interface changes increment
   it and require one terminal re-authorization per host. Digests of every

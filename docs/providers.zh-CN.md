@@ -121,7 +121,7 @@
 | Sitekey（UUID） | `HCAPTCHA_SITE_KEY` |
 | Secret（秘密） | `HCAPTCHA_SECRET_KEY` |
 
-使用真实站点密钥，不能使用官方固定测试密钥。域名白名单在供应商后台配置；本项目服务端发送预期 sitekey 并检查 Siteverify 成功结果。
+使用真实站点密钥，不能使用官方固定测试密钥。域名白名单在供应商后台配置；本项目服务端发送预期 sitekey 并检查 Siteverify 成功结果。项目不校验 hCaptcha 返回的 hostname：官方说明该值来自浏览器、不可用于认证，且高负载时可能为 `not-provided`；主机名控制以供应商后台的域名白名单为准。
 
 [官方开发指南](https://docs.hcaptcha.com/) · [域名白名单](https://docs.hcaptcha.com/domain-allowlisting) · [站点及 Secret 配置](https://docs.hcaptcha.com/switch)
 
@@ -146,7 +146,7 @@
 
 验证码控制台只生成 CaptchaAppId 和 AppSecretKey 两项。SecretId 与 SecretKey 不是重复字段，而是调用官方云 API 的签名凭据，须在访问管理（CAM）中另外创建。项目界面将这两组凭据分开显示；建议使用专用最小权限子账号。
 
-CaptchaAppId 不等于腾讯云账号 APPID。官方 SDK 可能依据平台设置返回正常票据而无需互动，项目无法从票据推断人是否实际拖动滑块。若明确要求每次交互，必须核实同一 AppId 的策略；项目仍拒绝容灾票据、错误回调和未通过服务端核查的票据。项目按 TENCENT_REGION 选择前后端官方接口。中国站使用 TJCaptcha.js 与 captcha.tencentcloudapi.com；国际站使用 https://ca.turing.captcha.qcloud.com/TJNCaptcha-global.js 与 captcha.intl.tencentcloudapi.com。两者均调用 DescribeCaptchaResult。保留始终验证与拦截策略托管；项目明确禁用自动勾选。切换所属站点保存后，重新启动独立测试即可，无需刷新配置控制台。代理部署时 UserIp 取直接连接对端，必须现场核实票据验证是否适用该网络拓扑。
+CaptchaAppId 不等于腾讯云账号 APPID。官方 SDK 可能依据平台设置返回正常票据而无需互动，项目无法从票据推断人是否实际拖动滑块。若明确要求每次交互，必须核实同一 AppId 的策略；项目仍拒绝容灾票据、错误回调和未通过服务端核查的票据。项目按 TENCENT_REGION 选择前后端官方接口。中国站使用 TJCaptcha.js 与 captcha.tencentcloudapi.com；国际站使用 https://ca.turing.captcha.qcloud.com/TJNCaptcha-global.js 与 captcha.intl.tencentcloudapi.com。两者均调用 DescribeCaptchaResult。保留始终验证与拦截策略托管；项目明确禁用自动勾选。切换所属站点保存后，重新启动独立测试即可，无需刷新配置控制台。UserIp 取可信 IP 来源验证过的客户端地址；未配置可信来源时取直接连接对端（反向代理后即代理地址），必须现场核实票据验证是否适用该网络拓扑。核验结果不含主机名，主机名控制以控制台的域名配置为准。
 
 [快速入门](https://cloud.tencent.com/document/product/1110/36839) · [操作指南](https://cloud.tencent.com/document/product/1110/36831) · [服务端 API](https://cloud.tencent.com/document/api/1110/36926) · [票据核查及 CAM 授权](https://cloud.tencent.com/document/product/1110/75489) · [不弹出验证码的排查](https://cloud.tencent.com/document/faq/1110/36828)
 
@@ -165,7 +165,7 @@ CaptchaAppId 不等于腾讯云账号 APPID。官方 SDK 可能依据平台设�
 | captcha_id | `GEETEST_ID` |
 | captcha_key（秘密） | `GEETEST_KEY` |
 
-不能混用第三代 GT3 密钥。当前服务端使用 GT4 二次校验接口，基于 captcha_key 生成 HMAC-SHA256 sign_token。
+不能混用第三代 GT3 密钥。当前服务端使用 GT4 二次校验接口，基于 captcha_key 生成 HMAC-SHA256 sign_token。校验结果不含主机名，主机名控制以业务场景的域名配置为准。
 
 [官方入门](https://docs.geetest.com/gt4/overview/guide/beginner) · [第四代接入手册](https://docs.geetest.com/gt4/handbook/) · [服务端接入](https://docs.geetest.com/gt4/deploy/server)
 

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Real systemd + sudo: install with online-update authorization, verified
-# upgrades with backup retention, rollback of a broken candidate, uninstall.
+# Real systemd + sudo: install with online-update authorization and the
+# startup guard (persistence), verified upgrades with backup retention,
+# restoration after a rebuild, refusal of an incompatible host, rollback of a
+# broken candidate, the installer menu on a terminal, uninstall.
 set -euo pipefail
 . /it/lib.sh
 
@@ -23,6 +25,10 @@ expect_status 401 http://127.0.0.1:5577/captcha-settings/
 unit=$(systemctl list-units --plain --no-legend 'captcha-plus-update-*' | awk '{print $1}')
 [ -n "$unit" ] && systemctl is-active --quiet "$unit" || fail 'updater unit not active'
 pass "updater $unit active"
+dropin=/etc/systemd/system/electerm-web.service.d/50-captcha-plus.conf
+grep -q 'manage-host.js" ensure' "$dropin" && grep -q 'manage-host.js" verify' "$dropin" || fail 'startup guard not installed'
+[ "$(stat -c %U:%a "$dropin")" = root:644 ] || fail 'startup guard not root-owned'
+pass 'startup guard installed (root-owned drop-in)'
 
 step 'Privilege boundary: only stop/start of the exact unit run without a password'
 # sudo -K drops the administrator's cached credential; from here only
@@ -35,6 +41,29 @@ if sudo -n /usr/bin/systemctl restart electerm-web.service 2>/dev/null; then fai
 if sudo -n /usr/bin/systemctl stop nginx.service 2>/dev/null; then fail 'another unit unexpectedly granted'; fi
 if sudo -n true 2>/dev/null; then fail 'general sudo without a password'; fi
 pass 'grant limited to stop/start of electerm-web.service'
+
+step 'Persistence: a rebuild or fresh clone without config.js is registered again at the next start'
+rm -f "$HOST_DIR/config.js"
+admin systemctl restart electerm-web.service </dev/null
+wait_status 200 http://127.0.0.1:5577/
+expect_status 401 http://127.0.0.1:5577/captcha-settings/
+[ "$(head -1 "$HOST_DIR/config.js")" = '// Managed by Electerm Web CAPTCHA Plus; do not edit this generated file.' ] || fail 'registration not restored'
+pass 'config.js restored before the host started; CAPTCHA Plus enforced'
+
+step 'Persistence: a host update that would not enforce CAPTCHA Plus does not start'
+auth=$HOST_DIR/src/app/lib/browser-auth.js
+cp "$auth" /tmp/browser-auth.js.orig
+sed -i 's/loginExtension\.beforePassword/loginExtension.removedHook/g' "$auth"
+if admin systemctl restart electerm-web.service </dev/null 2>/dev/null; then fail 'incompatible host started'; fi
+code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 --noproxy '*' http://127.0.0.1:5577/ || true)
+[ "$code" = 000 ] || fail "incompatible host answers HTTP $code"
+grep -q 'would not enforce CAPTCHA Plus' <<<"$(admin journalctl -u electerm-web.service -o cat --no-pager </dev/null)" || fail 'refusal not logged'
+cp /tmp/browser-auth.js.orig "$auth"
+admin systemctl reset-failed electerm-web.service </dev/null || true
+admin systemctl restart electerm-web.service </dev/null
+wait_status 200 http://127.0.0.1:5577/
+expect_status 401 http://127.0.0.1:5577/captcha-settings/
+pass 'no start without CAPTCHA Plus; starts again once compatible'
 
 step 'Unattended upgrades: health check and retention of two known-good backups'
 for round in 1 2 3; do
@@ -62,13 +91,21 @@ failed=$(find "$HOME" -maxdepth 2 -name .captcha-plus-failed-candidate | wc -l)
 [ "$failed" = 1 ] || fail "expected 1 failed candidate, found $failed"
 pass 'rollback restored the working version; failed candidate kept for diagnosis'
 
-step 'Quick setup on the terminal: detected, upgrade chosen, one confirmation'
-log=$(cd "$HOME" && with_tty y bash "$EXT_SRC/install.sh" 2>&1) || { echo "$log"; fail 'quick setup failed'; }
-expect_confirmations 1 "$log" 'quick setup upgrade'
-grep -q 'Upgrading' <<<"$log" || { echo "$log"; fail 'quick setup did not choose upgrade'; }
+step 'Installer menu on a terminal: language, Install / Upgrade, one confirmation'
+# English (2), Install / Upgrade (1), keep the components (Enter), the plan (y),
+# back to the menu (Enter), Exit (0).
+log=$(cd "$HOME" && ANSWER_MENU='2,1,,,0' with_tty y bash "$EXT_SRC/install.sh" --no-color 2>&1) || { echo "$log"; fail 'menu run failed'; }
+printf '%s\n' "$log" > /tmp/menu-transcript.log
+# The terminal session as the administrator saw it, kept in the scenario log.
+sed 's/^/    | /' /tmp/menu-transcript.log
+expect_confirmations 1 "$log" 'menu upgrade'
+grep -q '== Electerm Web CAPTCHA Plus ==' <<<"$log" && grep -q '1. Install / Upgrade' <<<"$log" || { echo "$log"; fail 'main menu not shown'; }
+grep -q '== Choose components ==' <<<"$log" || { echo "$log"; fail 'component selection not shown'; }
 grep -q 'passwordless stop/start of electerm-web.service' <<<"$log" || { echo "$log"; fail 'service permission not reused'; }
-! grep -q 'New permissions' <<<"$log" || { echo "$log"; fail 'quick setup asked for a new permission'; }
-pass 'no menu, no separate backup or Tianai question'
+! grep -q 'New permissions' <<<"$log" || { echo "$log"; fail 'the menu asked for a new permission'; }
+grep -q 'Select: ' <<<"$log" && ! grep -q '选择: ' <<<"$log" || { echo "$log"; fail 'menu not in the chosen language'; }
+[ "$(python3 -c 'import json,os;print(json.load(open(os.path.expanduser("~/.config/electerm-captcha-plus/menu.json")))["lang"])')" = en ] || fail 'language not kept'
+pass 'menu: one language, components kept, one confirmation (transcript above)'
 
 step 'Status asks nothing'
 log=$(with_tty '' bash "$EXT_SRC/install.sh" source status --host "$HOST_DIR" 2>&1) || { echo "$log"; fail 'status failed'; }
@@ -78,9 +115,10 @@ step 'Uninstall removes registration and the service grant (one confirmation)'
 with_tty y bash "$EXT_SRC/install.sh" source uninstall --host "$HOST_DIR" --systemd electerm-web.service >/tmp/uninstall.log 2>&1 || { cat /tmp/uninstall.log; fail 'uninstall failed'; }
 expect_confirmations 1 "$(cat /tmp/uninstall.log)" 'uninstall'
 [ ! -e "$HOST_DIR/config.js" ] || fail 'config.js still present'
+[ ! -e "$dropin" ] || fail 'startup guard still present'
 wait_status 200 http://127.0.0.1:5577/
 expect_status 404 http://127.0.0.1:5577/captcha-settings/
 sudo -K
 if sudo -n /usr/bin/systemctl stop electerm-web.service 2>/dev/null; then fail 'service grant still present'; fi
 if systemctl is-active --quiet "$unit"; then fail 'updater still active'; fi
-pass 'uninstalled; grant revoked; updater stopped'
+pass 'uninstalled; startup guard and grant removed; updater stopped'

@@ -49,7 +49,7 @@ export default function UpdatePanel({ lang, disabled, password, onPasswordRequir
       onPasswordRequired?.()
       return
     }
-    if (disabled || !confirmed || !result?.updateAvailable || !agent?.available) return
+    if (disabled || !confirmed || !result?.updateAvailable || !canUpdate) return
     setSubmitting(true)
     setStartError('')
     try {
@@ -72,6 +72,9 @@ export default function UpdatePanel({ lang, disabled, password, onPasswordRequir
     : ''
   const active = ['queued', 'running'].includes(agent?.state)
   const repair = agent?.operation === 'repair-ip'
+  // A Docker host agent always runs (it guards the registration); updating needs its update capability.
+  const docker = agent?.deployment === 'docker'
+  const canUpdate = agent?.available && (!docker || agent?.capabilities?.update)
   const phaseText = { checking: t('Checking release', '校验正式版本'), backup: t('Backing up settings', '备份安全配置'), download: t('Downloading release', '下载正式版本'), install: t('Building, installing and restarting', '构建、安装并重启服务'), health: t('Checking service health', '检查服务健康状态') }
   return (
     <section className="plus-security-section">
@@ -79,20 +82,21 @@ export default function UpdatePanel({ lang, disabled, password, onPasswordRequir
       <div className="console-policy-row"><span>{t('Installed version', '当前版本')}</span><strong>{result?.currentVersion ? 'v' + result.currentVersion : '—'}</strong></div>
       <div className="console-policy-row"><span>{t('Latest stable release', '最新正式版')}</span><strong>{latest?.tag || '—'}</strong></div>
       {error ? <Alert type="error" showIcon message={t('Unable to check releases. Try again later.', '无法检查正式版本，请稍后重试。')} /> : result && !latest ? <Alert type="info" showIcon message={t('No stable release is currently published.', '目前尚无可用的正式发布版本。')} /> : result && <Tag color={result.updateAvailable ? 'blue' : 'green'}>{result.updateAvailable ? t('Update available', '发现新版本') : t('No newer stable version', '没有更新的正式版本')}</Tag>}
-      <div className="console-policy-row"><span>{t('Host update agent', '宿主更新服务')}</span><Tag color={agent?.available ? 'green' : 'default'}>{agent?.available ? t('Connected', '已连接') : t('Not connected', '未连接')}</Tag></div>
+      <div className="console-policy-row"><span>{t('Host update agent', '宿主更新服务')}</span><Tag color={canUpdate ? 'green' : 'default'}>{canUpdate ? t('Connected', '已连接') : docker && agent?.available ? t('Not enabled', '未启用') : t('Not connected', '未连接')}</Tag></div>
+      {docker && agent?.capabilities?.guard && <div className="console-policy-row"><span>{t('Persistence guard', '持久化保护')}</span><Tag color={agent?.available ? 'green' : 'default'}>{agent?.available ? t('Active', '运行中') : t('No heartbeat', '无心跳')}</Tag></div>}
       {active && !agent?.available && <Alert type="warning" showIcon message={t('Updater heartbeat unavailable. Check the host before retrying.', '更新服务心跳中断，请先在宿主检查任务状态。')} />}
       {active && repair && <Alert type="info" showIcon message={t('Host proxy repair in progress', '宿主正在修复反向代理 IP')} />}
       {active && !repair && <Alert type="info" showIcon message={phaseText[agent?.phase] || t('Update queued or running', '更新已提交，等待执行')} description={t('The service may restart briefly.', '服务可能短暂重启。')} />}
       {agent?.state === 'succeeded' && !repair && <Alert type="success" showIcon message={t('Host update completed. Reload the page to load the new version.', '宿主更新完成，请刷新页面加载新版。')} action={<Button onClick={() => location.reload()}>{t('Reload page', '刷新页面')}</Button>} />}
       {agent?.state === 'failed' && !repair && <Alert type="error" showIcon message={t('Host update failed', '宿主更新失败')} description={[phaseText[agent?.phase], jobErrorText(agent?.errorCode, lang) || t('Check host updater logs and recovery status before retrying.', '请查看宿主更新日志及回滚状态后重试。')].filter(Boolean).join(' · ')} />}
       {startError && <Alert type="error" showIcon message={startError === 'password' ? t('Incorrect administrator password. Please try again.', '管理员密码不正确，请重新输入。') : t('Update unavailable, busy or release changed. Check again.', '更新不可用、正在执行或版本已变化，请重新检查。')} />}
-      {result?.updateAvailable && agent?.available && !active && (
+      {result?.updateAvailable && canUpdate && !active && (
         <>
           <Checkbox checked={confirmed} disabled={disabled || submitting} onChange={e => setConfirmed(e.target.checked)}>{t('I have backed up the host data and allow a restart.', '我已备份宿主数据，允许重启服务。')}</Checkbox>
           <Button type="primary" loading={submitting} disabled={disabled || !confirmed || submitting} onClick={launch}>{t('Update now', '立即更新')}</Button>
         </>
       )}
-      {result?.updateAvailable && command && !agent?.available && !active && (
+      {result?.updateAvailable && command && !canUpdate && !active && (
         <>
           <p className="plus-security-muted">{t('Back up host data and run this fixed-version command on the host, not inside the container. The installer detects source and Compose deployments.', '请先备份宿主数据，再在宿主终端执行以下固定版本命令（不是在容器内执行）。安装器会自动检测源码或 Compose 部署。')}</p>
           <Input.TextArea readOnly value={command} autoSize={{ minRows: 2, maxRows: 4 }} aria-label={t('Update command', '更新命令')} />

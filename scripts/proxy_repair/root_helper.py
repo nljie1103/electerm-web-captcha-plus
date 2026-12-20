@@ -109,7 +109,7 @@ def helper_call(helper, action, admin=False):
         else ['/usr/bin/sudo', '-k', '-n', '--', str(helper), action]
     )
     result = subprocess.run(
-        command,
+        common.root_command(command),
         stdin=None if admin else subprocess.DEVNULL,
         capture_output=True,
         text=True,

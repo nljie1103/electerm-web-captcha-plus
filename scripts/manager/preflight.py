@@ -10,7 +10,7 @@ import json
 import os
 from pathlib import Path
 
-from . import common, deploy, host_env, systemd
+from . import common, deploy, host_env, persistence, systemd
 
 SAFETY = (
     '先暂存并构建新版本，切换前备份当前扩展与宿主注册；服务未通过健康检查则自动回滚 / '
@@ -24,6 +24,25 @@ def target_version(args):
     if args.version:
         return args.version
     return 'v' + json.loads((common.ROOT / 'package.json').read_text())['version']
+
+
+# The first release that keeps itself registered (persistence); an earlier one
+# cannot run the startup guard or the host agent that this one installs.
+PERSISTENT_RELEASE = (0, 9, 0)
+
+
+def predates_persistence(version):
+    try:
+        return tuple(int(x) for x in version.lstrip('v').split('.')) < PERSISTENT_RELEASE
+    except ValueError:
+        return False
+
+
+DOWNGRADE = (
+    '{target} 早于持久化保护，不能直接覆盖安装：先用当前版本卸载，再安装该版本 / '
+    '{target} predates persistence and cannot replace this installation: uninstall with the '
+    'current release first, then install {target}'
+)
 
 
 def tianai_state(destination, wanted):
@@ -89,6 +108,8 @@ def source(args, plan):
     if args.action == 'uninstall':
         common.require(installed, 'No installer-managed extension to unregister.')
         plan.note('detected', f'扩展 / Extension: v{installed} · {destination}')
+        if unit and persistence.state(unit, host, destination) != 'absent':
+            plan.note('remove', f'启动保护 / startup guard {persistence.path(unit)}')
         plan.need(
             'extension',
             {'host': str(host), 'destination': str(destination), 'unit': unit, 'version': None},
@@ -110,6 +131,11 @@ def source(args, plan):
     host_env.check_source_auth(host, args.auth_configured)
     privilege_caution(plan)
     version = target_version(args)
+    guard = persistence.state(unit, host, destination) if unit else None
+    common.require(
+        not (predates_persistence(version) and guard not in (None, 'absent')),
+        DOWNGRADE.format(target=version),
+    )
     plan.note(
         'detected',
         '扩展 / Extension: '
@@ -127,6 +153,21 @@ def source(args, plan):
         "宿主程序、.env、数据目录与扩展的安全配置 / the host, its .env and data, and the extension's security settings",
     )
     describe_tianai(plan, tianai_state(destination, args.tianai))
+    if unit and not predates_persistence(version):
+        plan.note(
+            'preserve' if guard == 'current' else 'install',
+            f'启动保护 {persistence.path(unit)}：每次启动前恢复缺失的注册，宿主不再执行 CAPTCHA Plus 时拒绝启动，'
+            '启动后 CAPTCHA Plus 未响应则停止服务 / '
+            f'startup guard {persistence.path(unit)}: every start restores a missing registration, refuses a host '
+            'that would no longer enforce CAPTCHA Plus, and stops the service if CAPTCHA Plus does not answer',
+        )
+    elif not unit:
+        plan.note(
+            'caution',
+            '没有 systemd 服务：注册保存在宿主 config.js（git 更新与重新构建会保留），但没有启动保护 / '
+            'no systemd service: the registration lives in the host config.js (kept by git updates and '
+            'rebuilds) but there is no startup guard',
+        )
     if unit:
         plan.note(
             'restart', f'{unit}: 停止一次，切换后启动 / stopped once, started after the switch'
@@ -152,11 +193,13 @@ def describe_tianai(plan, state):
 
 def docker(args, plan):
     """Plan the extension part of a Docker Compose run; returns (compose file, service, installed)."""
-    from . import docker_install
+    from . import compose_registration, docker_install
 
     path, _, name, _ = docker_install.compose_base(args)
-    destination = path.parent / ('.captcha-plus-' + name) / 'extension'
+    home = path.parent / ('.captcha-plus-' + name)
+    destination = home / 'extension'
     installed = installed_version(destination)
+    registered, _ = compose_registration.status(path, home)
     plan.note('detected', f'Docker Compose: {path} · service {name}')
     if args.action == 'uninstall':
         common.require(installed, 'No installer-managed extension to remove.')
@@ -164,12 +207,17 @@ def docker(args, plan):
             'extension',
             {'compose': str(path), 'service': name, 'version': None},
             'remove',
-            f'从服务 {name} 移除 CAPTCHA Plus 挂载；扩展数据保留 / remove the CAPTCHA Plus mount from {name}; its data is kept',
+            f'从 {path} 删除 CAPTCHA Plus 挂载（文件未被改动时恢复为安装前的备份）；扩展数据保留 / '
+            f'remove the CAPTCHA Plus mounts from {path} (restoring the pre-install backup when the file is unchanged); its data is kept',
         )
         plan.note('restart', f'{name}: 重建容器一次 / container recreated once')
         return path, name, installed
     common.require(args.action != 'upgrade' or installed, 'Install first.')
     version = target_version(args)
+    common.require(
+        not (predates_persistence(version) and registered != 'absent'),
+        DOWNGRADE.format(target=version),
+    )
     plan.note(
         'detected',
         '扩展 / Extension: '
@@ -182,11 +230,26 @@ def docker(args, plan):
         'upgrade' if installed else 'install',
         f'CAPTCHA Plus {version} → {destination}',
     )
-    plan.note('preserve', f"{path} 与服务数据卷 / the Compose file and the service's data volume")
-    describe_tianai(plan, tianai_state(destination, args.tianai))
+    if registered == 'absent':
+        plan.note(
+            'install',
+            f'在 {path} 的服务 {name} 中加入 CAPTCHA Plus 挂载（标记注释之间，其余内容不变，先备份）：'
+            '面板重建、更新镜像或 docker compose up 都会保留 CAPTCHA Plus / '
+            f'CAPTCHA Plus mounts in {path}, service {name} (between marker comments; nothing else changes; '
+            'backed up first): rebuilds, image updates and docker compose up keep CAPTCHA Plus',
+        )
+    else:
+        plan.note('preserve', f'{path} 中的 CAPTCHA Plus 挂载 / the CAPTCHA Plus mounts in {path}')
+    if (home / docker_install.LEGACY_OVERRIDE).is_file():
+        plan.note(
+            'migrate',
+            '旧版覆盖文件 compose.override.json（移入 backups/，不再需要） / the pre-0.9.0 override file (moved to backups/)',
+        )
     plan.note(
-        'restart',
-        f'{name}: 以覆盖文件重建容器一次 / container recreated once with the override file',
+        'preserve',
+        "服务数据卷与 Compose 文件其余内容 / the service's data volume and the rest of the Compose file",
     )
+    describe_tianai(plan, tianai_state(destination, args.tianai))
+    plan.note('restart', f'{name}: 重建容器一次 / container recreated once')
     plan.note('safety', SAFETY)
     return path, name, installed

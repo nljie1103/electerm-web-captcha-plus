@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { jobErrorText } from './job-errors.js'
 import { Alert, Button, Checkbox, Input, Space, Tag } from 'antd'
 
-export default function ProxyRepairPanel({ lang, disabled, password, ip, peer, command, onPasswordRequired, onAccepted, onRefresh }) {
+export default function ProxyRepairPanel({ lang, disabled, password, ip, peer, command, state, docker, onPasswordRequired, onAccepted, onRefresh }) {
   const t = (en, cn) => lang === 'zh' ? cn : en
   const [agent, setAgent] = useState(null)
   const [confirm, setConfirm] = useState(false)
@@ -73,10 +73,22 @@ export default function ProxyRepairPanel({ lang, disabled, password, ip, peer, c
       setSending(false)
     }
   }
-  if (ip && !repair && !submitted.current) return null
+  const states = {
+    'not-configured': ['default', t('Not configured', '未配置')],
+    'configuration-required': ['orange', t('Configuration required', '需要配置')],
+    'configured-unverified': ['blue', t('Configured, not verified for this connection', '已配置，当前连接未验证')],
+    'degraded': ['orange', t('Degraded: the proxy no longer sends its proof', '降级：代理不再发送私有证明')],
+    'verified': ['green', t('Verified', '已验证')],
+    'repair-failed': ['red', t('Repair failed (rolled back)', '修复失败（已回滚）')]
+  }
+  const shown = agent?.operation === 'repair-ip' && agent.state === 'failed' ? 'repair-failed' : state
+  const [stateColor, stateText] = states[shown] || states['not-configured']
+  const grant = agent?.capabilities?.repair
+  const header = <Space wrap><strong>{t('Reverse proxy IP repair', '反向代理 IP 一键修复')}</strong><Tag color={stateColor}>{stateText}</Tag><Tag color={authorized ? 'green' : 'default'}>{authorized ? t('Host authorized', '宿主已授权') : t('Host authorization required', '需要宿主授权')}</Tag></Space>
+  if (ip && !repair && !submitted.current) return <section className="console-limit-card">{header}</section>
   return (
     <section className="console-limit-card">
-      <Space wrap><strong>{t('Reverse proxy IP repair', '反向代理 IP 一键修复')}</strong><Tag color={authorized ? 'green' : 'default'}>{authorized ? t('Host authorized', '宿主已授权') : t('Host authorization required', '需要宿主授权')}</Tag></Space>
+      {header}
       <p className="plus-security-muted">{t('Connection peer: ', '当前连接来源：')}{peer || '—'}{agent?.repairDomain ? ' · ' + agent.repairDomain : ''}</p>
       {repair && active && <Alert type="info" showIcon message={phase || t('Repair queued', '修复任务已提交')} description={t('Electerm may briefly disconnect. Do not submit another repair.', 'Electerm 可能短暂断开，请勿重复提交。')} />}
       {active && !repair && <Alert type="info" showIcon message={t('Another host operation is running.', '其他宿主任务正在执行。')} />}
@@ -94,7 +106,11 @@ export default function ProxyRepairPanel({ lang, disabled, password, ip, peer, c
       )}
       {!authorized && !active && !ip && (
         <>
-          <p>{t('Complete one-time authorization in the host installer. After that, use Repair now here.', '请在宿主安装器完成一次限定授权，之后即可直接点击立即修复。')}</p>
+          {(grant === 'expired' || grant === 'consumed') && <Alert type="info" showIcon message={jobErrorText(grant === 'expired' ? 'repair-expired' : 'repair-consumed', lang)} />}
+          <p>{docker
+            ? t('Run the one-time authorization as root on the Docker host. It grants one repair of this site for a limited time, nothing else. After that, use Repair now here.', '请在 Docker 宿主上以 root 运行一次性授权：只授权在限定时间内修复本站点一次，不授予其他权限。之后即可在此点击立即修复。')
+            : t('Complete one-time authorization in the host installer. After that, use Repair now here.', '请在宿主安装器完成一次限定授权，之后即可直接点击立即修复。')}
+          </p>
           {command && <Button size="small" onClick={() => setShow(v => !v)}>{t('One-time authorization command', '查看一次性授权命令')}</Button>}
           {show && command && (
             <>

@@ -86,8 +86,8 @@ limits:
   import modules, not their names (`common.run(...)`,
   `proxy_config.root_owned(...)`), so a test patches one place for every
   caller. Entry scripts keep their paths and command lines (`install.sh`,
-  `scripts/install.py`, `scripts/quick_install.py`, `scripts/update-agent.py`
-  and the root helper files). Names that a running update agent of an
+  `scripts/install.py`, `scripts/quick_install.py`, `scripts/update-agent.py`,
+  `scripts/tui.py`, `scripts/docker_agent.py` and the root helper files). Names that a running update agent of an
   earlier release imports lazily from the files an online update installed
   keep working (`scripts/proxy_web.py`), because such an agent runs until it
   restarts itself.
@@ -165,11 +165,13 @@ python3 tools/check-licenses.py              # licenses of installed and bundled
 services/tianai/build-jar.sh --check         # bundled JAR reproduces from source
 npm test                                     # unit and regression (host f9bca38)
 ELECTERM_WEB_DIR=../hosts/0ea3040 npm test   # oldest supported host
+ELECTERM_WEB_DIR=../hosts/5785b2c npm test   # Electerm Web 6.6.6
 npm run test:installer                       # installer, mocked system calls
 npm run test:browser                         # real Chromium, stubbed vendor SDKs
 npm run test:runtime                         # real Java Tianai service
 tools/ci/integration/run.sh all              # real systemd/sudo/Nginx/Docker, disposable:
-                                             # Debian 12 sudo.ws, Ubuntu 26.04 sudo-rs, BT/aaPanel layout
+                                             # Debian 12 sudo.ws, Ubuntu 26.04 sudo-rs, BT/aaPanel layout,
+                                             # docker-host: root BT-style Docker host, sibling containers
 ```
 
 Run these one at a time. The browser and integration suites compete for the
@@ -287,6 +289,35 @@ Never bypass a failed or missing check to publish.
 - Before Nginx parses anything as root, the helper verifies the whole
   include tree; never add an operation that runs `nginx -t`, `nginx -T` or a
   reload without that preflight.
+- The Docker host agent (`scripts/docker_agent.py`, root) acts only within
+  `agent/capabilities.json`. Online update and console repair are separate
+  capabilities granted separately in the terminal; neither may imply the
+  other, and a repair grant stays expiring and single use. The persistence
+  guard needs no capability and always runs on root Docker hosts; it may
+  only restore the marked Compose lines, recreate the one service or stop
+  it, and it skips while `install.lock` is held. The container's only
+  writable host path is its request folder; the other registration mounts
+  are read-only: never mount the Docker socket, run privileged, add
+  capabilities or mount other host paths for it. Everything in the
+  request folder is untrusted (the official image runs as root): open it
+  from its root-owned parent, examine entries through `O_PATH` without
+  following links, accept only fixed JSON requests, and never take a path,
+  URL, command or service from a request. Updates recreate only the
+  registered service with `--pull never`.
+- Persistence is a default, not an option: Docker installs register in the
+  deployment's own Compose file (`compose_registration.py`; textual edits
+  between the marker comments, verified with `docker compose config`, the
+  original backed up), source installs with a systemd unit get the
+  `50-captcha-plus.conf` startup guard, and both generated `config.js`
+  files run `host-guard.js` before loading anything. Every failure of the
+  registration must leave the host not serving sign-in rather than serving
+  it with the password alone. When a host change breaks a path that
+  `host-guard.js` checks, update `host-compat.js`, `host_compat.py` and the
+  guard together; `test/host-compat.test.js` runs it against every pinned
+  host.
+- The interactive menu (`scripts/tui.py`) only chooses what install.py
+  runs; install.py keeps its single plan and confirmation. The menu's own
+  typed `UNINSTALL` before an uninstall is the owner's explicit requirement.
 
 ## Delivery report
 

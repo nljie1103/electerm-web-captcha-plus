@@ -11,6 +11,7 @@ import { pathToFileURL } from 'node:url'
 import { host } from './host.js'
 import { hostFiles, loginHook, sessionBinding, sessionCookie } from '../host-compat.js'
 import { createExtension } from '../index.js'
+import { hostProblems } from '../host-guard.js'
 
 test('the host has the files the extension and installers identify it by', () => {
   for (const file of Object.values(hostFiles)) assert.ok(existsSync(join(host, file)), file)
@@ -21,7 +22,7 @@ test('the installers check the same host files', () => {
   const python = readFileSync(new URL('../scripts/manager/host_compat.py', import.meta.url), 'utf8')
   const value = name => new RegExp(`^${name} = '([^']*)'$`, 'm').exec(python)?.[1]
   assert.deepEqual(
-    { browserAuth: value('BROWSER_AUTH'), extensions: value('EXTENSIONS'), appEntry: value('APP_ENTRY'), loginHook: value('LOGIN_HOOK') },
+    { browserAuth: value('BROWSER_AUTH'), extensions: value('EXTENSIONS'), appEntry: value('APP_ENTRY'), server: value('SERVER'), loginHook: value('LOGIN_HOOK') },
     { ...hostFiles, loginHook }
   )
 })
@@ -48,4 +49,8 @@ test('a host login issues the session cookie the management API binds to', async
   assert.ok(cookie.startsWith(sessionCookie + '='), cookie.split('=')[0])
   assert.equal(sessionBinding({ headers: { cookie: 'other=1; ' + cookie } }), cookie)
   assert.equal(sessionBinding({ headers: { cookie: sessionCookie + '=short' } }), undefined)
+})
+
+test('the startup guard accepts this host', () => {
+  assert.deepEqual(hostProblems(host), [])
 })

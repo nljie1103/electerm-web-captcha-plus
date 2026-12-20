@@ -1,5 +1,6 @@
 import { BlockList, isIP } from 'node:net'
 import { timingSafeEqual } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
 
 // Canonicalize mapped IPv4 addresses as IPv4. No ports, zones or hostnames.
 export function normalizeIp(value) {
@@ -41,8 +42,31 @@ export function parseWhitelist(value = '') {
 
 const forwarded = ['forwarded', 'x-forwarded-for', 'x-real-ip', 'cf-connecting-ip', 'true-client-ip', 'x-electerm-client-ip', 'x-electerm-proxy-token']
 
+// The container's default IPv4 gateway, read from the kernel routing table.
+// Docker's port publishing connects from that address for every client.
+export function containerGateway({ fs = { existsSync, readFileSync } } = {}) {
+  if (!fs.existsSync('/.dockerenv') && !fs.existsSync('/run/.containerenv')) return null
+  try {
+    for (const line of fs.readFileSync('/proc/net/route', 'utf8').split('\n').slice(1)) {
+      const [, destination, gateway] = line.trim().split(/\s+/)
+      if (destination !== '00000000' || !/^[0-9A-F]{8}$/i.test(gateway || '') || gateway === '00000000') continue
+      // Little-endian hexadecimal, as the kernel prints it.
+      return [6, 4, 2, 0].map(i => parseInt(gateway.slice(i, i + 2), 16)).join('.')
+    }
+  } catch {
+    // No routing table: no gateway to exclude.
+  }
+  return null
+}
+
+// In direct mode the peer must be the client itself. A loopback peer, or the
+// container's gateway, is a local hop that every client would share.
+function localHop(ip, gateway) {
+  return ip === '::1' || ip.startsWith('127.') || ip === gateway
+}
+
 // Host-only trust boundary. A web setting must never make a proxy trusted.
-export function createIpSource(env) {
+export function createIpSource(env, { gateway = containerGateway() } = {}) {
   const mode = env.PLUS_LOGIN_IP_SOURCE || 'disabled'
   if (!['disabled', 'direct', 'trusted-proxy'].includes(mode)) throw new TypeError('Invalid login IP source')
   const proxies = new Set()
@@ -65,9 +89,13 @@ export function createIpSource(env) {
     if (mode === 'direct') {
       // Unexpected forwarding headers are evidence of a different topology.
       if (forwarded.some(name => Object.hasOwn(req.headers || {}, name))) return null
-      return peer
+      return localHop(peer, gateway) ? null : peer
     }
     if (!proxies.has(peer)) return null
+    // Docker's published port connects from the container's gateway for
+    // every local process, so that peer alone proves nothing: it must also
+    // carry the private proof.
+    if (!token && peer === gateway) return null
     // A managed proxy proves its identity with a private header and
     // overwrites a dedicated address header. Legacy manual setup uses XFF.
     if (token) {
@@ -80,7 +108,7 @@ export function createIpSource(env) {
   }
   const diagnose = (req) => {
     const peer = normalizeIp(req.socket?.remoteAddress)
-    return { peer, authenticatedProxy: !!token, reason: resolve(req) ? 'verified' : mode === 'disabled' ? 'disabled' : mode === 'direct' ? 'unexpected-forwarding' : !proxies.has(peer) ? 'untrusted-peer' : token ? 'proxy-proof-missing' : 'invalid-forwarding' }
+    return { peer, authenticatedProxy: !!token, reason: resolve(req) ? 'verified' : mode === 'disabled' ? 'disabled' : mode === 'direct' ? (peer && localHop(peer, gateway) ? 'local-proxy-peer' : 'unexpected-forwarding') : !proxies.has(peer) ? 'untrusted-peer' : token ? 'proxy-proof-missing' : peer === gateway ? 'proxy-proof-required' : 'invalid-forwarding' }
   }
   return { mode, resolve, diagnose }
 }

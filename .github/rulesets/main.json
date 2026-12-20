@@ -48,6 +48,14 @@
             "integration_id": 15368
           },
           {
+            "context": "Unit tests (host 5785b2c, amd64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Unit tests (host 5785b2c, arm64)",
+            "integration_id": 15368
+          },
+          {
             "context": "Installer tests (amd64)",
             "integration_id": 15368
           },
@@ -157,6 +165,14 @@
           },
           {
             "context": "Integration docker-compose (arm64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration docker-host (amd64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration docker-host (arm64)",
             "integration_id": 15368
           },
           {

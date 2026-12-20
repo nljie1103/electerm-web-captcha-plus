@@ -30,6 +30,20 @@ helper_path() { echo /usr/local/lib/captcha-plus-proxy/*/helper; }
 panel_master_pid() { pgrep -f '^nginx: master process /www/server/nginx/sbin/nginx( |$)' | head -1; }
 start_time() { awk '{print $22}' "/proc/$1/stat"; }
 # stop_master: stop whatever Nginx master the PID file names (test cleanup).
+# helper_run <operation>: the fixed helper, as the test user's sudo runs it. The
+# update worker may hold the helper's lock for a moment (helper-busy): retried.
+helper_run() {
+  local out status
+  for _ in $(seq 15); do
+    status=0
+    out=$(sudo -n "$helper" "$1" 2>&1) || status=$?
+    [ "$status" != 0 ] && grep -qx 'Proxy helper failed: helper-busy' <<<"$out" || break
+    sleep 1
+  done
+  printf '%s\n' "$out"
+  return "$status"
+}
+
 stop_master() {
   local pid
   pid=$(admin cat /www/server/nginx/logs/nginx.pid)
@@ -91,7 +105,7 @@ case $current in
 boundary)
 step 'Privilege boundary: fixed helper operations, nothing else'
 sudo -K
-sudo -n "$helper" check >/dev/null || fail 'helper check not granted'
+helper_run check >/dev/null || fail 'helper check not granted'
 [ "$(sudo -n "$helper" status)" = '{"protocol": 2, "pending": false}' ] || fail 'helper status not granted or unexpected'
 for denied in "$helper revoke" "$helper apply extra" "/usr/bin/nginx -t" "/usr/bin/systemctl reload nginx.service" "true"; do
   # shellcheck disable=SC2086
@@ -116,7 +130,7 @@ sudo -K
 out=$(sudo -n "$helper" apply 2>&1) && fail 'apply accepted an include owned by the deployment user'
 [ ! -e "$marker" ] || { echo "$out"; fail 'Nginx parsed the untrusted include as root'; }
 grep -qx 'Proxy helper failed: nginx-tree-untrusted' <<<"$out" || { echo "$out"; fail 'expected nginx-tree-untrusted'; }
-out=$(sudo -n "$helper" check 2>&1) && fail 'check accepted an untrusted include'
+out=$(helper_run check 2>&1) && fail 'check accepted an untrusted include'
 [ ! -e "$marker" ] || fail 'check parsed the untrusted include as root'
 grep -qx 'Proxy helper failed: nginx-tree-untrusted' <<<"$out" || { echo "$out"; fail 'check: expected nginx-tree-untrusted'; }
 admin chown root "$untrusted"
@@ -208,7 +222,7 @@ systemctl is-active --quiet nginx.service || fail 'nginx.service not active'
 ! grep -q 'nginx.service' "/proc/$master/cgroup" || fail 'the master is still in nginx.service'
 pass "master $master runs outside nginx.service"
 sudo -K
-sudo -n "$helper" check >/dev/null || fail 'helper check refused the panel master'
+helper_run check >/dev/null || fail 'helper check refused the panel master'
 pass 'the helper verifies the panel master'
 
 step 'Panel restart: revoke, re-authorize and repair, all reloading the panel master'
@@ -232,7 +246,7 @@ admin /etc/init.d/nginx stop >/dev/null
 admin cp -p /www/server/nginx/sbin/nginx /www/server/nginx/sbin/nginx-copy
 admin /www/server/nginx/sbin/nginx-copy -c /www/server/nginx/conf/nginx.conf
 sudo -K
-out=$(sudo -n "$helper" check 2>&1) && { echo "$out"; fail 'check accepted a copy of the binary'; }
+out=$(helper_run check 2>&1) && { echo "$out"; fail 'check accepted a copy of the binary'; }
 grep -qx 'Proxy helper failed: nginx-unavailable' <<<"$out" || { echo "$out"; fail 'copy: expected nginx-unavailable'; }
 status=0
 log=$(with_tty '' bash "$EXT_SRC/install.sh" source repair-ip --host "$HOST_DIR" --systemd electerm-web.service 2>&1) || status=$?
@@ -243,7 +257,7 @@ stop_master
 admin rm -f /www/server/nginx/sbin/nginx-copy
 admin unshare --mount --propagation private /www/server/nginx/sbin/nginx -c /www/server/nginx/conf/nginx.conf
 sudo -K
-out=$(sudo -n "$helper" check 2>&1) && { echo "$out"; fail 'check accepted a master in another mount namespace'; }
+out=$(helper_run check 2>&1) && { echo "$out"; fail 'check accepted a master in another mount namespace'; }
 grep -qx 'Proxy helper failed: nginx-unavailable' <<<"$out" || { echo "$out"; fail 'namespace: expected nginx-unavailable'; }
 status=0
 log=$(with_tty '' bash "$EXT_SRC/install.sh" source repair-ip --host "$HOST_DIR" --systemd electerm-web.service 2>&1) || status=$?
@@ -254,7 +268,7 @@ expect_confirmations 0 "$log" 'refused repair (other mount namespace)'
 stop_master
 admin systemctl restart nginx.service
 sudo -K
-sudo -n "$helper" check >/dev/null || fail 'helper check not restored after restarting nginx.service'
+helper_run check >/dev/null || fail 'helper check not restored after restarting nginx.service'
 pass 'refused with a precise reason; site unchanged; nginx.service restores it'
 ;;
 

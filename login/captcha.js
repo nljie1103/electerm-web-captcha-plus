@@ -263,7 +263,9 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
         ? await altcha.verify(entry.answers[key], proof)
         : provider === 'tianai'
           ? await tianai.verify(entry.answers[key], proof)
-          : await (await getCloud(provider)).verify(proof, req.socket.remoteAddress, id, diagnose)
+          // The verified client address when the trusted IP source has one;
+          // otherwise the TCP peer (Tencent requires an address).
+          : await (await getCloud(provider)).verify(proof, clientKey(req), id, diagnose)
       return passed === true
     } catch (e) {
       logFailure('login', 'captcha-verification-error', e)

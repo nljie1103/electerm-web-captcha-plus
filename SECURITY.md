@@ -31,6 +31,9 @@
 
 - 网页进程永远不获得通用 sudo 权限。宿主更新服务与 root 修复器只执行固定操作，sudoers 只授权固定命令，授权须管理员在终端明确同意；卸载撤销安装时授予的权限。
 - root 修复器在 Nginx 以 root 解析任何配置前校验整个 include 树的所有权、符号链接与路径，所有变更带事务日志、备份与回滚。
+- Docker 主机的 root 宿主代理只对已注册的一个 Compose 服务执行固定操作；“在线更新”与“反向代理修复”两种能力分别授权、互不包含，修复授权限时且仅可使用一次。容器只获得私有请求目录，从不获得 Docker Socket、特权模式或宿主路径；宿主代理通过不跟随链接的描述符读取该目录。
+- 持久化失败关闭：CAPTCHA Plus 默认保持注册（源码部署的 systemd 启动检查，Docker 部署写入其 Compose 文件）。生成的 `config.js` 在加载前检查宿主，登录不会调用扩展的宿主不会启动；源码服务启动后 CAPTCHA Plus 不响应则本次启动失败；root 管理的 Docker 主机上，宿主代理停止 CAPTCHA Plus 不响应的容器。
+- 可信 IP：本机回环与容器网关对端从不被当作访客；容器网关只有同时带有私有令牌才被信任；从不信任网段或单独的转发头。
 - 密钥字段使用 AES-256-GCM 加密存储在私有目录（0700）；常规接口不返回原值，查看单个隐藏字段需要重新验证管理员密码并留下审计记录。
 - 每个版本在发布前须通过本地与 GitHub Actions 的全部必需检查，包括 CodeQL、依赖审计与一次性容器中真实的 systemd、sudo、Nginx 与 Docker 集成测试。
 
@@ -62,6 +65,9 @@ Out of scope: issues in the official Electerm Web host (report them [upstream](h
 
 - The web process never gains general sudo. The host update service and the root helper perform fixed operations only; sudoers grants list fixed commands and require explicit administrator consent in a terminal; uninstall revokes what install granted.
 - Before Nginx parses any configuration as root, the helper verifies ownership, symlinks and paths across the whole include tree. Every change has a transaction journal, backups and rollback.
+- On Docker hosts the root host agent performs fixed operations on the one registered Compose service only. Online update and proxy repair are granted separately and neither includes the other; a repair grant expires and is single use. The container gets only its private request folder, never the Docker socket, privileged mode or host paths; the agent reads that folder through descriptors that follow no links.
+- Persistence fails closed: CAPTCHA Plus stays registered by default (a systemd start check for source hosts, the deployment's own Compose file for Docker). The generated `config.js` checks the host before loading, so a host whose sign-in would not call the extension does not start; a source service in which CAPTCHA Plus does not answer after starting fails that start; on Docker hosts administered as root the host agent stops a container in which CAPTCHA Plus does not answer.
+- Trusted client IP: loopback and container-gateway peers are never taken for visitors; a container gateway is trusted only together with the private token; never a subnet or forwarding headers alone.
 - Secret fields are stored with AES-256-GCM in a private (0700) directory. Ordinary API responses never return them; revealing one field requires the administrator password again and is audited.
 - Every release must pass all required checks locally and in GitHub Actions, including CodeQL, dependency audit and real systemd, sudo, Nginx and Docker integration tests in disposable containers.
 - Release integrity: installs and updates fetch this repository's stable tags over HTTPS. Tags are annotated but not signed, and the update service verifies no signature, so trust rests on the GitHub account and the repository rulesets that require every check. The bundled Tianai JAR is rebuilt byte for byte in CI and its checksum is committed.

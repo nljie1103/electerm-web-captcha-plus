@@ -60,8 +60,20 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 
 - **更新服务**：仅在安装器征得同意后安装，作为同一用户的 systemd 服务。只接受私有队列中的固定请求类型，只下载本仓库的正式版本标签，并运行该版本中的安装器。源码宿主的停启只通过精确授权这两条 `systemctl` 命令的 sudoers 规则完成。
 - **root 修复器**：`proxy-root.py` 与 `proxy_config.py` 经管理员在终端明确同意后安装为 root 所有文件，只在终端安装或升级的同一份计划中更新，网页更新永远不会替换它们。只接受针对固定 root 所有计划的 `check`、`status`、`apply`、`rollback` 与 `commit`；`revoke` 需要管理员本人的 sudo。Nginx 以 root 解析任何配置前，修复器先校验整个 include 树；每次变更都有事务日志、备份与回滚。
+- **Docker 宿主代理**：在以 root 管理的 Docker 主机上，同一更新服务以 root 运行（`docker_agent.py`，由 `update-agent.py --docker-home` 启动），只服务一个已注册的 Compose 服务。它始终守护注册（见下文“持久化”）。其他能力（`agent/capabilities.json`：在线更新，以及限时、仅可使用一次的后台修复授权）在终端分别授予。容器唯一可写的宿主路径是请求目录（`queue/`，挂载在设置目录的 `online-update/` 上）；宿主代理从 root 所有的上级目录打开它一次，并通过不跟随链接的 `O_PATH` 描述符读取其中条目。更新只以 `--pull never` 重建该服务；修复复用 root 修复器，把代理信任写入 `host/proxy-trust.env`（root 所有，只读挂载），重启容器并端到端验证 HTTPS 链路。
 - **协议版本**：两个修复器文件中的 `PROTOCOL` 标识接口版本。兼容改动保持不变；安全修复或接口变化会递增，每台主机需要在终端重新授权一次。每个已发布修复器的摘要记录在 `RELEASED_HELPERS` 中，由 `tools/check-release.py` 校验。
 - **已有的宽泛 sudo**：部署用户本已可免密码以 root 运行任意命令时，安装器在计划中说明有限授权不会增加隔离，并且从不修改该用户的 sudoers 规则（见 docs/install.zh-CN.md 的“部署用户的权限”）。
+
+## 持久化
+
+CAPTCHA Plus 默认保持注册：宿主自身的更新、重新构建、容器重建与重启都不会让登录只受密码保护；注册无法保持时，宿主根本不提供登录。
+
+| | 注册位置 | 由谁保持 | 何时失败关闭 |
+|:---|:---|:---|:---|
+| 源码 | 宿主的 `config.js`（上游 git 不跟踪） | `git pull`、`npm ci`、重新构建；systemd drop-in `50-captcha-plus.conf` 在每次启动前恢复缺失的 `config.js`（`manage-host.js ensure`） | 宿主登录不再调用扩展或 `config.js` 被替换（不启动）；启动后 CAPTCHA Plus 不响应（`manage-host.js verify` 使本次启动失败） |
+| Docker | 部署自身 Compose 文件中、标记注释之间的四个绑定挂载（`scripts/manager/compose_registration.py`） | 按该文件的每次重建（面板重建与更新镜像、`docker compose up`）及重启；root 主机上宿主代理的守护会补回这些行，并重建缺少挂载的容器 | 镜像不会调用扩展（不启动）；root 主机上，CAPTCHA Plus 不响应的容器会被守护停止 |
+
+两种生成的 `config.js` 都先运行 `host-guard.js`：它在宿主自己的文件中检查宿主加载登录扩展、在密码前及验证时调用扩展的代码路径（文件列表在 `host-compat.js`；`test/host-compat.test.js` 对每个固定宿主运行该检查），缺少任何一处就在加载任何内容前抛出错误。宿主把抛错的 `config.js` 视为启动失败。Docker 的 `config.js` 还会加载 `host-state.js`，读取宿主状态目录（部署信息与代理信任；Compose 文件中设置的值优先）。Compose 修改是经 `docker compose config` 校验的文本插入（服务配置除这几个挂载外必须完全一致），原文件先备份，卸载时若文件未被改动则原样恢复。
 
 ## 兼容性
 

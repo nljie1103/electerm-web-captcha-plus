@@ -332,3 +332,31 @@ test('refresh discards ALTCHA, Tianai and commercial verification receipts and p
     if (type === 'tianai') assert.equal(next.challenges[0].deferred, true)
   }
 })
+
+test('cloud providers receive the verified client address, not the proxy peer', async () => {
+  const seen = []
+  const cloud = Object.fromEntries(['turnstile', 'hcaptcha'].map(type => [type, {
+    publicConfig: {},
+    verify: async (proof, ip) => {
+      seen.push([type, ip])
+      return true
+    }
+  }]))
+  // Behind a trusted proxy the TCP peer is the proxy; clientKey resolves the
+  // visitor the proxy vouched for.
+  const verified = new Map([['127.0.0.1', '203.0.113.24']])
+  const mfa = createLoginMfa({ ENABLE_AUTH: '1', CAPTCHA_TYPE: 'turnstile,hcaptcha' }, {
+    cloudProviders: cloud,
+    clientKey: r => verified.get(r.socket.remoteAddress) || r.socket.remoteAddress
+  })
+  const proxied = body => ({ ...req(body), socket: { remoteAddress: '127.0.0.1' } })
+  let challenge
+  await mfa.challenge(proxied({}), { json: (value) => {
+    challenge = value
+  } })
+  for (const part of challenge.challenges) {
+    const r = await mfa.verifyCaptchaPart(proxied({ captchaId: challenge.id, part: part.type, proof: { token: 'fixture-' + part.type } }), Date.now())
+    assert.equal(r.status, 200)
+  }
+  assert.deepEqual(seen, [['turnstile', '203.0.113.24'], ['hcaptcha', '203.0.113.24']])
+})

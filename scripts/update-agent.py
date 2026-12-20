@@ -495,6 +495,11 @@ def process_request(
 
 
 def main():
+    if '--docker-home' in sys.argv[1:]:
+        # Root host agent of a Docker deployment (see docker_agent.py).
+        import docker_agent
+
+        return docker_agent.main(sys.argv[1:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--settings-dir', required=True)
     parser.add_argument('--host')

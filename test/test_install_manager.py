@@ -11,6 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from manager import (
     common,
+    compose_registration,
     consent,
     deploy,
     docker_install,
@@ -290,7 +291,7 @@ class InstallTests(unittest.TestCase):
                         'web',
                         service,
                         self.root / 'compose.yml',
-                        self.root / 'override.json',
+                        self.root / 'home',
                     )
                 runner.assert_not_called()
 
@@ -302,7 +303,7 @@ class InstallTests(unittest.TestCase):
                     'web',
                     self.service(),
                     self.root / 'compose.yml',
-                    self.root / 'override.json',
+                    self.root / 'home',
                 )
 
     def test_docker_rejects_changed_compose_configuration(self):
@@ -312,53 +313,51 @@ class InstallTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(common.InstallError, 'configuration differs'):
                 docker_install.docker_preflight(
-                    ['docker', 'compose'], 'web', self.service(), path, self.root / 'override.json'
+                    ['docker', 'compose'], 'web', self.service(), path, self.root / 'home'
                 )
 
-    def test_override_has_no_secrets_or_host_data_changes(self):
-        override = docker_install.compose_override(self.dest, 'web')['services']['web']
-        self.assertEqual(list(override), ['volumes'])
-        self.assertEqual(
-            {v['target'] for v in override['volumes']},
-            {docker_install.MOUNT, docker_install.DOCKER_HOST + '/config.js'},
-        )
-        self.assertTrue(
-            all(v['read_only'] and not v['bind']['create_host_path'] for v in override['volumes'])
-        )
+    def test_registration_mounts_carry_no_secrets_or_host_data(self):
+        home = self.root / 'docker'
+        for v in compose_registration.model(home):
+            self.assertEqual(set(v) - {'read_only'}, {'type', 'source', 'target', 'bind'})
+            self.assertTrue(v['source'].startswith(str(home) + '/'))
+            self.assertNotEqual(v['target'], docker_install.DATA)
 
     def test_docker_rollback_restores_previous_install(self):
         home = self.root / 'docker'
-        home.mkdir()
+        home.mkdir(mode=0o700)
         destination = home / 'extension'
         deploy.activate(self.candidate('1.0.0'), destination)
-        override = home / 'compose.override.json'
-        original = json.dumps(docker_install.compose_override(destination, 'web'))
-        override.write_text(original)
-        args = SimpleNamespace(action='upgrade', version=None, tianai=False)
+        path = self.root / 'compose.yml'
+        original = (
+            'services:\n  web:\n    image: zxdong262/electerm-web\n'
+            '    volumes:\n      - ./data:/home/electerm/data\n'
+        )
+        path.write_text(original)
+        args = SimpleNamespace(action='upgrade', version=None, tianai=False, project_name='p')
         commands = []
 
         def runner(*cmd, **kwargs):
             commands.append(cmd)
-            if 'config' in cmd:
+            if '--quiet' in cmd:
                 raise RuntimeError('fixture failed config check')
 
         with patch.object(
-            docker_install, 'docker_preflight', return_value=('image', 'extension')
+            docker_install, 'docker_preflight', return_value=('image', 'compose', (0, 0))
         ), patch.object(
             deploy, 'stage_release', side_effect=lambda *a, **k: self.candidate('2.0.0')
-        ), patch.object(common, 'run', side_effect=runner):
+        ), patch.object(compose_registration, 'check'), patch.object(
+            common, 'run', side_effect=runner
+        ):
             with self.assertRaises(RuntimeError):
                 docker_install.docker_locked(
-                    args,
-                    self.root / 'compose.yml',
-                    ['docker', 'compose'],
-                    'web',
-                    self.service(),
-                    home,
+                    args, path, ['docker', 'compose'], 'web', self.service(), home
                 )
         self.assertEqual(deploy.version(destination), '1.0.0')
-        self.assertEqual(override.read_text(), original)
-        self.assertTrue(any('up' in cmd and str(override) in cmd for cmd in commands))
+        self.assertEqual(path.read_text(), original)
+        self.assertFalse((home / compose_registration.STATE).exists())
+        self.assertTrue(any('up' in cmd and '--force-recreate' in cmd for cmd in commands))
+        self.assertFalse(any('compose.override.json' in ' '.join(map(str, c)) for c in commands))
 
     def test_source_online_health_failure_restores_previous_version(self):
         import os
@@ -421,3 +420,84 @@ class InstallTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class StartupGuard(unittest.TestCase):
+    """The source deployment's systemd drop-in (persistence)."""
+
+    def test_drop_in_runs_ensure_before_and_verify_after_each_start(self):
+        from manager import persistence
+
+        text = persistence.render(
+            Path('/srv/electerm web'), Path('/srv/ext'), Path('/usr/bin/node')
+        )
+        self.assertTrue(text.startswith(persistence.MARK + '\n[Service]\n'))
+        self.assertIn(
+            'ExecStartPre="/usr/bin/node" "/srv/ext/scripts/manage-host.js" ensure "/srv/electerm web"\n',
+            text,
+        )
+        self.assertIn(
+            'ExecStartPost="/usr/bin/node" "/srv/ext/scripts/manage-host.js" verify "/srv/electerm web"\n',
+            text,
+        )
+        self.assertEqual(
+            persistence.path('electerm-web.service'),
+            Path('/etc/systemd/system/electerm-web.service.d/50-captcha-plus.conf'),
+        )
+
+    def test_unattended_runs_do_not_install_it(self):
+        import os
+
+        from manager import persistence
+
+        with patch.object(persistence, 'current', return_value=None), patch.dict(
+            os.environ, {'CAPTCHA_PLUS_NONINTERACTIVE': '1'}
+        ), patch.object(persistence, 'install') as install:
+            with self.assertRaises(common.InstallError):
+                persistence.ensure('h.service', '/h', '/e')
+            install.assert_not_called()
+
+    def test_rollback_restores_what_was_there(self):
+        from manager import persistence
+
+        with patch.object(persistence, 'current', return_value=None), patch.object(
+            persistence, 'install'
+        ), patch.object(persistence, 'node', return_value=Path('/usr/bin/node')):
+            step = persistence.ensure('h.service', '/h', '/e')
+        self.assertEqual(step, ('remove', None))
+        with patch.object(persistence, 'remove') as remove, patch.object(
+            persistence, 'install'
+        ) as install:
+            persistence.undo('h.service', step)
+            persistence.undo('h.service', ('restore', 'old'))
+            persistence.undo('h.service', ('keep', None))
+        remove.assert_called_once_with('h.service')
+        install.assert_called_once_with('h.service', 'old')
+
+    def test_older_release_cannot_replace_a_guarded_install(self):
+        self.assertTrue(preflight.predates_persistence('v0.8.2'))
+        self.assertFalse(preflight.predates_persistence('v0.9.0'))
+        self.assertFalse(preflight.predates_persistence('v1.0.0'))
+
+
+class LockWait(unittest.TestCase):
+    def test_a_docker_operation_waits_for_the_guard(self):
+        import tempfile
+        import threading
+        import time
+
+        with tempfile.TemporaryDirectory() as work:
+            lock = Path(work) / 'install.lock'
+            held = threading.Event()
+
+            def guard():
+                with common.operation_lock(lock):
+                    held.set()
+                    time.sleep(1.5)
+
+            thread = threading.Thread(target=guard)
+            thread.start()
+            held.wait()
+            with common.operation_lock(lock, 10):
+                pass
+            thread.join()

@@ -1,0 +1,326 @@
+#!/usr/bin/env bash
+# Docker host components on a BT/aaPanel-style root host (run.sh docker-host):
+# a privileged systemd container sharing the test machine's network and
+# Docker engine (sibling containers; $WORK has the same path on both), with
+# the panel's Nginx layout listening on loopback only.
+#   migrate   v0.8.2 (the override file of releases before persistence) as
+#             deployed on a panel host, upgraded as root with online update:
+#             CAPTCHA Plus moves into the panel's own Compose file (backed
+#             up, nothing else changed), the override is retired, the host
+#             agent runs, the container gets only its private request folder
+#             (no socket)
+#   persist   a panel rebuild (docker compose up --force-recreate), an image
+#             update, a container restart keep CAPTCHA Plus; an image that
+#             would not enforce it does not serve sign-in
+#   repair    console repair is refused until authorized; authorize-repair
+#             grants one expiring repair; the console's own queue code
+#             submits it; Nginx, proxy trust and the restart are verified end
+#             to end; the grant cannot be replayed; forged headers sent
+#             straight to the published port are not trusted
+#   update    a genuine online update between two controlled releases from
+#             a local release source (test-only agent setting), started
+#             through the console's queue code
+#   guard     the panel rewriting the Compose file without the CAPTCHA Plus
+#             lines and recreating the container: the agent restores both
+#   revoke    revoke restores Nginx and removes trust; uninstall removes the
+#             agent and gives back the Compose file as it was
+set -euo pipefail
+. /it/lib.sh
+: "${WORK:?}" "${ELECTERM_WEB_TAG:=6.3.6}"
+domain=ci.example.test
+project="captcha-plus-dh-$$"
+compose_dir=$WORK/www/server/panel/data/compose/example-project
+compose=$compose_dir/docker-compose.yaml
+home=$compose_dir/.captcha-plus-electerm-web
+port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+release=$WORK/release.git
+dc() { docker compose -f "$compose" -p "$project" "$@"; }
+official=zxdong262/electerm-web:$ELECTERM_WEB_TAG
+next_image=zxdong262/electerm-web:it-next-$$
+broken_image=zxdong262/electerm-web:it-broken-$$
+cleanup() {
+  systemctl list-units --all --plain --no-legend 'captcha-plus-agent-*' 2>/dev/null | awk '{print $1}' | xargs -r systemctl disable --now >/dev/null 2>&1 || true
+  dc down --volumes --remove-orphans >/dev/null 2>&1 || true
+  docker rmi "$next_image" "$broken_image" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+git config --global --add safe.directory '*'
+
+step 'Two controlled releases in a local, root-owned release source'
+src=$WORK/src
+git clone -q /src "$src"
+git -C "$src" -c user.name=CI -c user.email=ci@example.test checkout -q -b controlled
+make_release() {
+  local version=$1
+  node -e "const f='$src/package.json',p=require(f);p.version='$version';require('fs').writeFileSync(f,JSON.stringify(p,null,2)+'\n')"
+  git -C "$src" -c user.name=CI -c user.email=ci@example.test commit -q -am "release $version"
+  git -C "$src" -c user.name=CI -c user.email=ci@example.test tag -a "v$version" -m "Electerm Web CAPTCHA Plus v$version"
+}
+make_release 90.0.0
+make_release 90.0.1
+git init -q --bare "$release"
+git -C "$src" push -q "$release" v90.0.0 v90.0.1
+chmod -R go-w "$release"
+git -C "$src" -c advice.detachedHead=false checkout -q v90.0.0
+pass 'v90.0.0 and v90.0.1 tagged'
+
+step "Official image $ELECTERM_WEB_TAG under Compose in the panel's compose directory"
+mkdir -p "$compose_dir"
+cat > "$compose" <<YAML
+name: $project
+services:
+  electerm-web:
+    image: zxdong262/electerm-web:$ELECTERM_WEB_TAG
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:$port:5577"
+    environment:
+      HOST: "0.0.0.0"
+      ENABLE_AUTH: "1"
+      SERVER_PASS: "$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')"
+      DB_PATH: /home/electerm/data
+      PUBLIC_ORIGIN: https://$domain
+    volumes:
+      - data:/home/electerm/data
+volumes:
+  data:
+YAML
+cp "$compose" "$WORK/compose.before"
+dc up -d --quiet-pull >/dev/null
+wait_status 200 "http://127.0.0.1:$port/" 180
+
+step 'v0.8.2, the release before persistence, installed as root (override file)'
+legacy=$WORK/v0.8.2
+git -C /src rev-parse -q --verify 'refs/tags/v0.8.2^{commit}' >/dev/null || fail 'tag v0.8.2 missing from the checkout'
+git clone -q --branch v0.8.2 /src "$legacy" 2>/dev/null
+bash "$legacy/install.sh" docker install --compose-file "$compose" --yes >"$WORK/legacy.log" 2>&1 || { cat "$WORK/legacy.log"; fail 'v0.8.2 install failed'; }
+wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
+[ -f "$home/compose.override.json" ] || fail 'v0.8.2 wrote no override'
+cmp -s "$compose" "$WORK/compose.before" || fail 'v0.8.2 changed the Compose file'
+pass 'v0.8.2 registered through its override file'
+
+step 'Upgrade as root with online update (one plan, accepted with --yes)'
+bash "$src/install.sh" docker upgrade --compose-file "$compose" --online-update --yes >"$WORK/install.log" 2>&1 || { cat "$WORK/install.log"; fail 'upgrade failed'; }
+grep -q 'compose.override.json' "$WORK/install.log" || { cat "$WORK/install.log"; fail 'override migration not in the plan'; }
+grep -q 'Host agent: running' "$WORK/install.log" || { cat "$WORK/install.log"; journalctl -u 'captcha-plus-agent-*' --no-pager | tail -40; fail 'host agent not started'; }
+wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
+unit=$(systemctl list-units --plain --no-legend 'captcha-plus-agent-*' | awk '{print $1}')
+[ -n "$unit" ] && systemctl is-active --quiet "$unit" || fail 'agent unit inactive'
+grep -q '^User=root$' "/etc/systemd/system/$unit" && grep -q '^NoNewPrivileges=yes$' "/etc/systemd/system/$unit" || fail 'agent unit not hardened as expected'
+grep -q '^      # BEGIN Electerm Web CAPTCHA Plus' "$compose" || fail 'not registered in the Compose file'
+diff <(sed '/# BEGIN Electerm Web CAPTCHA Plus/,/# END Electerm Web CAPTCHA Plus/d' "$compose") "$WORK/compose.before" >/dev/null || fail 'the Compose file changed outside the CAPTCHA Plus lines'
+cmp -s "$(find "$home/backups" -name 'docker-compose.yaml.*.before-registration' | head -1)" "$WORK/compose.before" || fail 'no backup of the Compose file'
+[ ! -e "$home/compose.override.json" ] && [ -n "$(find "$home/backups" -name 'compose.override.json-backup-*')" ] || fail 'override not retired to backups/'
+[ "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$(dc ps -q electerm-web)")" = "$compose" ] || fail 'container not created from the Compose file alone'
+cid=$(dc ps -q electerm-web)
+mounts=$(docker inspect --format '{{range .Mounts}}{{.Destination}}={{.RW}} {{end}}' "$cid")
+grep -q '/home/electerm/data/captcha-plus/online-update=true' <<<"$mounts" || fail "request folder not mounted: $mounts"
+! grep -q 'docker.sock' <<<"$mounts" || fail 'docker socket reached the container'
+[ "$(docker inspect --format '{{.HostConfig.Privileged}}' "$cid")" = false ] || fail 'container privileged'
+cuid=$(dc exec -T electerm-web node -e 'console.log(process.getuid())')
+[ "$(stat -c %u:%a "$home/queue")" = "$cuid:700" ] && [ "$(stat -c %u:%a "$home/agent")" = 0:700 ] && [ "$(stat -c %u:%a "$home/host")" = 0:750 ] || fail 'host state ownership'
+status() { node -e "const s=require('$home/queue/status.json');console.log(String(s[process.argv[1]]===undefined?'':typeof s[process.argv[1]]==='object'?JSON.stringify(s[process.argv[1]]):s[process.argv[1]]))" "$1"; }
+[ "$(status deployment)" = docker ] && [ "$(status capabilities)" = '{"update":true,"repair":"none","guard":true}' ] || fail "status: $(cat "$home/queue/status.json")"
+pass 'registered in the Compose file only; agent: root, hardened; container: request folder only, not privileged, no socket'
+
+has_extension() {
+  local id
+  id=$(dc ps -q electerm-web)
+  [ -n "$id" ] && grep -q '/opt/electerm-captcha-plus ' <<<"$(docker inspect --format '{{range .Mounts}}{{.Destination}} {{end}}' "$id")"
+}
+loaded() { has_extension || fail "${1:-container} runs without CAPTCHA Plus"; }
+# derive <tag> [shell command run in the image first]: a new image from the official one.
+derive() {
+  local tag=$1 script=${2:-true} entry cmd id
+  entry=$(docker image inspect --format '{{json .Config.Entrypoint}}' "$official")
+  cmd=$(docker image inspect --format '{{json .Config.Cmd}}' "$official")
+  [ "$entry" = null ] && entry='[]'
+  [ "$cmd" = null ] && cmd='[]'
+  id=$(docker create --entrypoint sh "$official" -c "$script")
+  docker start -a "$id" >/dev/null
+  docker commit --change "ENTRYPOINT $entry" --change "CMD $cmd" --change "LABEL ci.derived=$tag" "$id" "$tag" >/dev/null
+  docker rm "$id" >/dev/null
+}
+
+step 'Persistence: a panel rebuild (Compose file alone) keeps CAPTCHA Plus'
+dc up -d --force-recreate --wait >/dev/null 2>&1
+wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
+loaded 'the rebuilt container'
+pass 'recreated from the Compose file: CAPTCHA Plus loaded'
+
+step 'Persistence: an image update keeps CAPTCHA Plus'
+derive "$next_image"
+sed -i "s#image: $official#image: $next_image#" "$compose"
+dc up -d --wait >/dev/null 2>&1
+wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
+loaded 'the updated container'
+[ "$(docker inspect --format '{{.Config.Image}}' "$(dc ps -q electerm-web)")" = "$next_image" ] || fail 'image not updated'
+pass 'new image: CAPTCHA Plus loaded'
+
+step 'Persistence: an image that would not enforce CAPTCHA Plus does not serve sign-in'
+derive "$broken_image" "sed -i 's/loginExtension\\.beforePassword/loginExtension.removedHook/g' src/app/lib/browser-auth.js"
+sed -i "s#image: $next_image#image: $broken_image#" "$compose"
+dc up -d >/dev/null 2>&1 || true
+sleep 20
+for _ in $(seq 10); do
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 --noproxy '*' "http://127.0.0.1:$port/" || true)
+  [ "$code" = 000 ] || fail "the incompatible image serves HTTP $code"
+  sleep 1
+done
+grep -q 'would not enforce CAPTCHA Plus' <<<"$(docker logs "$(dc ps -a -q electerm-web)" 2>&1)" || fail 'refusal not logged'
+sed -i "s#image: $broken_image#image: $official#" "$compose"
+dc up -d --wait >/dev/null 2>&1
+wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
+pass 'refused to start (fail closed); the official image serves CAPTCHA Plus again'
+
+step 'Persistence: a container restart keeps CAPTCHA Plus'
+docker restart "$(dc ps -q electerm-web)" >/dev/null
+wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
+loaded 'the restarted container'
+pass 'restarted: CAPTCHA Plus loaded'
+
+console() { dc exec -T electerm-web node --input-type=module -e "const q=(await import('/opt/electerm-captcha-plus/settings/update-queue.js')).createUpdateQueue('/home/electerm/data/captcha-plus');$1"; }
+wait_job() {
+  local op=$1 out=
+  for _ in $(seq 300); do
+    out=$(console "const s=q.status();console.log(s.operation==='$op'&&['succeeded','failed'].includes(s.state)?s.state+' '+(s.errorCode||''):'pending')" 2>/dev/null || echo pending)
+    case $out in succeeded*|failed*) echo "$out"; return 0;; esac
+    sleep 2
+  done
+  echo timeout
+}
+
+step 'Nginx (panel layout, loopback listeners) proxies the domain'
+certs=/www/server/panel/vhost/cert/$domain
+mkdir -p "$certs" /www/server/panel/vhost/nginx/proxy/$domain
+(
+  cd "$WORK"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=Integration Test CA' -keyout ca.key -out ca.crt 2>/dev/null
+  openssl req -newkey rsa:2048 -nodes -subj "/CN=$domain" -keyout site.key -out site.csr 2>/dev/null
+  printf 'subjectAltName=DNS:%s\n' "$domain" > san.ext
+  openssl x509 -req -in site.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 -extfile san.ext -out site.crt 2>/dev/null
+  install -m 0644 ca.crt /usr/local/share/ca-certificates/integration-test-ca.crt
+  update-ca-certificates >/dev/null 2>&1
+  install -m 0644 site.crt "$certs/fullchain.pem"
+  install -m 0600 site.key "$certs/privkey.pem"
+)
+cat > "/www/server/panel/vhost/nginx/$domain.conf" <<NGINX
+server
+{
+    listen 127.0.0.1:80;
+    listen 127.0.0.1:443 ssl;
+    server_name $domain;
+    ssl_certificate $certs/fullchain.pem;
+    ssl_certificate_key $certs/privkey.pem;
+    include /www/server/panel/vhost/nginx/proxy/$domain/*.conf;
+}
+NGINX
+cat > "/www/server/panel/vhost/nginx/proxy/$domain/electerm.conf" <<NGINX
+location ^~ /
+{
+    proxy_pass http://127.0.0.1:$port;
+    proxy_set_header Host \$host;
+    proxy_set_header X-Real-IP \$remote_addr;
+    proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade \$http_upgrade;
+    proxy_set_header Connection "upgrade";
+}
+NGINX
+nginx -t >/dev/null 2>&1 && systemctl reload nginx.service
+probe=(--resolve "$domain:443:127.0.0.1" --interface 127.0.0.2)
+expect_status 404 "https://$domain/captcha-settings/proxy-check" "${probe[@]}"
+
+step 'Console repair is refused before authorization'
+out=$(console "try{q.enqueueRepair();console.log('queued')}catch{console.log('refused')}")
+[ "$out" = refused ] || fail "unauthorized repair was queued: $out"
+pass 'no grant: refused by the console queue'
+
+step 'authorize-repair: one expiring, single-use grant (BaoTa compose path)'
+bash "$src/install.sh" docker authorize-repair --compose-file "$compose" --domain "$domain" --grant-hours 2 --yes >"$WORK/auth.log" 2>&1 || { cat "$WORK/auth.log"; fail 'authorize failed'; }
+for _ in $(seq 20); do [ "$(status repairDomain)" = "$domain" ] && break; sleep 1; done
+[ "$(status repairDomain)" = "$domain" ] || fail "grant not reported: $(cat "$home/queue/status.json")"
+[ ! -e "$home/host/proxy-trust.env" ] || fail 'trust configured before repair'
+pass 'grant usable; nothing changed in Nginx or the container yet'
+
+step 'Repair submitted through the console queue code'
+console 'q.enqueueRepair()' >/dev/null
+result=$(wait_job repair-ip)
+[ "${result%% *}" = succeeded ] || { journalctl -u "$unit" --no-pager | tail -40; fail "repair: $result"; }
+expect_status 204 "https://$domain/captcha-settings/proxy-check" "${probe[@]}"
+cid=$(dc ps -q electerm-web)
+gw=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' "$cid")
+grep -qx "PLUS_TRUSTED_PROXY_IPS=$gw" "$home/host/proxy-trust.env" || fail 'gateway trust missing'
+[ "$(stat -c %u:%a "$home/host/proxy-trust.env")" = 0:640 ] || fail 'proxy trust not root-owned read-only'
+grep -q 'captcha-plus-nginx' "/www/server/panel/vhost/nginx/proxy/$domain/electerm.conf" || fail 'include missing'
+pass "end-to-end: client verified through Nginx; trusted proxy = $gw + token"
+
+step 'The grant cannot be replayed'
+[ "$(status capabilities)" = '{"update":true,"repair":"consumed","guard":true}' ] || fail "grant not consumed: $(status capabilities)"
+out=$(console "try{q.enqueueRepair();console.log('queued')}catch{console.log('refused')}")
+[ "$out" = refused ] || fail 'consumed grant accepted again'
+pass 'consumed: refused'
+
+step 'Forged headers straight to the published port are not trusted'
+token=$(sed -n 's/^PLUS_TRUSTED_PROXY_TOKEN=//p' "$home/host/proxy-trust.env")
+expect_status 404 "http://127.0.0.1:$port/captcha-settings/proxy-check" -H 'X-Electerm-Client-IP: 127.0.0.2' -H "X-Electerm-Proxy-Token: $(printf 'f%.0s' $(seq 64))"
+expect_status 404 "http://127.0.0.1:$port/captcha-settings/proxy-check" -H 'X-Forwarded-For: 127.0.0.2'
+[ -n "$token" ] && pass 'without the private proof the gateway peer proves nothing'
+
+step 'Online update between two controlled releases'
+mkdir -p "/etc/systemd/system/$unit.d"
+printf '[Service]\nEnvironment=CAPTCHA_PLUS_TEST_RELEASE_REPO=%s\nEnvironment=CAPTCHA_PLUS_TEST_RELEASE_LATEST=v90.0.1\n' "$release" > "/etc/systemd/system/$unit.d/test-release.conf"
+systemctl daemon-reload && systemctl restart "$unit"
+sleep 5
+console "q.enqueue('v90.0.1')" >/dev/null
+result=$(wait_job update)
+[ "${result%% *}" = succeeded ] || { journalctl -u "$unit" --no-pager | tail -60; fail "update: $result"; }
+[ "$(dc exec -T electerm-web node -e "console.log(require('/opt/electerm-captcha-plus/package.json').version)")" = 90.0.1 ] || fail 'running version'
+dc exec -T electerm-web sh -c 'ls -d /home/electerm/data/captcha-plus/update-backups/before-*' >/dev/null || fail 'no settings backup'
+expect_status 204 "https://$domain/captcha-settings/proxy-check" "${probe[@]}"
+wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 60
+pass 'v90.0.0 -> v90.0.1 through the console queue; backup taken; repair kept; auth enforced'
+
+git -C "$src" -c advice.detachedHead=false checkout -q v90.0.1
+journal() { journalctl -u "$unit" --no-pager; }
+# settle: until the Compose file is registered and the container serves CAPTCHA Plus.
+settle() {
+  for _ in $(seq 90); do
+    grep -q '# BEGIN Electerm Web CAPTCHA Plus' "$compose" && has_extension \
+      && [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 --noproxy '*' "http://127.0.0.1:$port/captcha-settings/" || true)" = 401 ] && return 0
+    sleep 2
+  done
+  journal | tail -30
+  fail "$1"
+}
+
+step 'Guard: the panel rewrites the Compose file without CAPTCHA Plus and recreates the container'
+cp "$WORK/compose.before" "$WORK/compose.panel"
+cp "$WORK/compose.panel" "$compose"
+dc up -d --force-recreate >/dev/null 2>&1 || true
+settle 'not restored after the Compose file was rewritten'
+grep -q 'Persistence guard: restored' <<<"$(journal)" || { journal | tail -30; fail 'restoration not logged'; }
+pass 'the agent put the CAPTCHA Plus lines back; the container serves CAPTCHA Plus'
+
+step "Guard: the panel recreates the container from its own copy of the Compose file"
+docker compose -f "$WORK/compose.panel" -p "$project" up -d --force-recreate >/dev/null 2>&1 || true
+settle 'not recreated with CAPTCHA Plus'
+grep -q 'Persistence guard: recreated' <<<"$(journal)" || { journal | tail -30; fail 'recreation not logged'; }
+out=$(bash "$src/install.sh" docker status --compose-file "$compose" 2>&1)
+grep -q 'CAPTCHA Plus 已加载 / loaded' <<<"$out" && grep -q 'Last guard action' <<<"$out" || { echo "$out"; fail 'status does not show the guard'; }
+pass 'the agent recreated the container from the registered Compose file'
+
+step 'revoke-repair restores Nginx; uninstall removes the agent'
+bash "$src/install.sh" docker revoke-repair --compose-file "$compose" --yes >"$WORK/revoke.log" 2>&1 || { cat "$WORK/revoke.log"; fail 'revoke failed'; }
+! grep -q 'captcha-plus-nginx' "/www/server/panel/vhost/nginx/proxy/$domain/electerm.conf" || fail 'include left behind'
+[ ! -e "$home/host/proxy-trust.env" ] || fail 'trust left behind'
+expect_status 404 "https://$domain/captcha-settings/proxy-check" "${probe[@]}"
+bash "$src/install.sh" docker uninstall --compose-file "$compose" --yes >"$WORK/uninstall.log" 2>&1 || { cat "$WORK/uninstall.log"; fail 'uninstall failed'; }
+[ -z "$(systemctl list-units --all --plain --no-legend 'captcha-plus-agent-*')" ] || fail 'agent unit left behind'
+cmp -s "$compose" "$WORK/compose.panel" || { diff "$compose" "$WORK/compose.panel"; fail 'the Compose file was not given back as it was'; }
+wait_status 200 "http://127.0.0.1:$port/" 120
+expect_status 404 "http://127.0.0.1:$port/captcha-settings/"
+sleep 12
+grep -q '# BEGIN Electerm Web CAPTCHA Plus' "$compose" && fail 'registration came back after uninstall'
+pass 'revoked and uninstalled; the Compose file is as the panel wrote it'

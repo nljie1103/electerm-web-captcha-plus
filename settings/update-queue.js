@@ -9,6 +9,8 @@ const domainPattern = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+
 const phases = new Set(['checking', 'backup', 'download', 'install', 'health'])
 const errors = new Set(['failed-checking', 'failed-backup', 'failed-download', 'failed-install', 'failed-health', 'interrupted'])
 const unavailable = { available: false, state: 'unavailable' }
+// A Docker host agent reports its single-use console repair grant.
+const grants = new Set(['none', 'usable', 'expired', 'consumed'])
 function privateDirectory(path) {
   const stat = lstatSync(path)
   if (!stat.isDirectory() || (stat.mode & 0o077) !== 0 || (process.getuid && stat.uid !== process.getuid())) throw new Error('private-directory-required')
@@ -43,7 +45,8 @@ export function createUpdateQueue(settingsDir, { now = Date.now } = {}) {
           operation = job.action === 'repair-ip' ? 'repair-ip' : tagPattern.test(job.tag) ? 'update' : operation
         } catch { /* The request may already be claimed; keep the status file's operation. */ }
       }
-      return { available: fresh, state, tag: tagPattern.test(raw.tag) ? raw.tag : null, phase: phases.has(raw.phase) ? raw.phase : null, error: errors.has(raw.error) ? raw.error : null, errorCode: jobErrorCodes.includes(raw.errorCode) ? raw.errorCode : null, operation, repairDomain: typeof raw.repairDomain === 'string' && domainPattern.test(raw.repairDomain) ? raw.repairDomain : null, notice: notices.has(raw.notice) ? raw.notice : null }
+      const capabilities = raw.deployment === 'docker' && raw.capabilities && typeof raw.capabilities === 'object' ? { update: raw.capabilities.update === true, repair: grants.has(raw.capabilities.repair) ? raw.capabilities.repair : 'none', guard: raw.capabilities.guard === true } : null
+      return { available: fresh, deployment: raw.deployment === 'docker' ? 'docker' : 'source', capabilities, state, tag: tagPattern.test(raw.tag) ? raw.tag : null, phase: phases.has(raw.phase) ? raw.phase : null, error: errors.has(raw.error) ? raw.error : null, errorCode: jobErrorCodes.includes(raw.errorCode) ? raw.errorCode : null, operation, repairDomain: typeof raw.repairDomain === 'string' && domainPattern.test(raw.repairDomain) ? raw.repairDomain : null, notice: notices.has(raw.notice) ? raw.notice : null }
     } catch { return unavailable }
   }
   function publish(payload, repair = false) {

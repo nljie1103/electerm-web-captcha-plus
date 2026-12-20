@@ -2,6 +2,7 @@
 import React from 'react'
 import { Alert, Button, Input, Space, Switch, Tag } from 'antd'
 import ProxyRepairPanel from '../../proxy-repair-panel.jsx'
+import { proxyRepairState } from '../../proxy-repair-state.js'
 import { useConsole } from '../context.js'
 
 export default function NetworkSection() {
@@ -29,6 +30,8 @@ export default function NetworkSection() {
             ip={data.ipWhitelist?.currentIp}
             peer={data.ipWhitelist?.peer}
             command={repairCommand}
+            state={proxyRepairState({ ipStatus: data.ipWhitelist, whitelistEnabled })}
+            docker={data.host?.mode === 'docker'}
             onPasswordRequired={() => document.getElementById('global-admin-password')?.focus()}
             onAccepted={() => {
               setPassword('')

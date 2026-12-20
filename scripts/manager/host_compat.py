@@ -8,6 +8,7 @@ pinned host.
 BROWSER_AUTH = 'src/app/lib/browser-auth.js'
 EXTENSIONS = 'src/app/lib/extensions.js'
 APP_ENTRY = 'src/app/app.js'
+SERVER = 'src/app/server/server.js'
 # extensions.js must load login extensions through this function.
 LOGIN_HOOK = 'getLoginExtension'
 # Where the official Docker image keeps the host.

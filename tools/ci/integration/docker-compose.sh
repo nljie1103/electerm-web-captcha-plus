@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Real Docker Compose deployment of the official image: install, upgrades
-# with retention, uninstall, each with one confirmation on a pseudo-terminal
-# (one upgrade accepts its plan with --yes and no terminal). The uniquely
-# named project is removed at exit.
+# Real Docker Compose deployment of the official image, administered without
+# root: install (registered in the Compose file itself), recreation from the
+# Compose file alone keeps CAPTCHA Plus, upgrades with retention, uninstall
+# gives back the Compose file as it was; each with one confirmation on a
+# pseudo-terminal (one upgrade accepts its plan with --yes and no terminal).
+# The uniquely named project is removed at exit.
 set -euo pipefail
 repo=${1:?usage: docker-compose.sh <repository>}
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -26,6 +28,7 @@ printf 'SERVER_PASS=%s\nELECTERM_WEB_PORT=%s\nELECTERM_WEB_TAG=%s\n' \
 umask 022
 docker compose -f "$compose" up -d --quiet-pull >/dev/null
 wait_status 200 "http://127.0.0.1:$port/" 180
+cp "$compose" "$work/compose.before"
 
 step 'Install into the running container'
 status=0
@@ -36,6 +39,13 @@ pass 'no terminal: nothing changed'
 with_tty y bash "$repo/install.sh" docker install --compose-file "$compose" >"$work/install.log" 2>&1 || { cat "$work/install.log"; fail 'install failed'; }
 expect_confirmations 1 "$(cat "$work/install.log")" 'docker install'
 wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
+grep -q '# BEGIN Electerm Web CAPTCHA Plus' "$compose" || fail 'not registered in the Compose file'
+! grep -q 'online-update' "$compose" || fail 'request folder mounted without root'
+
+step 'Persistence: recreating from the Compose file alone keeps CAPTCHA Plus'
+docker compose -f "$compose" up -d --force-recreate --wait >/dev/null 2>&1
+wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
+pass 'docker compose up --force-recreate: CAPTCHA Plus loaded'
 
 step 'Upgrades keep two known-good backups'
 for round in 1 2; do
@@ -55,4 +65,5 @@ with_tty y bash "$repo/install.sh" docker uninstall --compose-file "$compose" >"
 expect_confirmations 1 "$(cat "$work/uninstall.log")" 'docker uninstall'
 wait_status 200 "http://127.0.0.1:$port/" 180
 expect_status 404 "http://127.0.0.1:$port/captcha-settings/"
-pass 'extension removed; official service running'
+cmp -s "$compose" "$work/compose.before" || { diff "$compose" "$work/compose.before"; fail 'the Compose file was not given back as it was'; }
+pass 'extension removed; Compose file as before; official service running'

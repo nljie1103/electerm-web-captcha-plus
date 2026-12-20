@@ -29,3 +29,70 @@ test('installer registers and unregisters only its own config, preserves unrelat
   assert.equal(run('uninstall').status, 1)
   assert.equal(readFileSync(config, 'utf8'), '// custom\n')
 })
+
+function fixtureHost(root, { hooks = true } = {}) {
+  mkdirSync(join(root, 'src/app/lib'), { recursive: true })
+  mkdirSync(join(root, 'src/app/server'), { recursive: true })
+  writeFileSync(join(root, 'package.json'), '{"name":"electerm-web"}')
+  writeFileSync(join(root, 'src/app/lib/browser-auth.js'), hooks ? 'loginExtension.beforePassword(); loginExtension.verify()\n' : '')
+  writeFileSync(join(root, 'src/app/lib/extensions.js'), 'export function getLoginExtension (list) { return list[0] }\n')
+  writeFileSync(join(root, 'src/app/server/server.js'), 'const loginExtension = getLoginExtension(extensions)\n')
+}
+
+test('ensure restores a missing or previous-format registration and refuses unsafe starts', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'ext-ensure-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  fixtureHost(root)
+  const config = join(root, 'config.js')
+  const run = action => spawnSync(process.execPath, [script, action, root], { encoding: 'utf8' })
+  // A fresh clone has no config.js: the start restores it.
+  assert.equal(run('ensure').status, 0)
+  const managed = readFileSync(config, 'utf8')
+  assert.match(managed, /assertCompatibleHost\(new URL\('\.', import\.meta\.url\)\)\n/)
+  assert.ok(managed.indexOf('assertCompatibleHost(new URL') < managed.indexOf('createExtension()'))
+  // The format releases before 0.9.0 wrote is upgraded in place.
+  const entry = new URL('../index.js', import.meta.url).href
+  writeFileSync(config, '// Managed by Electerm Web CAPTCHA Plus; do not edit this generated file.\nimport { createExtension } from ' + JSON.stringify(entry) + '\nexport const extensions = [createExtension()]\n')
+  assert.match(run('status').stdout, /managed \(previous format\)/)
+  assert.equal(run('ensure').status, 0)
+  assert.equal(readFileSync(config, 'utf8'), managed)
+  // A config.js that no longer loads CAPTCHA Plus stops the start.
+  writeFileSync(config, 'export const extensions = []\n')
+  const custom = run('ensure')
+  assert.equal(custom.status, 1)
+  assert.match(custom.stderr, /refusing to start/)
+  assert.equal(readFileSync(config, 'utf8'), 'export const extensions = []\n')
+  // So does a host update that would no longer call the extension at sign-in.
+  rmSync(config)
+  writeFileSync(join(root, 'src/app/lib/browser-auth.js'), 'loginExtension.verify()\n')
+  const incompatible = run('ensure')
+  assert.equal(incompatible.status, 1)
+  assert.match(incompatible.stderr, /before the password/)
+  assert.equal(existsSync(config), false)
+})
+
+test('verify fails the start unless CAPTCHA Plus answers on its management route', async (t) => {
+  const { createServer } = await import('node:http')
+  const { spawn } = await import('node:child_process')
+  const root = mkdtempSync(join(tmpdir(), 'ext-verify-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  fixtureHost(root)
+  const verify = status => new Promise((resolve, reject) => {
+    const server = createServer((req, res) => {
+      res.statusCode = req.url === '/captcha-settings/' ? status : 200
+      res.end()
+    })
+    server.listen(0, '127.0.0.1', () => {
+      writeFileSync(join(root, '.env'), 'PORT=' + server.address().port + '\n')
+      const child = spawn(process.execPath, [script, 'verify', root], { env: { ...process.env, MAINPID: '' } })
+      child.on('error', reject)
+      child.on('exit', (code) => {
+        server.close()
+        resolve(code)
+      })
+    })
+  })
+  assert.equal(await verify(401), 0)
+  assert.equal(await verify(403), 0)
+  assert.equal(await verify(404), 1)
+})

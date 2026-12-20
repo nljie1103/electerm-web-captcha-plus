@@ -12,8 +12,11 @@ prompts are not under test). The count is printed as
 "answer.py: confirmations asked: N". A sudo
 password prompt (sudo.ws or sudo-rs) gets $CI_ADMIN_PASSWORD, as an
 administrator would type it; sudo caches it for this terminal only. The
-session is echoed to stdout. Exits with the command's status, or 124 after
-ANSWER_TIMEOUT seconds (default 900) without output.
+installer menu's own prompts (language, Select, Press Enter, Type UNINSTALL)
+get the comma-separated inputs of $ANSWER_MENU in order, and end of input
+(which leaves the menu) once those are used up. The session is echoed to
+stdout. Exits with the command's status, or 124 after ANSWER_TIMEOUT seconds
+(default 900) without output.
 """
 
 import os
@@ -26,12 +29,19 @@ import sys
 PROMPT = b'(y/N)'
 # '[sudo] password for deployer: ' (sudo.ws), '[sudo: authenticate] Password: ' (sudo-rs)
 PASSWORD = re.compile(rb'\[sudo(?:\] password for [^:\n]*|: authenticate\] Password): ?\Z')
+# The menu's prompts (scripts/tui.py), colors removed.
+MENU = re.compile(
+    '(?:语言 / Language \\[1\\]|Select|选择|Press Enter to go back|按回车返回'
+    '|Type UNINSTALL to confirm|输入 UNINSTALL 确认)(?: \\[[^\\]\\n]*\\])?: \\Z'.encode()
+)
+ANSI = re.compile(rb'\x1b\[[0-9;]*m')
 
 
 def main():
     if len(sys.argv) < 4 or sys.argv[2] != '--':
         sys.exit(__doc__)
     answers = [a for a in sys.argv[1].split(',') if a]
+    menu = os.environ['ANSWER_MENU'].split(',') if os.environ.get('ANSWER_MENU') else []
     command = sys.argv[3:]
     timeout = int(os.environ.get('ANSWER_TIMEOUT', '900'))
     pid, fd = pty.fork()
@@ -62,6 +72,10 @@ def main():
             os.write(fd, (answers.pop(0) if answers else '').encode() + b'\n')
         if PASSWORD.search(pending) and os.environ.get('CI_ADMIN_PASSWORD'):
             os.write(fd, os.environ['CI_ADMIN_PASSWORD'].encode() + b'\n')
+            pending = b''
+        if 'ANSWER_MENU' in os.environ and MENU.search(ANSI.sub(b'', pending)):
+            # End of input (Ctrl-D) leaves the menu once the inputs are used up.
+            os.write(fd, menu.pop(0).encode() + b'\n' if menu else b'\x04')
             pending = b''
         pending = pending[-200:]
     _, status = os.waitpid(pid, 0)

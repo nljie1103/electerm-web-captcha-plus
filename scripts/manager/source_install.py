@@ -8,7 +8,7 @@ import sys
 from contextlib import suppress
 from pathlib import Path
 
-from . import common, deploy, host_env, systemd
+from . import common, deploy, host_env, persistence, systemd
 
 
 def source(args):
@@ -40,6 +40,8 @@ def source_locked(args, host, destination):
         if deploy.managed(destination):
             print('Extension version:', deploy.version(destination))
             register('status')
+            if args.systemd:
+                print('Startup guard:', persistence.state(args.systemd, host, destination))
         else:
             print('No installer-managed extension.')
         return
@@ -60,6 +62,9 @@ def source_locked(args, host, destination):
             control.command('stop')
         try:
             register('uninstall')
+            # Before the start: the guard would register CAPTCHA Plus again.
+            if args.systemd:
+                persistence.remove(args.systemd)
         finally:
             if control:
                 control.command('start')
@@ -104,6 +109,7 @@ def source_locked(args, host, destination):
     swapped = False
     stopped = False
     control = None
+    guard = None
     try:
         if args.systemd:
             control = systemd.SystemdControl(args.systemd)
@@ -112,9 +118,17 @@ def source_locked(args, host, destination):
         backup = deploy.activate(stage, destination)
         swapped = True
         register('install')
+        if args.systemd:
+            guard = startup_guard(args.systemd, host, destination, noninteractive)
         healthy = False
         if control:
-            control.command('start')
+            try:
+                control.command('start')
+            except subprocess.CalledProcessError as exc:
+                # The startup guard stops a start in which CAPTCHA Plus does not answer.
+                raise common.InstallError(
+                    'The service did not start with CAPTCHA Plus', 'health-check-failed'
+                ) from exc
             if noninteractive:
                 systemd.check_source_http(args.systemd, probe)
                 healthy = True
@@ -132,6 +146,8 @@ def source_locked(args, host, destination):
             if not backup:
                 with suppress(Exception):
                     register('uninstall')
+            if guard:
+                persistence.undo(args.systemd, guard)
             deploy.restore(destination, backup)
         if stopped:
             control.command('start')
@@ -158,3 +174,17 @@ def source_locked(args, host, destination):
         deploy.prune_extension_backups(destination, keep)
     if not args.systemd:
         print('Restart the existing Electerm Web service to activate the extension.')
+
+
+def startup_guard(unit, host, destination, noninteractive):
+    """Install the systemd startup guard (persistence); unattended upgrades cannot
+    get root for it and only warn when it is missing."""
+    if noninteractive and persistence.state(unit, host, destination) != 'current':
+        print(
+            'Warning: the startup guard '
+            + str(persistence.path(unit))
+            + ' is missing or outdated; run the installer once in a terminal to install it.',
+            file=sys.stderr,
+        )
+        return None
+    return persistence.ensure(unit, host, destination)

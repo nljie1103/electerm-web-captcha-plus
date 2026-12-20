@@ -102,8 +102,10 @@ def install_authorization(helper, private, user, web):
 
 def remove_authorization(helper):
     """Undo install_authorization: the rule and the directory it created."""
-    subprocess.run(['sudo', 'rm', '-f', '--', str(root_helper.policy_for(helper))], check=False)
-    subprocess.run(['sudo', 'rm', '-rf', '--', str(helper.parent)], check=False)
+    subprocess.run(
+        common.root_command(['sudo', 'rm', '-f', '--', root_helper.policy_for(helper)]), check=False
+    )
+    subprocess.run(common.root_command(['sudo', 'rm', '-rf', '--', helper.parent]), check=False)
 
 
 def existing_rule(helper, user):

@@ -386,7 +386,7 @@ def source_plan(args):
 def docker_plan(args):
     path, cmd, name, service = docker_install.compose_base(args)
     destination = path.parent / ('.captcha-plus-' + name) / 'extension'
-    combined = cmd + ['-f', str(destination.parent / 'compose.override.json')]
+    combined = cmd
     ids = common.run(*combined, 'ps', '-q', name, capture=True).split()
     common.require(len(ids) == 1, 'Expected one running Compose service')
     mounts = json.loads(
@@ -584,3 +584,148 @@ def disable(args):
         ):
             common.run('sudo', 'rm', '--', policy)
             print('Online update: removed installer-owned stop/start authorization')
+
+
+# The root host agent of a Docker deployment (docker_agent.py): one per
+# registered Compose service, acting only within agent/capabilities.json.
+AGENT_MARK = '# Managed by Electerm Web CAPTCHA Plus: Docker host agent'
+
+
+def docker_agent_name(path, service):
+    identity = hashlib.sha256(('docker-agent\0' + str(path) + '\0' + service).encode()).hexdigest()[
+        :16
+    ]
+    return 'captcha-plus-agent-' + identity + '.service'
+
+
+def render_docker_agent(dep):
+    python = Path('/usr/bin/python3')
+    python = python if python.is_file() else Path(sys.executable).resolve()
+    dirs = []
+    for name in ('docker', 'git', 'nginx', 'curl'):
+        binary = shutil.which(name)
+        if binary:
+            dirs.append(str(Path(binary).resolve().parent))
+    dirs += ['/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin']
+    executable = [
+        str(python),
+        str(dep.destination / 'scripts/update-agent.py'),
+        '--docker-home',
+        str(dep.home),
+        '--compose-file',
+        str(dep.compose),
+        '--service',
+        dep.service,
+        '--project-name',
+        dep.project,
+    ]
+    return (
+        AGENT_MARK
+        + '\n[Unit]\nDescription=Electerm Web CAPTCHA Plus host agent ('
+        + dep.service
+        + ')\nAfter=network-online.target docker.service\nWants=network-online.target\n'
+        '[Service]\nType=simple\nUser=root\nWorkingDirectory=/\nUMask=0077\nEnvironment='
+        + quote('PATH=' + ':'.join(dict.fromkeys(dirs)))
+        + '\nExecStart='
+        + ' '.join(quote(v) for v in executable)
+        + '\nRestart=on-failure\nRestartSec=5\n'
+        # Root is needed for Docker and the Nginx helper; nothing else.
+        # No PrivateTmp: the Compose file and its directory may be anywhere.
+        'NoNewPrivileges=yes\nProtectKernelTunables=yes\nProtectKernelModules=yes\n'
+        'ProtectKernelLogs=yes\nProtectControlGroups=yes\nProtectClock=yes\nProtectHostname=yes\n'
+        'RestrictRealtime=yes\nRestrictSUIDSGID=yes\nLockPersonality=yes\nRestrictNamespaces=yes\n'
+        'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK\n'
+        '[Install]\nWantedBy=multi-user.target\n'
+    )
+
+
+def docker_agent_unit(dep):
+    return Path('/etc/systemd/system') / docker_agent_name(dep.compose, dep.service)
+
+
+def owned_agent_unit(unit):
+    common.require(
+        not unit.is_symlink()
+        and unit.stat().st_uid == 0
+        and unit.read_text().startswith(AGENT_MARK + '\n'),
+        'Existing custom host agent unit preserved',
+    )
+
+
+def provision_docker_agent(dep):
+    """Install, refresh or keep the host agent; wait for its first heartbeat."""
+    common.require(os.geteuid() == 0, 'The Docker host agent is installed as root')
+    common.require(shutil.which('systemctl'), 'systemd is required for the host agent')
+    unit = docker_agent_unit(dep)
+    name = unit.name
+    content = render_docker_agent(dep)
+    created = changed = False
+    if unit.exists() or unit.is_symlink():
+        owned_agent_unit(unit)
+        changed = unit.read_text() != content
+    else:
+        created = True
+    if created or changed:
+        with tempfile.TemporaryDirectory(prefix='captcha-plus-unit-') as work:
+            candidate = Path(work) / name
+            candidate.write_text(content)
+            if shutil.which('systemd-analyze'):
+                common.run('systemd-analyze', 'verify', candidate)
+            common.run('install', '-o', 'root', '-g', 'root', '-m', '0644', candidate, unit)
+        common.run('systemctl', 'daemon-reload')
+    status = dep.home / 'queue' / 'status.json'
+    started = time.time() * 1000
+    try:
+        enabled = subprocess.run(['systemctl', 'is-enabled', '--quiet', name]).returncode == 0
+        active = subprocess.run(['systemctl', 'is-active', '--quiet', name]).returncode == 0
+        if not enabled or not active:
+            common.run('systemctl', 'enable', '--now', name)
+        elif (dep.home / 'queue' / 'active.json').exists():
+            print('Host agent: a job is running; its refresh is deferred.')
+            started = 0
+        else:
+            # Load this release's agent code and capabilities.
+            common.run('systemctl', 'restart', name)
+        for _ in range(20):
+            try:
+                info = json.loads(status.read_text())
+                if (
+                    info['updatedAt'] >= started
+                    and abs(time.time() * 1000 - info['updatedAt']) < 10000
+                ):
+                    break
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+            time.sleep(1)
+        else:
+            raise common.InstallError('Host agent started but did not produce a fresh heartbeat')
+    except (OSError, subprocess.SubprocessError, common.InstallError):
+        if created:
+            subprocess.run(['systemctl', 'disable', '--now', name], check=False)
+            unit.unlink(missing_ok=True)
+            subprocess.run(['systemctl', 'daemon-reload'], check=False)
+        raise
+    print('Host agent: running / 宿主代理运行中:', name)
+    return name
+
+
+def disable_docker_agent(dep):
+    """Stop and remove the installer-owned host agent unit, if any."""
+    unit = docker_agent_unit(dep)
+    if not unit.exists() and not unit.is_symlink():
+        return False
+    owned_agent_unit(unit)
+    common.run('systemctl', 'disable', '--now', unit.name)
+    unit.unlink()
+    common.run('systemctl', 'daemon-reload')
+    print('Host agent: removed / 宿主代理已移除:', unit.name)
+    return True
+
+
+def docker_agent_state(dep):
+    """'absent', 'active' or 'inactive'."""
+    unit = docker_agent_unit(dep)
+    if not unit.exists():
+        return 'absent'
+    ok = subprocess.run(['systemctl', 'is-active', '--quiet', unit.name]).returncode == 0
+    return 'active' if ok else 'inactive'

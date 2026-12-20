@@ -1,5 +1,7 @@
 """The final status of an installer run: every planned operation and its outcome."""
 
+from . import lang
+
 LABELS = {
     'done': '完成 / Done',
     'kept': '保留 / Kept',
@@ -24,7 +26,10 @@ def failed():
 def render():
     if not _entries:
         return ''
-    out = ['', '== 结果 / Result ==']
+    out = ['', '== ' + lang.pick('结果 / Result') + ' ==']
     for outcome, text, reason in _entries:
-        out.append(f'  [{LABELS[outcome]}] {text}' + (f': {reason}' if reason else ''))
+        out.append(
+            f'  [{lang.pick(LABELS[outcome])}] {lang.pick(text)}'
+            + (f': {reason}' if reason else '')
+        )
     return '\n'.join(out) + '\n'

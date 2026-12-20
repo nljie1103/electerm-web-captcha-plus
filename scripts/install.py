@@ -36,6 +36,7 @@ def main():
             'repair-ip',
             'authorize-repair',
             'revoke-repair',
+            'disable-update',
         ],
     )
     parser.add_argument(
@@ -78,6 +79,10 @@ def main():
         help='Accept the displayed execution plan without asking (for administrators scripting the installer)',
     )
     parser.add_argument(
+        '--grant-hours',
+        help='Docker authorize-repair: hours the single-use console repair stays valid (1-168, default 24)',
+    )
+    parser.add_argument(
         '--no-web-repair',
         action='store_true',
         help='Leave web proxy IP repair out of an install or upgrade plan',
@@ -88,13 +93,26 @@ def main():
     try:
         if args.action == 'status':
             (source_install.source if args.mode == 'source' else docker_install.docker)(args)
+            if args.mode == 'docker':
+                docker_status(args)
             return 0
-        common.require(
-            args.mode == 'source'
-            or args.action not in ('repair-ip', 'authorize-repair', 'revoke-repair'),
-            'Web proxy repair exists only for source deployments',
-        )
+        if args.mode == 'docker' and args.action in (
+            'repair-ip',
+            'authorize-repair',
+            'revoke-repair',
+        ):
+            import docker_cli
+
+            run = {
+                'authorize-repair': docker_cli.run_authorize,
+                'repair-ip': docker_cli.run_repair,
+                'revoke-repair': docker_cli.run_revoke,
+            }[args.action]
+            result = run(args)
+            print(report.render(), end='')
+            return 1 if result is False else 0
         run = {
+            'disable-update': run_disable_update,
             'install': run_setup,
             'upgrade': run_setup,
             'uninstall': run_uninstall,
@@ -109,6 +127,10 @@ def main():
         return 1 if result is False else 0
     except (common.InstallError, OSError, subprocess.CalledProcessError, ValueError) as exc:
         print(report.render(), end='')
+        if os.environ.get('CAPTCHA_PLUS_DEBUG') == '1':
+            import traceback
+
+            traceback.print_exc()
         print('Installation manager:', str(exc), file=sys.stderr)
         code = getattr(exc, 'code', None)
         return (
@@ -124,6 +146,22 @@ def main():
 
 
 UNATTENDED = 'CAPTCHA_PLUS_NONINTERACTIVE'
+
+
+def docker_root(args):
+    """A Docker deployment administered as root: host components run as the root host agent."""
+    return args.mode == 'docker' and os.geteuid() == 0
+
+
+def docker_status(args):
+    if os.geteuid() != 0:
+        print('Host components / 宿主组件: run status as root to inspect them')
+        return
+    import docker_cli
+    from manager import docker_host
+
+    dep, _ = docker_host.deployment(args)
+    docker_cli.print_status(dep)
 
 
 def accept(args, plan):
@@ -152,7 +190,17 @@ def run_setup(args):
         host, destination, installed = preflight.source(args, plan)
     else:
         _, _, installed = preflight.docker(args, plan)
-    updater = assess_updater(args, plan) if args.online_update else None
+    dep = None
+    if docker_root(args):
+        import docker_cli
+        from manager import docker_host
+
+        dep, _ = docker_host.deployment(args)
+        docker_cli.require_agent_release(dep, preflight.target_version(args))
+        docker_cli.plan_update(plan, dep, args.online_update)
+        updater = None
+    else:
+        updater = assess_updater(args, plan) if args.online_update else None
     repair = None
     if updater and args.mode == 'source' and args.systemd and not args.no_web_repair:
         repair = terminal_setup.assess(
@@ -197,6 +245,8 @@ def run_setup(args):
             else ' (upgraded from v' + installed + ')'
         ),
     )
+    if dep is not None:
+        return docker_components(args, dep)
     if not updater:
         return True
     try:
@@ -236,6 +286,34 @@ def run_setup(args):
     return True
 
 
+def docker_components(args, dep):
+    """After a successful Docker install or upgrade as root: the host agent, which
+    always guards the registration and updates only when enabled."""
+    import docker_cli
+
+    try:
+        docker_cli.refresh_agent(dep)
+        report.record('done', '持久化保护（宿主代理） / persistence guard (host agent)')
+    except (common.InstallError, OSError, subprocess.SubprocessError, ValueError) as exc:
+        print('Host agent: ' + str(exc), file=sys.stderr)
+        print(
+            'CAPTCHA Plus is installed and registered in the Compose file; the guard that restores '
+            'it after a panel rewrite is not running. Rerun the installer to start it.',
+            file=sys.stderr,
+        )
+        report.record('failed', '持久化保护（宿主代理） / persistence guard (host agent)', str(exc))
+        return True
+    if not args.online_update:
+        return True
+    try:
+        docker_cli.enable_update(args, dep)
+        report.record('done', '在线更新 / Online update')
+    except (common.InstallError, OSError, subprocess.SubprocessError, ValueError) as exc:
+        print('Online update: ' + str(exc), file=sys.stderr)
+        report.record('failed', '在线更新 / Online update', str(exc))
+    return True
+
+
 def run_uninstall(args):
     from provision_updater import disable
     from proxy_repair import web_job
@@ -256,10 +334,36 @@ def run_uninstall(args):
     else:
         preflight.docker(args, plan)
         plan.note('remove', '在线更新服务（如有） / the online update worker, if any')
+        if docker_root(args):
+            plan.note(
+                'remove',
+                '宿主代理（持久化保护，先停止）与代理修复（如有）：恢复 Nginx 站点，删除修复器与代理信任 / '
+                'the host agent (persistence guard, stopped first) and proxy repair, if any: the Nginx site '
+                'is restored; helper and proxy trust removed',
+            )
     if not accept(args, plan):
         return False
-    (source_install.source if args.mode == 'source' else docker_install.docker)(args)
+    dep = None
+    if docker_root(args):
+        import docker_cli
+        import provision_updater
+        from manager import docker_host
+
+        dep, _ = docker_host.deployment(args)
+        # The persistence guard would register CAPTCHA Plus again.
+        guarded = provision_updater.disable_docker_agent(dep)
+    try:
+        (source_install.source if args.mode == 'source' else docker_install.docker)(args)
+    except BaseException:
+        if dep is not None and guarded:
+            provision_updater.provision_docker_agent(dep)
+        raise
     report.record('done', 'CAPTCHA Plus 已注销 / unregistered')
+    if dep is not None:
+        if guarded:
+            report.record('done', '宿主代理已移除 / host agent removed')
+        for status, label, detail in docker_cli.remove_components(dep):
+            report.record(status, label, detail)
     try:
         disable(args)
         report.record('done', '在线更新已移除 / online update removed')
@@ -279,6 +383,44 @@ def run_uninstall(args):
                 '后台一键 IP 修复 / Web IP repair',
                 'not fully revoked; rerun "install.sh source revoke-repair": ' + str(exc),
             )
+    return True
+
+
+def run_disable_update(args):
+    """Remove the online update capability only; proxy repair is left as it is."""
+    from provision_updater import disable
+
+    plan = consent.Plan('停用在线更新 / Execution plan: disable online update')
+    if docker_root(args):
+        import docker_cli
+        from manager import docker_host
+
+        dep, _ = docker_host.deployment(args)
+        caps = docker_host.capabilities(dep.home)
+        docker_cli.describe_deployment(plan, dep)
+        if caps['update']:
+            plan.need(
+                'disable-update',
+                {'home': str(dep.home)},
+                'remove',
+                "宿主代理的“更新”能力（修复授权保持不变） / the host agent's update capability (repair is unchanged)",
+            )
+        else:
+            plan.note('detected', '在线更新未启用 / online update is not enabled')
+        if not accept(args, plan):
+            return False
+        if consent.planned('disable-update'):
+            docker_cli.disable_update(dep)
+        report.record('done', '在线更新已停用 / online update disabled')
+        return True
+    plan.note(
+        'remove',
+        '在线更新服务与其 sudo 授权（如有） / the online update worker and its sudo rule, if any',
+    )
+    if not accept(args, plan):
+        return False
+    disable(args)
+    report.record('done', '在线更新已停用 / online update disabled')
     return True
 
 

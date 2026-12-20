@@ -87,7 +87,7 @@ Start with the default threshold. Explicitly rendered checkbox widgets do not re
 | Sitekey | HCAPTCHA_SITE_KEY |
 | Secret (private) | HCAPTCHA_SECRET_KEY |
 
-Backend verification sends the expected sitekey and checks the Siteverify verdict. [Developer docs](https://docs.hcaptcha.com/) · [Domain allowlisting](https://docs.hcaptcha.com/domain-allowlisting).
+Backend verification sends the expected sitekey and checks the Siteverify verdict. The extension does not check the hostname hCaptcha reports: hCaptcha documents it as derived from the browser, not for authentication, and possibly `not-provided` under load, so domain allowlisting in the dashboard is the hostname control. [Developer docs](https://docs.hcaptcha.com/) · [Domain allowlisting](https://docs.hcaptcha.com/domain-allowlisting).
 
 ## Tencent Cloud CAPTCHA
 
@@ -106,7 +106,7 @@ Backend verification sends the expected sitekey and checks the Siteverify verdic
 | API SecretId (private) | TENCENT_SECRET_ID |
 | API SecretKey (private) | TENCENT_SECRET_KEY |
 
-China uses TJCaptcha.js and captcha.tencentcloudapi.com; international uses TJNCaptcha-global.js and captcha.intl.tencentcloudapi.com. Both use DescribeCaptchaResult. Behind a proxy the backend uses the direct peer IP; verify that the actual network topology works. Reload the browser when changing region.
+China uses TJCaptcha.js and captcha.tencentcloudapi.com; international uses TJNCaptcha-global.js and captcha.intl.tencentcloudapi.com. Both use DescribeCaptchaResult. The backend sends the verified client address (with a trusted IP source) or else the direct peer address, which behind a proxy is the proxy's; verify that the actual network topology works. The verification result carries no hostname, so the console's domain settings are the hostname control. Reload the browser when changing region.
 
 [Quick start](https://cloud.tencent.com/document/product/1110/36839) · [Web integration](https://cloud.tencent.com/document/product/1110/36841) · [Verification API](https://cloud.tencent.com/document/product/1110/36926) · [CAM and verification](https://cloud.tencent.com/document/product/1110/75489) · [International Web](https://www.tencentcloud.com/document/product/1159/49680) · [International API](https://www.tencentcloud.com/document/api/1159/50367).
 
@@ -122,7 +122,7 @@ China uses TJCaptcha.js and captcha.tencentcloudapi.com; international uses TJNC
 | captcha_id | GEETEST_ID |
 | captcha_key (private) | GEETEST_KEY |
 
-The backend uses the GT4 validation API and computes the HMAC-SHA256 sign_token using captcha_key. [GT4 integration handbook](https://docs.geetest.com/gt4/handbook/) · [Server integration](https://docs.geetest.com/gt4/deploy/server/).
+The backend uses the GT4 validation API and computes the HMAC-SHA256 sign_token using captcha_key. The validation result carries no hostname; the scenario's domain configuration is the hostname control. [GT4 integration handbook](https://docs.geetest.com/gt4/handbook/) · [Server integration](https://docs.geetest.com/gt4/deploy/server/).
 
 ## Configure and test in CAPTCHA Plus
 

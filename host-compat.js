@@ -18,7 +18,8 @@ export function sessionBinding(req) {
 export const hostFiles = {
   browserAuth: 'src/app/lib/browser-auth.js',
   extensions: 'src/app/lib/extensions.js',
-  appEntry: 'src/app/app.js'
+  appEntry: 'src/app/app.js',
+  server: 'src/app/server/server.js'
 }
 // extensions.js must load login extensions through this function.
 export const loginHook = 'getLoginExtension'

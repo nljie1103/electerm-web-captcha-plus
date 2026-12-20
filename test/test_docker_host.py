@@ -1,0 +1,496 @@
+"""Docker host components: grants, trust, the Compose registration, the agent's request folder."""
+
+import json
+import os
+import stat
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+
+import docker_agent
+import tui
+from manager import common, compose_registration, docker_host, docker_install, lang
+
+
+class Grants(unittest.TestCase):
+    def grant(self, **kw):
+        g = docker_host.new_grant(
+            'a.example.com',
+            5577,
+            '192.0.2.254',
+            'web_default',
+            '/usr/local/lib/captcha-plus-proxy/0123456789abcdef/helper',
+            2,
+            now=1000,
+        )
+        g.update(kw)
+        return g
+
+    def test_lifetime_and_single_use(self):
+        g = self.grant()
+        self.assertTrue(docker_host.valid_grant(g))
+        self.assertEqual(g['expiresAt'], 1000 + 7200)
+        self.assertEqual(docker_host.grant_state(g, now=1001), 'usable')
+        self.assertEqual(docker_host.grant_state(g, now=1000 + 7200), 'expired')
+        self.assertEqual(docker_host.grant_state(self.grant(consumedAt=1500), now=1600), 'consumed')
+        self.assertEqual(docker_host.grant_state(None), 'none')
+        with self.assertRaises(common.InstallError):
+            docker_host.new_grant('a.example.com', 1, '192.0.2.254', 'n', '/h', 169)
+
+    def test_grant_shape_is_strict(self):
+        self.assertFalse(docker_host.valid_grant({**self.grant(), 'extra': 1}))
+        self.assertFalse(docker_host.valid_grant(self.grant(gateway='192.0.2.0/24')))
+        self.assertFalse(docker_host.valid_grant(self.grant(port='5577')))
+        self.assertFalse(docker_host.valid_grant(self.grant(helper='relative/helper')))
+
+    def test_trust_file_round_trip(self):
+        values = docker_host.parse_trust(docker_host.trust_env('192.0.2.254', 'a' * 64))
+        self.assertEqual(
+            values,
+            {
+                'PLUS_LOGIN_IP_SOURCE': 'trusted-proxy',
+                'PLUS_TRUSTED_PROXY_IPS': '192.0.2.254',
+                'PLUS_TRUSTED_PROXY_TOKEN': 'a' * 64,
+            },
+        )
+        for bad in (
+            'PLUS_LOGIN_IP_SOURCE=direct\n',
+            'OTHER=1\n' + docker_host.trust_env('1.2.3.4', 'b' * 64),
+        ):
+            with self.assertRaises(common.InstallError):
+                docker_host.parse_trust(bad)
+
+
+class ContainerFacts(unittest.TestCase):
+    def info(self, ports=None, networks=None, mounts=None):
+        return {
+            'Config': {'Env': ['PORT=5577', 'A=b=c']},
+            'Mounts': mounts if mounts is not None else [],
+            'NetworkSettings': {
+                'Ports': ports
+                if ports is not None
+                else {'5577/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '5577'}]},
+                'Networks': networks
+                if networks is not None
+                else {'web_default': {'Gateway': '192.0.2.254'}},
+            },
+        }
+
+    def test_registration_is_read_from_the_mounts(self):
+        home = Path('/c/.captcha-plus-web')
+        data = {'Type': 'volume', 'Destination': '/home/electerm/data', 'Source': '/v'}
+        ours = [
+            {'Type': 'bind', 'Destination': target, 'Source': str(source)}
+            for source, target, _ in compose_registration.mounts(home)
+        ]
+        self.assertEqual(
+            docker_host.registration(self.info(mounts=[data, *ours]), home), 'extension'
+        )
+        # Without the request folder (installs made without root) it is still registered.
+        self.assertEqual(docker_host.registration(self.info(mounts=ours[:3]), home), 'extension')
+        self.assertEqual(docker_host.registration(self.info(mounts=[data]), home), 'base')
+        # Releases before 0.9.0 mounted the extension and config.js only.
+        self.assertEqual(docker_host.registration(self.info(mounts=ours[:2]), home), 'partial')
+        moved = [{**ours[0], 'Source': '/elsewhere'}, *ours[1:]]
+        self.assertEqual(docker_host.registration(self.info(mounts=moved), home), 'partial')
+
+    def test_loopback_publish_and_single_gateway(self):
+        self.assertEqual(docker_host.published_port(self.info(), 5577), 5577)
+        self.assertEqual(docker_host.gateway(self.info()), ('web_default', '192.0.2.254'))
+        self.assertEqual(docker_host.container_env(self.info())['A'], 'b=c')
+        for ports in ({'5577/tcp': [{'HostIp': '0.0.0.0', 'HostPort': '5577'}]}, {}):
+            with self.assertRaises(common.InstallError):
+                docker_host.published_port(self.info(ports=ports), 5577)
+        for networks in (
+            {},
+            {'a': {'Gateway': '192.0.2.254'}, 'b': {'Gateway': '172.20.0.1'}},
+            {'a': {'Gateway': ''}},
+        ):
+            with self.assertRaises(common.InstallError):
+                docker_host.gateway(self.info(networks=networks))
+
+
+class ComposeRegistration(unittest.TestCase):
+    COMPOSE = (
+        '# deployed by the panel\n'
+        'services:\n'
+        '  web:\n'
+        '    image: zxdong262/electerm-web:6.6.6   # pinned\n'
+        '    ports:\n'
+        '      - "127.0.0.1:5577:5577"\n'
+        '    volumes:\n'
+        '      - ./data:/home/electerm/data\n'
+        '      # data\n'
+        '  other:\n'
+        '    image: nginx\n'
+    )
+
+    def setUp(self):
+        self.work = tempfile.TemporaryDirectory()
+        self.root = Path(self.work.name)
+        self.path = self.root / 'docker-compose.yaml'
+        self.path.write_text(self.COMPOSE)
+        self.home = self.root / '.captcha-plus-web'
+        self.home.mkdir()
+
+    def tearDown(self):
+        self.work.cleanup()
+
+    def test_mounts_are_bind_only_and_read_only_except_the_request_folder(self):
+        for v in compose_registration.model(self.home):
+            self.assertEqual(v['type'], 'bind')
+            self.assertFalse(v['bind']['create_host_path'])
+            self.assertEqual(v.get('read_only', False), v['target'] != docker_host.QUEUE_TARGET)
+            self.assertNotIn('docker.sock', v['source'])
+        self.assertEqual(len(compose_registration.model(self.home, False)), 3)
+
+    def test_insertion_changes_nothing_else_and_is_reversible(self):
+        text = compose_registration.add(self.COMPOSE, self.home, 'web')
+        self.assertEqual(compose_registration.remove(text), self.COMPOSE)
+        self.assertTrue(text.startswith(self.COMPOSE.split('      # data')[0]))
+        self.assertIn('  other:\n    image: nginx\n', text)
+        self.path.write_text(text)
+        self.assertEqual(compose_registration.status(self.path, self.home), ('registered', True))
+        self.path.write_text(text.replace('read_only: true', 'read_only: false', 1))
+        self.assertEqual(compose_registration.status(self.path, self.home), ('edited', None))
+
+    def test_missing_volumes_key_is_added_and_removed(self):
+        compose = 'services:\n  web:\n    image: zxdong262/electerm-web\n'
+        text = compose_registration.add(compose, self.home, 'web', False)
+        self.assertIn('    volumes:\n      # BEGIN', text)
+        self.assertEqual(compose_registration.remove(text), compose)
+
+    def test_unsupported_layouts_are_refused(self):
+        for compose in (
+            'services:\n  web:\n    image: x\n    volumes: [ "./d:/home/electerm/data" ]\n',
+            'x: &x\n  restart: always\nservices:\n  web:\n    <<: *x\n    image: x\n',
+            'services: {web: {image: x}}\n',
+            'services:\n\tweb:\n',
+            'services:\n  web:\n    image: x\n---\nservices: {}\n',
+        ):
+            with self.subTest(compose=compose), self.assertRaises(compose_registration.Unsupported):
+                compose_registration.add(compose, self.home, 'web')
+
+    def test_register_verifies_backs_up_and_unregister_restores(self):
+        checked = []
+        with patch.object(
+            compose_registration, 'check', side_effect=lambda *a: checked.append(a[-1])
+        ):
+            self.assertTrue(compose_registration.register(self.path, 'web', self.home, 'p', True))
+            self.assertFalse(compose_registration.register(self.path, 'web', self.home, 'p', True))
+            backups = list((self.home / 'backups').iterdir())
+            self.assertEqual([b.read_text() for b in backups], [self.COMPOSE])
+            self.assertTrue(compose_registration.unregister(self.path, 'web', self.home, 'p'))
+            self.assertEqual(self.path.read_text(), self.COMPOSE)
+            # Edited after registration: only the marked lines are removed.
+            compose_registration.register(self.path, 'web', self.home, 'p', False)
+            self.path.write_text(self.path.read_text().replace('6.6.6', '6.7.0'))
+            compose_registration.unregister(self.path, 'web', self.home, 'p')
+            self.assertEqual(self.path.read_text(), self.COMPOSE.replace('6.6.6', '6.7.0'))
+        self.assertEqual(checked, [True, None, False, None])
+
+    def test_check_refuses_any_other_change(self):
+        base = {
+            'services': {'web': {'image': 'x', 'volumes': [{'type': 'volume', 'target': '/d'}]}}
+        }
+        ours = json.loads(json.dumps(base))
+        ours['services']['web']['volumes'] += compose_registration.model(self.home)
+        other = json.loads(json.dumps(ours))
+        other['services']['web']['privileged'] = True
+        for new, ok in ((ours, True), (other, False)):
+            with self.subTest(ok=ok), patch.object(
+                compose_registration, '_config', side_effect=[new, base]
+            ):
+                if ok:
+                    compose_registration.check(self.path, 'x', 'web', self.home, None, True)
+                else:
+                    with self.assertRaises(common.InstallError):
+                        compose_registration.check(self.path, 'x', 'web', self.home, None, True)
+        self.assertEqual(list(self.root.glob('.*check*')), [])
+
+    def test_check_accepts_how_other_compose_releases_print_the_mounts(self):
+        base = {
+            'services': {'web': {'image': 'x', 'volumes': [{'type': 'volume', 'target': '/d'}]}}
+        }
+        for variant in ('omitted', 'empty'):
+            ours = json.loads(json.dumps(base))
+            for m in compose_registration.model(self.home):
+                m = dict(m)
+                if variant == 'omitted':
+                    m.pop('bind')
+                else:
+                    m['bind'] = {}
+                ours['services']['web']['volumes'].append(m)
+            with self.subTest(variant=variant), patch.object(
+                compose_registration, '_config', side_effect=[ours, base]
+            ):
+                compose_registration.check(self.path, 'x', 'web', self.home, None, True)
+        # A mount that would create its host path is not one of ours.
+        created = json.loads(json.dumps(base))
+        created['services']['web']['volumes'] += [
+            {**m, 'bind': {'create_host_path': True}} for m in compose_registration.model(self.home)
+        ]
+        with patch.object(compose_registration, '_config', side_effect=[created, base]):
+            with self.assertRaises(common.InstallError):
+                compose_registration.check(self.path, 'x', 'web', self.home, None, True)
+
+    def test_legacy_override_is_recognized_exactly(self):
+        dest = self.home / 'extension'
+        override = self.home / 'compose.override.json'
+        override.write_text(json.dumps(docker_install.legacy_override(dest, 'web')))
+        self.assertTrue(docker_install.managed_override(override, dest, 'web'))
+        edited = docker_install.legacy_override(dest, 'web')
+        edited['services']['web']['privileged'] = True
+        override.write_text(json.dumps(edited))
+        self.assertFalse(docker_install.managed_override(override, dest, 'web'))
+
+    def test_generated_config_guards_before_loading(self):
+        text = docker_install.docker_config()
+        lines = text.splitlines()
+        self.assertLess(
+            next(i for i, line in enumerate(lines) if line.startswith('assertCompatibleHost')),
+            next(i for i, line in enumerate(lines) if 'createExtension()' in line),
+        )
+        self.assertIn(compose_registration.HOST_STATE, text)
+
+
+@unittest.skipUnless(hasattr(os, 'O_PATH'), 'Linux only')
+class RequestFolder(unittest.TestCase):
+    """What the container may put in queue/ must never make the agent follow or open it."""
+
+    def setUp(self):
+        self.work = tempfile.TemporaryDirectory()
+        self.home = Path(self.work.name) / '.captcha-plus-web'
+        (self.home / 'queue').mkdir(parents=True, mode=0o700)
+        self.home.chmod(0o755)
+        self.queue_dir = self.home / 'queue'
+        root = patch.object(docker_host, 'root_dir', lambda path: None)
+        root.start()
+        self.addCleanup(root.stop)
+        self.addCleanup(self.work.cleanup)
+        self.queue = docker_agent.Queue(self.home)
+        self.addCleanup(self.queue.close)
+
+    def put(self, name, text, mode=0o600):
+        path = self.queue_dir / name
+        path.write_text(text)
+        path.chmod(mode)
+        return path
+
+    def test_reads_a_private_request(self):
+        self.put('request.json', '{"id": "x"}')
+        self.assertEqual(self.queue.read('request.json'), {'id': 'x'})
+
+    def test_refuses_links_fifos_large_and_shared_files(self):
+        outside = Path(self.work.name) / 'outside.json'
+        outside.write_text('{"secret": 1}')
+        os.symlink(outside, self.queue_dir / 'request.json')
+        with self.assertRaises((OSError, ValueError)):
+            self.queue.read('request.json')
+        (self.queue_dir / 'request.json').unlink()
+        os.mkfifo(self.queue_dir / 'request.json')
+        with self.assertRaises(ValueError):
+            self.queue.read('request.json')
+        (self.queue_dir / 'request.json').unlink()
+        self.put('request.json', ' ' * 5000)
+        with self.assertRaises(ValueError):
+            self.queue.read('request.json')
+        self.put('request.json', '{}', mode=0o644)
+        with self.assertRaises(ValueError):
+            self.queue.read('request.json')
+        self.put('request.json', '{}')
+        os.link(self.queue_dir / 'request.json', self.queue_dir / 'second')
+        with self.assertRaises(ValueError):
+            self.queue.read('request.json')
+
+    def test_status_replaces_a_planted_link_instead_of_following_it(self):
+        target = Path(self.work.name) / 'victim'
+        target.write_text('keep')
+        os.symlink(target, self.queue_dir / 'status.json')
+        self.queue.write('status.json', {'state': 'idle'})
+        self.assertEqual(target.read_text(), 'keep')
+        s = (self.queue_dir / 'status.json').lstat()
+        self.assertTrue(stat.S_ISREG(s.st_mode))
+        self.assertEqual(stat.S_IMODE(s.st_mode), 0o600)
+        self.queue.unlink('status.json')
+        os.symlink(target, self.queue_dir / 'request.json')
+        self.queue.unlink('request.json')
+        self.assertTrue(target.exists())
+
+
+class Language(unittest.TestCase):
+    def test_one_language_at_a_time(self):
+        line = '  - 在线更新服务（以 root 运行） / online update worker, running as root'
+        self.assertEqual(lang.pick(line, 'zh'), '  - 在线更新服务（以 root 运行）')
+        self.assertEqual(lang.pick(line, 'en'), '  - online update worker, running as root')
+        self.assertEqual(
+            lang.pick('安装计划 / Execution plan: docker install', 'zh'), '安装计划: docker install'
+        )
+        self.assertEqual(lang.pick('plain text / with slash', 'zh'), 'plain text / with slash')
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(lang.pick('中文 / English'), '中文 / English')
+
+
+class Redaction(unittest.TestCase):
+    def test_menu_logs_never_keep_secrets(self):
+        text = tui.redact(
+            'SERVER_PASS=hunter2 token: abc PLUS_TRUSTED_PROXY_TOKEN=' + 'f' * 64 + ' ok'
+        )
+        self.assertNotIn('hunter2', text)
+        self.assertNotIn('f' * 64, text)
+        self.assertIn('ok', text)
+
+
+if __name__ == '__main__':
+    unittest.main()
+
+
+class MenuComponents(unittest.TestCase):
+    """All eight component combinations map to the right installer runs."""
+
+    def test_every_combination(self):
+        import itertools
+
+        none = dict.fromkeys(tui.COMPONENTS, False)
+        for kind, base in (
+            ('docker', ['docker', 'install', '--compose-file', '/c/compose.yaml']),
+            ('source', ['source', 'install', '--host', '/h', '--systemd', 'electerm.service']),
+        ):
+            for bits in itertools.product((False, True), repeat=3):
+                chosen = dict(zip(tui.COMPONENTS, bits))
+                steps = tui.install_steps(kind, base, chosen, none)
+                first = steps[0]
+                self.assertEqual(first[: len(base)], base)
+                self.assertEqual('--tianai' in first, chosen['tianai'])
+                if kind == 'docker':
+                    self.assertEqual('--online-update' in first, chosen['online_update'])
+                    self.assertNotIn('--no-web-repair', first)
+                    self.assertEqual(len(steps), 2 if chosen['nginx'] else 1)
+                    if chosen['nginx']:
+                        self.assertEqual(
+                            steps[1],
+                            ['docker', 'authorize-repair', '--compose-file', '/c/compose.yaml'],
+                        )
+                else:
+                    self.assertEqual(
+                        '--online-update' in first, chosen['online_update'] or chosen['nginx']
+                    )
+                    self.assertEqual('--no-web-repair' in first, not chosen['nginx'])
+                    self.assertEqual(len(steps), 1)
+        # An installed component is never authorized again, nor removed when unchecked.
+        installed = dict.fromkeys(tui.COMPONENTS, True)
+        self.assertEqual(
+            len(tui.install_steps('docker', ['docker', 'upgrade'], installed, installed)), 1
+        )
+        steps = tui.install_steps('docker', ['docker', 'upgrade'], none, installed)
+        self.assertEqual(steps, [['docker', 'upgrade']])
+
+
+class AgentRelease(unittest.TestCase):
+    def test_older_release_refused_while_the_agent_runs(self):
+        import docker_cli
+        import provision_updater
+
+        dep = type('Dep', (), {'home': Path('/nonexistent')})()
+        with patch.object(provision_updater, 'docker_agent_state', return_value='active'):
+            with self.assertRaises(common.InstallError):
+                docker_cli.require_agent_release(dep, 'v0.8.2')
+            docker_cli.require_agent_release(dep, 'v0.9.0')
+        with patch.object(provision_updater, 'docker_agent_state', return_value='absent'):
+            docker_cli.require_agent_release(dep, 'v0.8.2')
+
+
+class PersistenceGuard(unittest.TestCase):
+    """The host agent's guard: Compose registration restored, a container without
+    CAPTCHA Plus recreated or stopped, never left running with the password only."""
+
+    def setUp(self):
+        self.work = tempfile.TemporaryDirectory()
+        root = Path(self.work.name)
+        self.dep = docker_host.Deployment(root / 'compose.yaml', 'web', 'p')
+        self.dep.home.mkdir()
+        (self.dep.home / 'agent').mkdir(mode=0o700)
+        self.guard = docker_agent.Guard(self.dep)
+        self.ours = [
+            {'Type': 'bind', 'Destination': t, 'Source': str(s)}
+            for s, t, _ in compose_registration.mounts(self.dep.home)
+        ]
+
+    def tearDown(self):
+        self.work.cleanup()
+
+    def info(self, mounts, started='t1', running=True):
+        return {'Id': 'c1', 'State': {'Running': running, 'StartedAt': started}, 'Mounts': mounts}
+
+    def run_guard(self, compose, containers, probe_ok=True):
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd[:2] + cmd[2:3])
+            ok = probe_ok if cmd[:2] == ['docker', 'exec'] else True
+            return type('R', (), {'returncode': 0 if ok else 1, 'stdout': '', 'stderr': ''})()
+
+        with patch.object(compose_registration, 'status', return_value=compose), patch.object(
+            compose_registration, 'register'
+        ) as register, patch.object(
+            self.dep.__class__, 'container', side_effect=containers
+        ), patch.object(docker_install, 'recreate') as recreate, patch.object(
+            docker_agent.subprocess, 'run', side_effect=fake_run
+        ), patch.object(docker_agent, 'save_state'), patch.object(
+            docker_agent, 'load_state', return_value={'seen': [], 'releases': {}, 'history': []}
+        ):
+            self.guard.due = 0
+            self.guard.run()
+        return register, recreate, calls
+
+    def test_compose_registration_is_restored(self):
+        register, recreate, calls = self.run_guard(('absent', None), [None])
+        register.assert_called_once()
+        recreate.assert_not_called()
+
+    def test_container_without_captcha_plus_is_recreated(self):
+        register, recreate, calls = self.run_guard(
+            ('registered', True), [self.info([]), self.info(self.ours, 't2')]
+        )
+        recreate.assert_called_once()
+        self.assertIn(['docker', 'exec', 'c1'], calls)
+        self.assertNotIn(['docker', 'stop', '--time'], calls)
+
+    def test_container_is_stopped_when_captcha_plus_does_not_answer(self):
+        _, _, calls = self.run_guard(('registered', True), [self.info(self.ours)], probe_ok=False)
+        self.assertIn(['docker', 'stop', '--time'], calls)
+        self.assertIsNone(self.guard.verified)
+
+    def test_container_is_stopped_when_it_cannot_be_registered(self):
+        _, recreate, calls = self.run_guard(('edited', None), [self.info([])])
+        recreate.assert_not_called()
+        self.assertIn(['docker', 'stop', '--time'], calls)
+
+    def test_a_verified_start_is_not_probed_again(self):
+        _, _, calls = self.run_guard(('registered', True), [self.info(self.ours)])
+        self.assertIn(['docker', 'exec', 'c1'], calls)
+        _, _, calls = self.run_guard(('registered', True), [self.info(self.ours)])
+        self.assertEqual(calls, [])
+
+    def test_nothing_happens_while_an_installer_runs(self):
+        with common.operation_lock(self.dep.home / 'install.lock'):
+            register, recreate, calls = self.run_guard(('absent', None), [self.info([])])
+        register.assert_not_called()
+        self.assertEqual(calls, [])
+
+
+class RetireOverride(unittest.TestCase):
+    def test_pre_090_override_is_kept_in_backups(self):
+        with tempfile.TemporaryDirectory() as work:
+            home = Path(work)
+            (home / 'compose.override.json').write_text('{}')
+            docker_install.retire_override(home)
+            self.assertFalse((home / 'compose.override.json').exists())
+            kept = list((home / 'backups').glob('compose.override.json-backup-*'))
+            self.assertEqual([k.read_text() for k in kept], ['{}'])
+            docker_install.retire_override(home)

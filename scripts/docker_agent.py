@@ -1,0 +1,693 @@
+"""Host agent for a Docker Compose deployment (root, under systemd).
+
+It always guards the registration (persistence): the Compose file keeps the
+CAPTCHA Plus mounts, a container that runs without them is recreated from
+it, and a container in which CAPTCHA Plus does not answer is stopped rather
+than left running with the host password alone.
+
+It is also the Docker backend of the online update service
+(update-agent.py). It acts only on the one registered Compose service, only
+through fixed operations, and only within the capabilities the administrator
+granted in the terminal (agent/capabilities.json): 'update' installs the
+newest stable release of this extension; 'repair' applies the Nginx proxy
+repair for one domain, once, before the grant expires. Neither implies the
+other, and neither is needed for the guard.
+
+The console reaches it through queue/, the container's private request
+folder. Everything in queue/ is written by the container and treated as
+untrusted: the folder is opened once from its root-owned parent, every file
+is opened relative to it without following links, and a request is a small
+JSON object naming an operation, never a path, URL, command or service.
+"""
+
+import argparse
+import contextlib
+import fcntl
+import importlib.util
+import json
+import os
+import re
+import secrets
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from job_errors import JobError, failing_as  # noqa: E402
+from manager import common, compose_registration, docker_host, docker_install  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location(
+    'update_agent', Path(__file__).resolve().parent / 'update-agent.py'
+)
+update_agent = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(update_agent)
+version_tuple = update_agent.version_tuple
+TAG = update_agent.TAG
+
+STALE_REQUEST_SECONDS = 30
+REQUEST_ID = re.compile(r'[a-f0-9-]{36}\Z')
+SEEN_LIMIT = 64
+# Test-only release source: a root-owned local repository and the tag to treat
+# as the newest stable release. Read from the agent's own (root-owned unit)
+# environment, never from a request.
+TEST_REPO = 'CAPTCHA_PLUS_TEST_RELEASE_REPO'
+TEST_LATEST = 'CAPTCHA_PLUS_TEST_RELEASE_LATEST'
+# The extension's annotated release tags carry this message.
+TAG_MESSAGE = 'Electerm Web CAPTCHA Plus '
+
+BACKUP_SCRIPT = r"""const fs=require('node:fs'),path=require('node:path');
+const {DatabaseSync}=require('node:sqlite');
+const dir=process.env.CAPTCHA_SETTINGS_DIR||process.env.DB_PATH+'/captcha-plus';
+const root=path.join(dir,'update-backups');
+fs.mkdirSync(root,{recursive:true,mode:0o700});
+const keep=Number(process.argv[2]);
+if(process.argv[1]==='prune'){
+ const all=fs.readdirSync(root).filter(n=>/^before-[A-Za-z0-9]+$/.test(n))
+  .map(n=>[fs.lstatSync(path.join(root,n)),n]).filter(([s])=>s.isDirectory())
+  .sort((a,b)=>b[0].mtimeMs-a[0].mtimeMs);
+ for(const [,n] of all.slice(Math.max(1,keep)))fs.rmSync(path.join(root,n),{recursive:true});
+ process.exit(0)}
+const target=fs.mkdtempSync(path.join(root,'before-'));
+fs.copyFileSync(path.join(dir,'settings.key'),path.join(target,'settings.key'),fs.constants.COPYFILE_EXCL);
+fs.chmodSync(path.join(target,'settings.key'),0o600);
+const db=new DatabaseSync(path.join(dir,'settings.sqlite'),{readOnly:true});
+db.exec("VACUUM INTO '"+path.join(target,'settings.sqlite')+"'");db.close();
+fs.chmodSync(path.join(target,'settings.sqlite'),0o600);
+console.log(path.basename(target))"""
+
+VERSION_PROBE = "console.log(require('/opt/electerm-captcha-plus/package.json').version)"
+
+
+class Queue:
+    """The container's request folder, opened without following links.
+
+    The container may be root (the official image is), so anything in the
+    folder can be a link, a FIFO or a device node it created: entries are
+    examined through O_PATH descriptors and only a small regular file is
+    ever opened for reading. The folder itself is opened once from its
+    root-owned parent, which the container cannot see.
+    """
+
+    def __init__(self, home):
+        docker_host.root_dir(home)
+        fd = os.open(docker_host.queue_dir(home), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        s = os.fstat(fd)
+        if not stat.S_ISDIR(s.st_mode) or s.st_mode & 0o077:
+            os.close(fd)
+            raise ValueError('Invalid request folder')
+        self.fd, self.uid, self.gid = fd, s.st_uid, s.st_gid
+
+    def close(self):
+        os.close(self.fd)
+
+    def lstat(self, name):
+        try:
+            return os.stat(name, dir_fd=self.fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+
+    def read(self, name):
+        path = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=self.fd)
+        try:
+            s = os.fstat(path)
+            if (
+                not stat.S_ISREG(s.st_mode)
+                or s.st_uid != self.uid
+                or s.st_nlink != 1
+                or s.st_mode & 0o077
+                or s.st_size > 4096
+            ):
+                raise ValueError('Invalid request file')
+            # Reopen exactly the inode just checked.
+            fd = os.open(f'/proc/self/fd/{path}', os.O_RDONLY | os.O_NOCTTY)
+        finally:
+            os.close(path)
+        with os.fdopen(fd, 'rb') as f:
+            return json.loads(f.read(4097))
+
+    def write(self, name, data):
+        temp = '.agent-' + secrets.token_hex(8)
+        fd = os.open(
+            temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=self.fd
+        )
+        try:
+            with os.fdopen(fd, 'w') as f:
+                os.fchown(f.fileno(), self.uid, self.gid)
+                json.dump(data, f)
+            os.replace(temp, name, src_dir_fd=self.fd, dst_dir_fd=self.fd)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(temp, dir_fd=self.fd)
+
+    def unlink(self, name):
+        s = self.lstat(name)
+        if s is not None and not stat.S_ISDIR(s.st_mode):
+            os.unlink(name, dir_fd=self.fd)
+
+    def discard_stale(self):
+        for name in os.listdir(self.fd):
+            if name == 'request.json' or name.startswith('.request-'):
+                self.unlink(name)
+
+
+class Release:
+    """Where releases come from: the project's GitHub repository, or a test source."""
+
+    def __init__(self):
+        self.test_repo = os.environ.get(TEST_REPO)
+        self.test_latest = os.environ.get(TEST_LATEST)
+        if self.test_repo or self.test_latest:
+            path = Path(self.test_repo or '')
+            if not (path.is_absolute() and self.test_latest and TAG.fullmatch(self.test_latest)):
+                raise ValueError('Invalid test release source')
+            docker_host.root_dir(path)
+            print(
+                'WARNING: test release source in use; never configure this in production',
+                flush=True,
+            )
+
+    @property
+    def repo(self):
+        return self.test_repo or update_agent.REPO
+
+    def latest(self):
+        return self.test_latest or update_agent.latest_stable()
+
+
+def load_state(home):
+    raw = docker_host.read_private(docker_host.agent_dir(home) / 'state.json')
+    state = json.loads(raw) if raw else {}
+    if not isinstance(state, dict):
+        state = {}
+    state.setdefault('seen', [])
+    state.setdefault('releases', {})
+    state.setdefault('history', [])
+    return state
+
+
+def save_state(home, state):
+    state['seen'] = state['seen'][-SEEN_LIMIT:]
+    state['history'] = state['history'][-20:]
+    docker_host.atomic_private(docker_host.agent_dir(home) / 'state.json', json.dumps(state))
+
+
+def git(*args, env):
+    return subprocess.run(
+        ['git', *args],
+        check=True,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    ).stdout
+
+
+def fetch_release(release, tag, work, state):
+    """Check out an exact annotated release tag; return (repo, commit).
+
+    Authenticity rests on HTTPS to the fixed repository, GitHub's tag rules
+    (release tags cannot be moved or deleted) and a pin of every tag this
+    host has seen: a tag that later points elsewhere is refused.
+    """
+    env = {**os.environ, 'GIT_TERMINAL_PROMPT': '0', 'GIT_CONFIG_NOSYSTEM': '1', 'HOME': str(work)}
+    repo = Path(work) / 'repo'
+    with failing_as('download-failed'):
+        git('init', '--quiet', str(repo), env=env)
+        git(
+            '-C',
+            str(repo),
+            'fetch',
+            '--quiet',
+            '--depth',
+            '1',
+            '--no-tags',
+            release.repo,
+            'refs/tags/' + tag + ':refs/tags/' + tag,
+            env=env,
+        )
+    with failing_as('release-integrity'):
+        kind = git('-C', str(repo), 'cat-file', '-t', 'refs/tags/' + tag, env=env).strip()
+        common.require(kind == 'tag', 'Release tags are annotated')
+        body = git('-C', str(repo), 'cat-file', 'tag', 'refs/tags/' + tag, env=env)
+        header, _, message = body.partition('\n\n')
+        common.require('\ntag ' + tag + '\n' in '\n' + header + '\n', 'Tag name mismatch')
+        common.require(message.splitlines()[:1] == [TAG_MESSAGE + tag], 'Unexpected tag message')
+        commit = git(
+            '-C', str(repo), 'rev-parse', 'refs/tags/' + tag + '^{commit}', env=env
+        ).strip()
+        common.require(re.fullmatch(r'[a-f0-9]{40}', commit), 'Invalid commit')
+        pinned = state['releases'].get(tag)
+        common.require(pinned in (None, commit), 'Release tag moved since this host last saw it')
+    with failing_as('download-failed'):
+        git(
+            '-C',
+            str(repo),
+            '-c',
+            'advice.detachedHead=false',
+            'checkout',
+            '--quiet',
+            '--detach',
+            'refs/tags/' + tag + '^{commit}',
+            env=env,
+        )
+    if 'v' + json.loads((repo / 'package.json').read_text())['version'] != tag:
+        raise JobError('version-mismatch')
+    return repo, commit
+
+
+def run_installer(repo, command):
+    env = {**os.environ, 'GIT_TERMINAL_PROMPT': '0', 'CAPTCHA_PLUS_NONINTERACTIVE': '1'}
+    update_agent.run_installer(repo, command, env)
+
+
+def verify_update(dep, tag):
+    with failing_as('version-mismatch'):
+        common.require(dep.installed_tag() == tag, 'Installed version differs')
+        common.require(
+            'v' + dep.exec('node', '-e', VERSION_PROBE).strip() == tag, 'Running version differs'
+        )
+    with failing_as('extension-missing'):
+        common.require(dep.registration() == 'extension', 'Container runs without the extension')
+    with failing_as('health-check-failed'):
+        docker_install.check_http(dep.cmd, dep.service, True)
+
+
+def update_job(dep, release, state, caps, tag, progress):
+    progress('checking')
+    with failing_as('release-unavailable'):
+        latest = release.latest()
+    installed = dep.installed_tag()
+    if tag != latest or version_tuple(tag) <= version_tuple(installed):
+        raise JobError('not-newest-stable')
+    if dep.registration() != 'extension':
+        raise JobError('extension-missing')
+    progress('backup')
+    with failing_as('backup-failed'):
+        dep.exec('node', '-e', BACKUP_SCRIPT, 'backup')
+    progress('download')
+    with tempfile.TemporaryDirectory(prefix='update-', dir=docker_host.agent_dir(dep.home)) as work:
+        repo, commit = fetch_release(release, tag, work, state)
+        state['releases'][tag] = commit
+        command = dep.installer_args() + (['--tianai'] if caps['update']['tianai'] else [])
+        progress('install')
+        run_installer(repo, command)
+        progress('health')
+        try:
+            verify_update(dep, tag)
+        except JobError:
+            # The installer succeeded but the result is not what was asked
+            # for: put the previous release back with the same installer.
+            with contextlib.suppress(JobError, OSError, subprocess.SubprocessError):
+                run_installer(repo, command + ['--version', installed])
+            raise
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        dep.exec('node', '-e', BACKUP_SCRIPT, 'prune', str(update_agent.keep_count()))
+    state['history'].append(
+        {
+            'at': int(time.time()),
+            'operation': 'update',
+            'from': installed,
+            'to': tag,
+            'commit': commit,
+        }
+    )
+
+
+def status_payload(state, tag, phase, error, operation, code, grant, caps, notice):
+    return {
+        'state': state,
+        'tag': tag if isinstance(tag, str) and TAG.fullmatch(tag) else None,
+        'updatedAt': int(time.time() * 1000),
+        'phase': phase,
+        'error': error,
+        'errorCode': code,
+        'operation': operation,
+        'repairDomain': grant['domain'] if docker_host.grant_state(grant) == 'usable' else None,
+        'notice': notice,
+        'deployment': 'docker',
+        'capabilities': {
+            'update': bool(caps.get('update')),
+            'repair': docker_host.grant_state(grant),
+            'guard': True,
+        },
+    }
+
+
+def process(queue, dep, release, progress_status, caps):
+    """Run one queued request; return (state, tag, operation, phase, error, code) or None."""
+    s = queue.lstat('request.json')
+    if s is None:
+        return None
+    if s.st_nlink != 1:
+        if time.time() - s.st_mtime < STALE_REQUEST_SECONDS:
+            return None
+        queue.discard_stale()
+        return 'failed', None, None, 'checking', 'failed-checking', 'invalid-request'
+    queue.unlink('active.json')
+    marker = os.open(
+        'active.json', os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=queue.fd
+    )
+    with os.fdopen(marker, 'w') as f:
+        os.fchown(f.fileno(), queue.uid, queue.gid)
+        f.write('running\n')
+    state = load_state(dep.home)
+    tag = operation = None
+    phase, error, code = 'checking', None, None
+    stop = threading.Event()
+    thread = None
+    try:
+        with failing_as('invalid-request'):
+            job = queue.read('request.json')
+        if (
+            not isinstance(job, dict)
+            or not isinstance(job.get('id'), str)
+            or not REQUEST_ID.fullmatch(job['id'])
+        ):
+            raise JobError('invalid-request')
+        if job['id'] in state['seen']:
+            raise JobError('invalid-request')
+        state['seen'].append(job['id'])
+        save_state(dep.home, state)
+        if set(job) == {'id', 'tag'}:
+            tag = job['tag']
+            with failing_as('invalid-request'):
+                version_tuple(tag)
+            operation = 'update'
+            if not caps.get('update'):
+                raise JobError('update-not-authorized')
+        elif set(job) == {'id', 'action'} and job['action'] == 'repair-ip':
+            operation = 'repair-ip'
+            grant = caps.get('repair')
+            current = docker_host.grant_state(grant)
+            if current != 'usable':
+                raise JobError(
+                    {'expired': 'repair-expired', 'consumed': 'repair-consumed'}.get(
+                        current, 'repair-not-authorized'
+                    )
+                )
+        else:
+            raise JobError('invalid-request')
+
+        def progress(next_phase):
+            nonlocal phase
+            phase = next_phase
+            progress_status('running', tag, phase, operation)
+
+        progress('checking')
+
+        def heartbeat():
+            while not stop.wait(5):
+                progress_status('running', tag, phase, operation)
+
+        thread = threading.Thread(target=heartbeat, daemon=True)
+        thread.start()
+        if operation == 'update':
+            update_job(dep, release, state, caps, tag, progress)
+        else:
+            from proxy_repair import docker_job
+
+            docker_job.repair(dep, caps['repair'], progress, web=True)
+            caps['repair']['consumedAt'] = int(time.time())
+            docker_host.save_capabilities(dep.home, caps)
+            state['history'].append(
+                {
+                    'at': int(time.time()),
+                    'operation': 'repair-ip',
+                    'domain': caps['repair']['domain'],
+                }
+            )
+        save_state(dep.home, state)
+        result = 'succeeded'
+    except Exception as exc:
+        code = exc.code if isinstance(exc, JobError) else 'unexpected'
+        cause = exc.__cause__ or exc
+        print('Host job failed:', code, type(cause).__name__, flush=True)
+        result = 'failed'
+        error = 'failed-' + phase
+        with contextlib.suppress(Exception):
+            save_state(dep.home, state)
+    finally:
+        stop.set()
+        if thread:
+            thread.join()
+        queue.unlink('request.json')
+    return result, tag, operation, phase, error, code
+
+
+GUARD_SECONDS = 5
+# Inside the container: the host must answer and CAPTCHA Plus must refuse its
+# management route without a session. exit 0 = serving CAPTCHA Plus, 2 = the
+# host answers without it, 1 = no answer in time.
+GUARD_PROBE = r"""const port=process.env.PORT||5577;
+const base=(process.env.BASE_PATH||'').replace(/\/$/,'');
+const url='http://127.0.0.1:'+port+base;let without=0;
+(async()=>{for(let i=0;i<Number(process.argv[1]);i++){try{
+ const root=await fetch(url+'/',{signal:AbortSignal.timeout(1500)});
+ if(root.ok){const s=await fetch(url+'/captcha-settings/',{signal:AbortSignal.timeout(1500),redirect:'manual'});
+ if(s.status===401||s.status===403)process.exit(0);if(++without>=5)process.exit(2);}
+ }catch{}await new Promise(r=>setTimeout(r,1000));}process.exit(1)})()"""
+
+
+class Guard:
+    """Keeps CAPTCHA Plus registered and never leaves the service running without it."""
+
+    def __init__(self, dep):
+        self.dep = dep
+        self.verified = None
+        self.due = 0.0
+        self.quiet = set()
+
+    def say(self, key, text):
+        """Log a condition once until it changes."""
+        if key not in self.quiet:
+            print('Persistence guard:', text, flush=True)
+            self.quiet.add(key)
+
+    def record(self, action, reason):
+        print('Persistence guard:', action, '-', reason, flush=True)
+        with contextlib.suppress(Exception):
+            state = load_state(self.dep.home)
+            state['guard'] = {'at': int(time.time()), 'action': action, 'reason': reason}
+            save_state(self.dep.home, state)
+
+    def run(self):
+        if time.monotonic() < self.due:
+            return
+        self.due = time.monotonic() + GUARD_SECONDS
+        try:
+            with common.operation_lock(self.dep.home / 'install.lock'):
+                self.check()
+        except common.InstallError as exc:
+            if getattr(exc, 'code', None) != 'installer-busy':
+                self.say('error:' + str(exc), 'check failed: ' + str(exc))
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            self.say('error:' + type(exc).__name__, 'check failed: ' + type(exc).__name__)
+
+    def check(self):
+        dep = self.dep
+        try:
+            compose, _ = compose_registration.status(dep.compose, dep.home)
+        except FileNotFoundError:
+            compose = 'missing'
+            self.say('compose-missing', str(dep.compose) + ' is missing')
+        else:
+            self.quiet.discard('compose-missing')
+        if compose == 'absent':
+            try:
+                compose_registration.register(dep.compose, dep.service, dep.home, dep.project, True)
+                compose = 'registered'
+                self.record(
+                    'restored', 'the CAPTCHA Plus mounts were missing from ' + str(dep.compose)
+                )
+            except (common.InstallError, OSError, subprocess.SubprocessError, ValueError) as exc:
+                self.record('restore-failed', str(exc))
+        elif compose == 'edited':
+            self.say(
+                'compose-edited', 'the CAPTCHA Plus lines in ' + str(dep.compose) + ' were edited'
+            )
+        info = dep.container()
+        if not info or not (info.get('State') or {}).get('Running'):
+            return
+        key = (info.get('Id'), info['State'].get('StartedAt'))
+        if key == self.verified:
+            return
+        current = docker_host.registration(info, dep.home)
+        if current != 'extension':
+            if compose == 'registered':
+                try:
+                    docker_install.recreate(dep.cmd, dep.service)
+                    info = dep.container()
+                    self.probe(info)
+                    self.record(
+                        'recreated', 'the container ran without CAPTCHA Plus (' + current + ')'
+                    )
+                    return
+                except (
+                    common.InstallError,
+                    OSError,
+                    subprocess.SubprocessError,
+                    ValueError,
+                    TypeError,
+                ):
+                    info = dep.container() or info
+            self.stop(info, 'the container runs without CAPTCHA Plus (' + current + ')')
+            return
+        try:
+            self.probe(info)
+        except (common.InstallError, OSError, subprocess.SubprocessError, ValueError, TypeError):
+            self.stop(info, 'CAPTCHA Plus does not answer in the container')
+
+    def probe(self, info):
+        result = subprocess.run(
+            ['docker', 'exec', info['Id'], 'node', '-e', GUARD_PROBE, '90'],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=150,
+        )
+        common.require(result.returncode == 0, 'CAPTCHA Plus probe failed')
+        self.verified = (info.get('Id'), info['State'].get('StartedAt'))
+
+    def stop(self, info, reason):
+        """Fail closed: no sign-in at all rather than with the host password alone."""
+        self.verified = None
+        result = subprocess.run(
+            ['docker', 'stop', '--time', '10', info['Id']],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
+        self.record(
+            'stopped' if result.returncode == 0 else 'stop-failed',
+            reason + '; fix it, then start it again (install.sh docker status shows the state)',
+        )
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--docker-home', required=True)
+    parser.add_argument('--compose-file', required=True)
+    parser.add_argument('--service', required=True)
+    parser.add_argument('--project-name', required=True)
+    args = parser.parse_args(argv)
+    if os.geteuid() != 0:
+        parser.error('The Docker host agent runs as root under systemd')
+    if not re.fullmatch(r'[A-Za-z0-9_-]+', args.service) or not re.fullmatch(
+        r'[a-z0-9][a-z0-9_-]*', args.project_name
+    ):
+        parser.error('Invalid service or project name')
+    os.umask(0o077)
+    os.environ['CAPTCHA_PLUS_NONINTERACTIVE'] = '1'
+    dep = docker_host.Deployment(Path(args.compose_file).resolve(), args.service, args.project_name)
+    common.require(
+        Path(args.docker_home).resolve() == dep.home, 'Agent home does not match the deployment'
+    )
+    docker_host.ensure_agent_dir(dep.home)
+    release = Release()
+    lock = os.open(
+        docker_host.agent_dir(dep.home) / 'agent.lock',
+        os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW,
+        0o600,
+    )
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    queue = Queue(dep.home)
+    last = {
+        'state': 'idle',
+        'tag': None,
+        'phase': None,
+        'error': None,
+        'operation': None,
+        'code': None,
+        'notice': None,
+    }
+    with contextlib.suppress(OSError, ValueError, TypeError):
+        previous = queue.read('status.json')
+        if previous.get('state') in ('succeeded', 'failed'):
+            last.update(
+                state=previous['state'],
+                tag=previous.get('tag'),
+                phase=previous.get('phase'),
+                error=previous.get('error'),
+                operation=previous.get('operation'),
+                code=previous.get('errorCode'),
+            )
+    from proxy_repair import docker_job
+
+    interrupted_repair = docker_job.journal_exists(dep.home)
+    if queue.lstat('active.json') or interrupted_repair:
+        # Never replay a job interrupted by a crash; undo an interrupted repair.
+        operation = 'repair-ip' if interrupted_repair else 'update'
+        code = 'interrupted'
+        if interrupted_repair:
+            try:
+                docker_job.recover(dep)
+                last['notice'] = 'repair-recovered'
+            except Exception as exc:
+                code = exc.code if isinstance(exc, JobError) else 'rollback-incomplete'
+        last.update(
+            state='failed',
+            tag=None,
+            phase=None,
+            error='interrupted',
+            operation=operation,
+            code=code,
+        )
+        queue.unlink('request.json')
+        queue.unlink('active.json')
+    guard = Guard(dep)
+
+    def publish(state, tag, phase, operation, error=None, code=None, notice=None):
+        caps = docker_host.capabilities(dep.home)
+        queue.write(
+            'status.json',
+            status_payload(
+                state, tag, phase, error, operation, code, caps.get('repair'), caps, notice
+            ),
+        )
+
+    while True:
+        guard.run()
+        caps = docker_host.capabilities(dep.home)
+        publish(
+            last['state'],
+            last['tag'],
+            last['phase'],
+            last['operation'],
+            last['error'],
+            last['code'],
+            last['notice'],
+        )
+        result = process(queue, dep, release, publish, caps)
+        if result:
+            state, tag, operation, phase, error, code = result
+            last.update(
+                state=state,
+                tag=tag,
+                phase=phase,
+                error=error,
+                operation=operation,
+                code=code,
+                notice=None,
+            )
+            publish(state, tag, phase, operation, error, code)
+            queue.unlink('active.json')
+            if state == 'succeeded' and operation == 'update':
+                # Load the agent shipped with the newly installed release.
+                os.execv(
+                    sys.executable,
+                    [
+                        sys.executable,
+                        str(dep.destination / 'scripts/update-agent.py'),
+                        *sys.argv[1:],
+                    ],
+                )
+        time.sleep(3)
+
+
+if __name__ == '__main__':
+    main()

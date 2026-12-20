@@ -14,6 +14,7 @@ import DeploymentSection from './console/sections/deployment.jsx'
 import NetworkSection from './console/sections/network.jsx'
 import SecondFactorSection from './console/sections/second-factor.jsx'
 import { Glyph, sections, Overview } from './console-ui.jsx'
+import { authorizeRepairCommand } from './repair-command.js'
 import { totpEnrollment } from './totp-label.js'
 import UpdatePanel from './update-panel.jsx'
 
@@ -179,7 +180,7 @@ export default function SecuritySettings({ lang }) {
   const whitelistEnabled = policy.ENABLE_IP_WHITELIST === '1'
   const whitelistEntries = (policy.IP_WHITELIST || '').split(',').filter(Boolean)
   const repairDomain = window.location.hostname
-  const repairCommand = window.location.protocol === 'https:' && /^[a-z0-9.-]+$/.test(repairDomain) && /^[0-9]+\.[0-9]+\.[0-9]+$/.test(data?.extensionVersion || '') ? 'curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v' + data.extensionVersion + '/bootstrap.sh | bash -s -- source authorize-repair --domain ' + repairDomain : ''
+  const repairCommand = window.location.protocol === 'https:' && window.location.port === '' ? authorizeRepairCommand({ host: data?.host, version: data?.extensionVersion, domain: repairDomain }) : ''
   const ipSourceReady = data?.ipWhitelist?.source !== 'disabled' && !!data?.ipWhitelist
   const selectedProviders = (policy.CAPTCHA_TYPE || 'none').split(',').filter(p => p !== 'none')
   const commercialTest = (testProvider ? [testProvider] : (data?.policy?.CAPTCHA_TYPE || 'none').split(',')).some(p => ['tencent', 'geetest', 'turnstile', 'hcaptcha', 'recaptcha'].includes(p))

@@ -7,7 +7,7 @@
 Add CAPTCHA, multi-factor authentication and access controls
 to a self-hosted Electerm Web without replacing its terminal or patching its authentication source.
 
-[![Version](https://img.shields.io/badge/version-v0.8.2-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.8.2)
+[![Version](https://img.shields.io/badge/version-v0.9.0-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.9.0)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -25,11 +25,12 @@ to a self-hosted Electerm Web without replacing its terminal or patching its aut
 |:---|:---|
 | CAPTCHA | Local character CAPTCHA, ALTCHA, embedded Tianai and commercial providers; all selected checks must pass |
 | MFA | Email OTP, TOTP, all/either mode and single-use recovery codes |
-| Access controls | Trusted IP sources, allowlist, temporary IP bans and global login pause |
+| Access controls | Trusted IP sources, one-click Nginx repair (source and Docker), allowlist, temporary IP bans and global login pause |
 | Security console | Bilingual UI, unified saving, independent tests and reauthenticated hidden-field viewing |
 | Persistence | Encrypted credentials, audit, configuration rollback and TOTP replay protection |
-| Online updates | Stable release checks, optional host updater and terminal fallback |
-| Installer | Source and standard official Docker Compose installation, upgrade, status and uninstall |
+| Online updates | Stable release checks, optional host updater (a restricted root host agent on Docker hosts) and terminal fallback |
+| Lasting protection | Stays registered by default: in the deployment's own Compose file for Docker (survives panel rebuilds and image updates), checked before every start on source hosts; a host that would not enforce it does not start, never password-only |
+| Installer | Interactive menu: install, upgrade, components, reverse proxy repair, maintenance and uninstall for source hosts and standard official Docker Compose |
 
 The extension uses the official login extension API. It does not implement multi-user accounts or replace the terminal.
 
@@ -69,20 +70,24 @@ Stable versions are published through GitHub Releases. Before every release, Git
 After reviewing and trusting the [bootstrap script](bootstrap.sh), paste this single command in your server terminal (curl required):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.2/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.9.0/bootstrap.sh | bash
 ```
 
-The script fetches a pinned version and discovers compatible source hosts and official Compose projects. A unique match is installed or upgraded directly; the menu appears only when detection is ambiguous. The installer first inspects read-only, then shows one complete plan (backups, restarts, Tianai, online update, permissions, web repair) and asks **once**; nothing changes before you confirm.
+The script fetches a pinned version and opens the installer menu. It first detects compatible source hosts and official Compose projects read-only (a unique match is selected directly) and shows the deployment, version, service state and components. Every change first shows one complete plan and asks **once**; nothing changes before you confirm.
 
-| Option | Purpose |
+| Menu | Purpose |
 |:---|:---|
-| 1 | Existing official Docker Compose: install or upgrade |
-| 2 | Existing source host: install or upgrade |
-| 3 | New Docker deployment: official image, independent data volume, generated administrator password |
+| 1 Install / Upgrade | choose Tianai, online update and Nginx reverse proxy management (all selected on a fresh install), then install or upgrade |
+| 2 Component management | enable, disable or repair each component on its own |
+| 3 Reverse proxy repair | status, console repair authorization (expiring, single use), terminal repair, revoke |
+| 4 Maintenance & diagnostics | health check, logs, backups and rollback, authentication security check, language |
+| 5 Uninstall | type `UNINSTALL` to confirm |
+
+Docker hosts administered as root (such as BT/aaPanel): online update and proxy repair run in a restricted root host agent; the container never gets the Docker socket. See the [installation guide](docs/install.md#docker-hosts-administered-as-root-btaapanel).
 
 New deployments bind to `127.0.0.1:8082` by default and store the generated password in a private `.env` file. Use an HTTPS reverse proxy for remote access. Status and uninstall use the explicit commands; the installer does not elevate the build process, install OS dependencies or overwrite custom configuration; systemd management may request sudo authorization.
 
-Existing Compose deployments require persistent `/home/electerm/data` and matching DB_PATH. Include the generated override in subsequent manual Compose operations. Standalone docker run and complex configurations require manual integration. For noninteractive deployments, pass explicit arguments as described in the [installation guide](docs/install.md).
+Existing Compose deployments require persistent `/home/electerm/data` and matching DB_PATH. CAPTCHA Plus is registered in that Compose file (between marker comments); keep those lines when editing it. Standalone docker run and complex configurations require manual integration. For noninteractive deployments, pass explicit arguments as described in the [installation guide](docs/install.md).
 
 <details>
 <summary>Existing manual registrations or custom config.js</summary>

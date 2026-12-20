@@ -10,7 +10,16 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-from manager import common, consent, deploy, docker_install, host_compat, host_env, preflight
+from manager import (
+    common,
+    compose_registration,
+    consent,
+    deploy,
+    docker_install,
+    host_compat,
+    host_env,
+    preflight,
+)
 
 COMPOSE_NAMES = ('compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml')
 OFFICIAL_TAG = '6.3.6'
@@ -415,14 +424,16 @@ def compose_registered(path):
             return False
         home = path.parent / ('.captcha-plus-' + eligible[0])
         dest = home / 'extension'
-        override = home / 'compose.override.json'
+        override = home / docker_install.LEGACY_OVERRIDE
+        if home.is_symlink() or not deploy.managed(dest):
+            return False
+        # Registered in the Compose file itself, or (before 0.9.0) by the override.
+        if compose_registration.status(path, home)[0] == 'registered':
+            return True
         return (
-            not home.is_symlink()
-            and deploy.managed(dest)
-            and not override.is_symlink()
+            not override.is_symlink()
             and override.is_file()
-            and json.loads(override.read_text())
-            == docker_install.compose_override(dest, eligible[0])
+            and docker_install.managed_override(override, dest, eligible[0])
         )
     except (common.InstallError, OSError, subprocess.SubprocessError, ValueError):
         return False

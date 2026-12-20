@@ -114,8 +114,10 @@ class HelperCallTests(Workspace):
         self.helper.parent.mkdir(parents=True, exist_ok=True)
         self.helper.touch()
         result = subprocess.CompletedProcess([], returncode, stdout, stderr)
+        # As the deployment user (as root the same calls run without sudo).
         with patch.object(root_helper.subprocess, 'run', return_value=result) as run:
-            output = root_helper.helper_call(self.helper, action, admin=admin)
+            with patch.object(common.os, 'geteuid', return_value=1000):
+                output = root_helper.helper_call(self.helper, action, admin=admin)
         return output, run.call_args.args[0]
 
     def test_codes_and_commands(self):

@@ -7,7 +7,7 @@
 面向自托管 Electerm Web 的部署管理员，
 在保留官方终端与登录界面的同时，按需增加验证码、二次验证和访问防护。
 
-[![Version](https://img.shields.io/badge/version-v0.8.2-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.8.2)
+[![Version](https://img.shields.io/badge/version-v0.9.0-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.9.0)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -25,11 +25,12 @@
 |:---|:---|
 | 🧩 **多种验证码** | 支持本地字符、ALTCHA、内置天爱及商业验证码，多选时全部通过 |
 | 🔐 **二次验证** | 邮箱 OTP、TOTP 身份验证器，可选择全部通过或二选一，支持一次性恢复码 |
-| 🌐 **访问防护** | 可信 IP 来源、Nginx 后台一键修复、白名单、单 IP 临时封禁与全局暂停登录 |
+| 🌐 **访问防护** | 可信 IP 来源、Nginx 后台一键修复（源码与 Docker）、白名单、单 IP 临时封禁与全局暂停登录 |
 | ⚙️ **可视化管理** | 中英文安全控制台、统一保存、独立验证测试、隐藏字段按需查看 |
 | 💾 **持久化配置** | 加密保存密钥、安全审计、配置恢复及 TOTP 防重放 |
-| 🔄 **在线更新** | 正式版检查、独立宿主更新服务及手动安装回退 |
-| 📦 **安装管理** | 源码与标准官方 Docker Compose 的安装、升级、状态查询和卸载 |
+| 🔄 **在线更新** | 正式版检查、独立宿主更新服务（Docker 主机为权限受限的 root 宿主代理）及手动安装回退 |
+| 🛡️ **持久保护** | 默认保持注册：Docker 写入部署自己的 Compose 文件（面板重建、更新镜像后仍在），源码部署每次启动前检查；宿主不再执行验证时拒绝启动，绝不只凭密码登录 |
+| 📦 **安装管理** | 交互菜单：源码与标准官方 Docker Compose 的安装、升级、组件管理、反向代理修复、维护诊断与卸载 |
 
 扩展基于官方登录扩展接口，不修改宿主认证源码，不替换终端，不包含多用户管理功能。
 
@@ -72,20 +73,24 @@
 确认信任本项目的 [安装脚本](bootstrap.sh) 后，在服务器终端复制以下一条命令（需要 curl）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.8.2/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.9.0/bootstrap.sh | bash
 ```
 
-自动下载固定版本、检测常见宿主路径和官方 Compose 项目；唯一匹配时直接安装或升级，存在歧义时才显示部署选择。执行前先只读检测，显示一份完整计划（备份、重启、天爱、在线更新、授权、网页修复），**只确认一次**；确认前不做任何更改：
+自动下载固定版本并进入安装菜单：先只读检测常见宿主路径和官方 Compose 项目（唯一匹配时直接选中），显示部署、版本、服务状态与组件。每次更改都先显示一份完整计划，**只确认一次**；确认前不做任何更改：
 
-| 选项 | 用途 |
+| 菜单 | 用途 |
 |:---|:---|
-| 1 | 已有官方 Docker Compose：安装或升级 |
-| 2 | 已有源码宿主：安装或升级 |
-| 3 | 全新 Docker 部署：官方镜像、独立数据卷、自动生成管理员密码 |
+| 1 安装 / 升级 | 勾选天爱、在线更新、Nginx 反向代理管理（全新安装默认全选），安装或升级 |
+| 2 组件管理 | 单独启用、停用或修复每个组件 |
+| 3 反向代理修复 | 状态、后台一键修复授权（限时、仅一次）、终端修复、撤销 |
+| 4 维护与诊断 | 健康检查、日志、备份与回滚、认证安全检查、语言 |
+| 5 卸载 | 输入 `UNINSTALL` 确认 |
+
+宝塔等以 root 管理的 Docker 主机：在线更新与反向代理修复由权限受限的 root 宿主代理执行，容器不获得 Docker Socket，详见 [安装指南](docs/install.zh-CN.md#以-root-管理的-docker-主机宝塔--aapanel)。
 
 新部署默认监听 `127.0.0.1:8082`，密码保存在新部署目录的私有 `.env` 文件中；通过 HTTPS 反向代理远程访问。查询与卸载使用显式命令；不会以 root 运行构建、安装系统依赖或覆盖自定义配置；systemd 停启可能需要 sudo 授权。
 
-已有 Compose 服务须使用持久化 `/home/electerm/data` 和对应的 DB_PATH，后续手动操作须附加生成的 override。直接 docker run 和复杂自定义配置需人工适配。无交互终端时可传入明确参数，详见 [安装指南](docs/install.zh-CN.md)。
+已有 Compose 服务须使用持久化 `/home/electerm/data` 和对应的 DB_PATH。CAPTCHA Plus 注册在该 Compose 文件中（标记注释之间），编辑文件时请保留这些行。直接 docker run 和复杂自定义配置需人工适配。无交互终端时可传入明确参数，详见 [安装指南](docs/install.zh-CN.md)。
 
 <details>
 <summary>已有手动注册或自定义 config.js 的部署</summary>

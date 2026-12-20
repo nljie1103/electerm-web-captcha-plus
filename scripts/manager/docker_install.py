@@ -1,17 +1,26 @@
-"""Install, upgrade and remove the extension in a Docker Compose deployment."""
+"""Install, upgrade and remove the extension in a Docker Compose deployment.
+
+CAPTCHA Plus is registered in the deployment's own Compose file
+(compose_registration), so the service keeps it however it is recreated.
+Releases before 0.9.0 used a separate override file instead; an upgrade
+moves such a deployment to the Compose file and retires the override.
+"""
 
 import json
+import os
 import re
 import shutil
 import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import common, deploy, host_compat
+from . import common, compose_registration, deploy, docker_host, host_compat
 
-MOUNT = '/opt/electerm-captcha-plus'
+MOUNT = compose_registration.MOUNT
 DOCKER_HOST = host_compat.CONTAINER_HOST
 DATA = '/home/electerm/data'
+HOST_STATE = compose_registration.HOST_STATE
+LEGACY_OVERRIDE = 'compose.override.json'
 
 
 def compose_base(args):
@@ -63,7 +72,50 @@ def compose_base(args):
     return path, cmd, name, services[name]
 
 
-def docker_preflight(cmd, name, service, path, override):
+def legacy_override(destination, name):
+    """The override releases before 0.9.0 wrote: the two extension mounts only."""
+    return {
+        'services': {
+            name: {
+                'volumes': [
+                    {
+                        'type': 'bind',
+                        'source': str(destination),
+                        'target': MOUNT,
+                        'read_only': True,
+                        'bind': {'create_host_path': False},
+                    },
+                    {
+                        'type': 'bind',
+                        'source': str(destination / 'docker-config.js'),
+                        'target': DOCKER_HOST + '/config.js',
+                        'read_only': True,
+                        'bind': {'create_host_path': False},
+                    },
+                ]
+            }
+        }
+    }
+
+
+def managed_override(override, destination, name):
+    try:
+        return json.loads(override.read_text()) == legacy_override(destination, name)
+    except (OSError, ValueError):
+        return False
+
+
+def own_mount(v, home):
+    """Whether a Compose volume entry is one of this installer's registration mounts."""
+    return compose_registration.mount_key(v) in compose_registration.model_keys(home)
+
+
+def docker_preflight(cmd, name, service, path, home):
+    """Checks before changing the deployment. Returns (image, prior, (uid, gid)):
+    prior is how the running container was created ('compose', 'override' for a
+    release before 0.9.0, or None without a container) and uid/gid are the
+    image's user."""
+    override = home / LEGACY_OVERRIDE
     common.require(
         not service.get('build') and not service.get('entrypoint') and not service.get('command'),
         'Custom image build/command/entrypoint requires manual integration.',
@@ -113,8 +165,10 @@ def docker_preflight(cmd, name, service, path, override):
         'A persistent writable data volume at /home/electerm/data is required.',
     )
     for v in volumes:
+        if own_mount(v, home):
+            continue
         target = v.get('target', '') if isinstance(v, dict) else ''
-        for reserved in (DOCKER_HOST + '/config.js', MOUNT, DATA + '/captcha-plus'):
+        for reserved in (DOCKER_HOST + '/config.js', MOUNT, HOST_STATE, DATA + '/captcha-plus'):
             common.require(
                 not (
                     target
@@ -133,7 +187,7 @@ def docker_preflight(cmd, name, service, path, override):
     ids = common.run(*cmd, 'ps', '-a', '-q', name, capture=True).split()
     common.require(len(ids) <= 1, 'Multiple replicas are not supported.')
     image = service['image']
-    prior_mode = None
+    prior = None
     if ids:
         # Refuse adoption when the existing container was launched with other
         # Compose files; we cannot reconstruct their environment or mounts.
@@ -153,8 +207,8 @@ def docker_preflight(cmd, name, service, path, override):
             files == [str(path)] or (override.is_file() and files == [str(path), str(override)]),
             'Container uses other Compose files; preserve them and integrate manually.',
         )
-        prior_mode = 'extension' if len(files) == 2 else 'base'
-        prior_cmd = cmd + (['-f', str(override)] if prior_mode == 'extension' else [])
+        prior = 'override' if len(files) == 2 else 'compose'
+        prior_cmd = cmd + (['-f', str(override)] if prior == 'override' else [])
         config_hash = common.run(*prior_cmd, 'config', '--hash', name, capture=True).strip().split()
         live_hash = common.run(
             'docker',
@@ -191,34 +245,51 @@ def docker_preflight(cmd, name, service, path, override):
         f' && grep -q {host_compat.LOGIN_HOOK} {host_compat.EXTENSIONS}'
         ' && test ! -e config.js && test ! -L config.js'
         """ && node -e 'process.exit(+process.versions.node.split(".")[0]>=24?0:1)'"""
+        """ && node -e 'console.log(process.getuid()+" "+process.getgid())'"""
     )
-    common.run('docker', 'run', '--rm', '--entrypoint', 'sh', image, '-c', probe)
-    return image, prior_mode
+    user = ['--user', str(service['user'])] if service.get('user') else []
+    out = common.run(
+        'docker', 'run', '--rm', *user, '--entrypoint', 'sh', image, '-c', probe, capture=True
+    ).split()
+    common.require(
+        len(out) == 2 and all(x.isdecimal() for x in out), 'Cannot determine the container user'
+    )
+    return image, prior, (int(out[0]), int(out[1]))
 
 
-def compose_override(destination, name):
-    return {
-        'services': {
-            name: {
-                'volumes': [
-                    {
-                        'type': 'bind',
-                        'source': str(destination),
-                        'target': MOUNT,
-                        'read_only': True,
-                        'bind': {'create_host_path': False},
-                    },
-                    {
-                        'type': 'bind',
-                        'source': str(destination / 'docker-config.js'),
-                        'target': DOCKER_HOST + '/config.js',
-                        'read_only': True,
-                        'bind': {'create_host_path': False},
-                    },
-                ]
-            }
-        }
-    }
+def docker_config():
+    """The host config.js inside the container: CAPTCHA Plus or no start at all."""
+    return (
+        '// Managed by Electerm Web CAPTCHA Plus installer; do not edit.\n'
+        f'import {{ assertCompatibleHost }} from "file://{MOUNT}/host-guard.js"\n'
+        f'import {{ loadHostState }} from "file://{MOUNT}/host-state.js"\n'
+        f'import {{ createExtension }} from "file://{MOUNT}/index.js"\n'
+        '// Refuse to start rather than run without CAPTCHA Plus.\n'
+        "assertCompatibleHost(new URL('.', import.meta.url))\n"
+        f'loadHostState("{HOST_STATE}")\n'
+        'export const extensions = [createExtension()]\n'
+    )
+
+
+def manual_registration(path, name, home, queue):
+    """Instructions when the Compose file cannot be edited safely."""
+    return (
+        'Add these lines to the volumes: list of service '
+        + name
+        + ' in '
+        + str(path)
+        + ' (block style), then rerun the installer:\n'
+        + compose_registration.block(home, '      ', queue)
+    )
+
+
+def prepare_home(home, uid, gid, queue):
+    """host/ (and queue/ for the root host agent) before the container mounts them."""
+    if os.geteuid() == 0:
+        docker_host.root_dir(home)
+    docker_host.ensure_host_dir(home, gid)
+    if queue:
+        docker_host.ensure_queue(home, uid, gid)
 
 
 def check_http(cmd, name, extension):
@@ -238,89 +309,102 @@ const expected=process.argv[1]==='1';
     print('HTTP startup probe passed.')
 
 
+def recreate(cmd, name, wait=True):
+    common.run(
+        *cmd,
+        'up',
+        '-d',
+        '--no-deps',
+        '--pull',
+        'never',
+        '--force-recreate',
+        *(['--wait', '--wait-timeout', '45'] if wait else []),
+        name,
+    )
+
+
+def retire_override(home):
+    """Keep a pre-0.9.0 override file in backups/; nothing reads it any more."""
+    override = home / LEGACY_OVERRIDE
+    if override.is_file() and not override.is_symlink():
+        (home / 'backups').mkdir(mode=0o700, exist_ok=True)
+        target = deploy.reserve_backup(home / 'backups' / LEGACY_OVERRIDE)
+        override.rename(target)
+        print('Retired the pre-0.9.0 Compose override; kept at:', target)
+
+
 def docker(args):
     path, cmd, name, service = compose_base(args)
     home = path.parent / ('.captcha-plus-' + name)
     common.require(not home.is_symlink(), 'Refusing symlink installer paths.')
     if args.action == 'status':
         return docker_locked(args, path, cmd, name, service, home)
-    with common.operation_lock(home / 'install.lock'):
+    with common.operation_lock(home / 'install.lock', common.GUARD_WAIT_SECONDS):
         return docker_locked(args, path, cmd, name, service, home)
 
 
 def docker_locked(args, path, cmd, name, service, home):
     destination = home / 'extension'
-    override = home / 'compose.override.json'
+    override = home / LEGACY_OVERRIDE
     common.require(
         not home.is_symlink() and not destination.is_symlink() and not override.is_symlink(),
         'Refusing symlink installer paths.',
     )
-    combined = cmd + ['-f', str(override)]
+    # The root host agent's request folder exists only for Docker hosts
+    # administered as root; others keep the user-level updater's folder.
+    queue = os.geteuid() == 0
     if args.action == 'status':
-        if deploy.managed(destination) and override.is_file():
+        if deploy.managed(destination):
+            state, _ = compose_registration.status(path, home)
             print('Extension version:', deploy.version(destination))
-            print('Compose override:', override)
-            common.run(*combined, 'ps', name)
+            print('Compose registration:', state, '·', path)
+            common.run(*cmd, 'ps', name)
         else:
             print('No installer-managed Docker extension.')
         return
+    project = args.project_name
     if args.action == 'uninstall':
-        common.require(
-            deploy.managed(destination) and override.is_file(),
-            'No installer-managed Docker extension.',
-        )
-        common.require(
-            json.loads(override.read_text()) == compose_override(destination, name),
-            'Modified Compose override; preserve it for manual integration.',
-        )
-        # Recreate only the selected service from its original Compose configuration.
-        docker_preflight(cmd, name, service, path, override)
-        disabled = deploy.reserve_backup(home / 'compose.disabled.json')
+        common.require(deploy.managed(destination), 'No installer-managed Docker extension.')
+        image, prior, _ = docker_preflight(cmd, name, service, path, home)
+        before = path.read_bytes()
+        changed = compose_registration.unregister(path, name, home, project)
         try:
-            common.run(
-                *cmd,
-                'up',
-                '-d',
-                '--no-deps',
-                '--pull',
-                'never',
-                '--force-recreate',
-                '--wait',
-                '--wait-timeout',
-                '45',
-                name,
-            )
+            recreate(cmd, name)
             check_http(cmd, name, False)
         except BaseException:
-            common.run(
-                *combined, 'up', '-d', '--no-deps', '--pull', 'never', '--force-recreate', name
-            )
+            if changed:
+                compose_registration.write(path, before.decode())
+            rollback = cmd + (['-f', str(override)] if prior == 'override' else [])
+            recreate(rollback, name, wait=False)
             raise
-        override.rename(disabled)
+        retire_override(home)
         print('Extension unregistered; code, official data volume and security database retained.')
         return
-    common.require(
-        args.action != 'upgrade' or (deploy.managed(destination) and override.is_file()),
-        'Install first.',
-    )
+    common.require(args.action != 'upgrade' or deploy.managed(destination), 'Install first.')
     common.require(
         not destination.exists() or deploy.managed(destination),
         'Unmanaged extension directory exists.',
     )
     common.require(
         not override.exists()
-        or (
-            deploy.managed(destination)
-            and json.loads(override.read_text()) == compose_override(destination, name)
-        ),
+        or (deploy.managed(destination) and managed_override(override, destination, name)),
         'Unmanaged or modified Compose override exists; preserve it for manual integration.',
     )
     keep = deploy.keep_backups(getattr(args, 'keep_backups', None))
-    image, prior_mode = docker_preflight(cmd, name, service, path, override)
+    image, prior, (uid, gid) = docker_preflight(cmd, name, service, path, home)
+    registered, _ = compose_registration.status(path, home)
     common.require(
-        not override.with_suffix('.tmp').exists(),
-        'Stale override temporary file; inspect it before retrying.',
+        registered != 'edited',
+        'The CAPTCHA Plus mounts in ' + str(path) + ' were edited; restore or remove them first',
     )
+    if registered == 'absent':
+        compose_registration.writable(path)
+        try:
+            compose_registration.locate(path.read_bytes().decode(), name)
+        except compose_registration.Unsupported as exc:
+            raise common.InstallError(
+                str(exc) + '. ' + manual_registration(path, name, home, queue)
+            ) from None
     stage = deploy.stage_release(
         destination,
         deploy.ref_for(args.version),
@@ -328,42 +412,26 @@ def docker_locked(args, path, cmd, name, service, home):
         tianai=args.tianai,
         previous=destination if deploy.managed(destination) else None,
     )
-    (stage / 'docker-config.js').write_text(
-        '// Managed by Electerm Web CAPTCHA Plus installer.\nimport { createExtension } from "file://'
-        + MOUNT
-        + '/index.js"\nexport const extensions = [createExtension()]\n'
-    )
+    (stage / 'docker-config.js').write_text(docker_config())
     home.mkdir(parents=True, exist_ok=True)
-    old_override = override.read_bytes() if override.exists() else None
+    before = path.read_bytes()
+    state_file = home / compose_registration.STATE
+    state_before = state_file.read_bytes() if state_file.exists() else None
     backup = None
     swapped = False
     try:
         backup = deploy.activate(stage, destination)
         swapped = True
-        temporary = override.with_suffix('.tmp')
-        common.require(
-            not temporary.exists(), 'Stale override temporary file; inspect it before retrying.'
+        prepare_home(home, uid, gid, queue)
+        docker_host.write_host_file(
+            home, 'deployment.json', docker_host.deployment_json(path, name), gid
         )
-        with temporary.open('x') as handle:
-            json.dump(compose_override(destination, name), handle, indent=2)
-        temporary.replace(override)
-        common.run(*combined, 'config', '--quiet')
+        compose_registration.register(path, name, home, project, queue)
+        common.run(*cmd, 'config', '--quiet')
+        recreate(cmd, name)
+        check_http(cmd, name, True)
         common.run(
-            *combined,
-            'up',
-            '-d',
-            '--no-deps',
-            '--pull',
-            'never',
-            '--force-recreate',
-            '--wait',
-            '--wait-timeout',
-            '45',
-            name,
-        )
-        check_http(combined, name, True)
-        common.run(
-            *combined,
+            *cmd,
             'exec',
             '-T',
             name,
@@ -375,23 +443,27 @@ def docker_locked(args, path, cmd, name, service, home):
     except BaseException:
         if swapped:
             deploy.restore(destination, backup)
-            override.with_suffix('.tmp').unlink(missing_ok=True)
-            if old_override is None:
-                override.unlink(missing_ok=True)
+            if path.read_bytes() != before:
+                compose_registration.write(path, before.decode())
+            if state_before is None:
+                state_file.unlink(missing_ok=True)
             else:
-                override.write_bytes(old_override)
-            rollback = combined if prior_mode == 'extension' else cmd
-            if prior_mode:
-                common.run(
-                    *rollback, 'up', '-d', '--no-deps', '--pull', 'never', '--force-recreate', name
-                )
+                state_file.write_bytes(state_before)
+            if prior:
+                rollback = cmd + (['-f', str(override)] if prior == 'override' else [])
+                recreate(rollback, name, wait=False)
             else:
                 common.run(*cmd, 'rm', '-s', '-f', name)
         raise
     finally:
         if stage.exists():
             shutil.rmtree(stage)
+    retire_override(home)
     if backup:
         print('Previous extension retained at:', backup)
     deploy.prune_extension_backups(destination, keep)
-    print('Keep the generated Compose override for future docker compose commands:', override)
+    print(
+        'CAPTCHA Plus is registered in',
+        path,
+        '(between its BEGIN/END Electerm Web CAPTCHA Plus comments): keep those lines when editing the file.',
+    )

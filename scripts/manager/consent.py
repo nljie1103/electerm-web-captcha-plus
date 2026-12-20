@@ -15,7 +15,7 @@ plan for that one operation and asks once; without a terminal it declines.
 
 import os
 
-from . import common
+from . import common, lang
 
 SECTIONS = (
     ('detected', '检测结果 / Detected'),
@@ -60,11 +60,11 @@ class Plan:
         return bool(self.items) or any(self.lines[key] for key in CHANGES)
 
     def render(self):
-        out = ['', '== ' + self.title + ' ==']
+        out = ['', '== ' + lang.pick(self.title) + ' ==']
         for key, label in SECTIONS:
             if self.lines[key]:
-                out.append(label + ':')
-                out.extend('  - ' + line for line in self.lines[key])
+                out.append(lang.pick(label) + ':')
+                out.extend('  - ' + lang.pick(line) for line in self.lines[key])
         return '\n'.join(out) + '\n'
 
 
@@ -93,8 +93,16 @@ def terminal():
     return reader, writer
 
 
+def prompt():
+    if lang.current() == 'zh':
+        return '执行以上全部操作？输入 y 确认，其他任意输入取消。(y/N): '
+    if lang.current() == 'en':
+        return 'Apply everything above? Type y to continue; anything else cancels. (y/N): '
+    return PROMPT
+
+
 def ask(reader, writer, text):
-    writer.write(text + PROMPT)
+    writer.write(text + prompt())
     writer.flush()
     answer = reader.readline()
     if not answer:
