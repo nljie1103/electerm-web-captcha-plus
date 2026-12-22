@@ -1,0 +1,108 @@
+"""Exact releases from the official repository, for runs from an installed copy.
+
+The installer stages a release with `git archive` from the checkout it runs
+from. An installed copy (what the electerm-captcha command runs) is a plain
+directory, so installs, upgrades and repairs started from it run the
+installer of an exact release tag fetched into a private temporary
+repository, the same way bootstrap.sh does.
+"""
+
+import re
+import shutil
+import subprocess
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+
+from . import common, deploy
+
+TAG = re.compile(r'v([0-9]+)\.([0-9]+)\.([0-9]+)')
+
+
+def checkout_available():
+    """True when this code runs from a git checkout (bootstrap.sh or a clone)."""
+    return (common.ROOT / '.git').exists()
+
+
+def latest_tag(timeout=60):
+    """The highest vX.Y.Z tag of the official repository (no network: InstallError)."""
+    try:
+        result = subprocess.run(
+            ['git', 'ls-remote', '--tags', '--refs', deploy.REPO],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise common.InstallError(
+            'Could not list releases from GitHub (network required): ' + type(exc).__name__,
+            'release-unreachable',
+        ) from None
+    versions = []
+    for line in result.stdout.splitlines():
+        ref = line.split('\t')[-1]
+        match = TAG.fullmatch(ref.removeprefix('refs/tags/'))
+        if match:
+            versions.append(tuple(int(x) for x in match.groups()))
+    common.require(versions, 'No release tags found in ' + deploy.REPO)
+    return 'v' + '.'.join(str(x) for x in max(versions))
+
+
+def newer(a, b):
+    """True when release tag a is newer than b."""
+    return tuple(int(x) for x in TAG.fullmatch(a).groups()) > tuple(
+        int(x) for x in TAG.fullmatch(b).groups()
+    )
+
+
+@contextmanager
+def checkout(tag, timeout=300):
+    """A private, detached checkout of exactly `tag`; removed afterwards."""
+    common.require(TAG.fullmatch(tag or ''), 'Use an exact release tag, e.g. v0.10.0.')
+    work = Path(tempfile.mkdtemp(prefix='electerm-captcha-release-'))
+    repo = work / 'repo'
+    try:
+        try:
+            subprocess.run(['git', 'init', '--quiet', str(repo)], check=True, timeout=timeout)
+            subprocess.run(
+                [
+                    'git',
+                    '-C',
+                    str(repo),
+                    'fetch',
+                    '--quiet',
+                    '--depth',
+                    '1',
+                    deploy.REPO,
+                    f'refs/tags/{tag}:refs/tags/{tag}',
+                ],
+                check=True,
+                timeout=timeout,
+            )
+            subprocess.run(
+                [
+                    'git',
+                    '-C',
+                    str(repo),
+                    '-c',
+                    'advice.detachedHead=false',
+                    'checkout',
+                    '--quiet',
+                    '--detach',
+                    f'refs/tags/{tag}^{{commit}}',
+                ],
+                check=True,
+                timeout=timeout,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise common.InstallError(
+                'Could not download '
+                + tag
+                + ' from GitHub (network required): '
+                + type(exc).__name__,
+                'release-unreachable',
+            ) from None
+        yield repo
+    finally:
+        shutil.rmtree(work, ignore_errors=True)

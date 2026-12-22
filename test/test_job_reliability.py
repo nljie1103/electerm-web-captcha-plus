@@ -149,6 +149,40 @@ class AgentTests(unittest.TestCase):
             sorted(p.name for p in backups.iterdir()), ['before-2', 'before-3', 'unrelated']
         )
 
+    def test_a_busy_helper_does_not_mark_repair_unavailable(self):
+        # The helper waited for another operation and still reported busy:
+        # that says nothing about the repair, so the last answer is kept.
+        from proxy_repair import repair_plan, root_helper
+
+        settings = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__('shutil').rmtree(settings, ignore_errors=True))
+        (settings / 'proxy-repair.json').write_text('{}')
+        helper = Path('/usr/local/lib/captcha-plus-proxy/0123456789abcdef/helper')
+        command = ['source', 'upgrade', '--host', '/srv/h', '--systemd', 'electerm-web.service']
+        answers = []
+
+        def run(*args, **kwargs):
+            code, stderr = answers.pop(0)
+            return subprocess.CompletedProcess(args[0], code, None, stderr)
+
+        agent._repair_probe_cache.clear()
+        self.addCleanup(agent._repair_probe_cache.clear)
+        with patch.object(
+            repair_plan, 'read_plan', return_value={'domain': 'site.example'}
+        ), patch.object(root_helper, 'helper_for', return_value=helper), patch(
+            'proxy_config.root_owned'
+        ), patch.object(root_helper, 'helper_state', return_value='current'), patch.object(
+            agent.subprocess, 'run', side_effect=run
+        ), patch.object(agent.time, 'monotonic', side_effect=[0, 1000, 2000, 3000]):
+            answers.append((0, ''))
+            self.assertEqual(agent.repair_capability(settings, command), 'site.example')
+            answers.append((1, 'Proxy helper failed: helper-busy\n'))
+            self.assertEqual(agent.repair_capability(settings, command), 'site.example')
+            answers.append((1, 'Proxy helper failed: nginx-unavailable\n'))
+            self.assertIsNone(agent.repair_capability(settings, command))
+            answers.append((1, 'Proxy helper failed: helper-busy\n'))
+            self.assertIsNone(agent.repair_capability(settings, command))
+
     def test_probe_cache_expires_sooner_after_failure(self):
         self.assertLess(agent.PROBE_TTL_FAILED, agent.PROBE_TTL_OK)
         self.assertGreaterEqual(agent.PROBE_TTL_OK, 300)

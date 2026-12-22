@@ -299,6 +299,20 @@ def revoke(p):
     try:PRIVATE_DIR.rmdir()
     except OSError:pass
 
+# Operations are serialized. One that finds another running waits for it
+# (a blocking lock, bounded by an alarm) instead of failing: the update
+# worker's periodic check and an administrator's repair may meet.
+LOCK_WAIT=20
+
+def acquire(lock,wait=None):
+    def expired(signum,frame):raise Failure('helper-busy')
+    previous=signal.signal(signal.SIGALRM,expired)
+    signal.alarm(wait or LOCK_WAIT)
+    try:fcntl.flock(lock,fcntl.LOCK_EX)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM,previous)
+
 def main():
     if os.geteuid()!=0 or len(sys.argv)!=2 or sys.argv[1] not in OPERATIONS:raise Failure('invalid-request')
     p=load_plan()
@@ -306,10 +320,11 @@ def main():
     try:
         fd=os.open(HOME/'lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
         lock=os.fdopen(fd,'w')
-        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     except OSError as exc:
         raise Failure('helper-busy') from exc
     with lock:
+        try:acquire(lock)
+        except OSError as exc:raise Failure('helper-busy') from exc
         if action=='check':
             verify_nginx(p);nginx_tree(p)
         elif action=='status':

@@ -61,7 +61,7 @@ export default function useCaptchaVerification(challenge, answers, setAnswers, o
   useEffect(() => {
     const instance = active.current
     if (!id || !instance || instance.id !== id || instance.disposed || instance.failed || instance.pending || instance.retrying || instance.receipt) return
-    const part = captchaParts(challenge).map(p => instance.replacements[answerKey(p)] || p).find(part => !part.deferred && !instance.failedParts.includes(answerKey(part)) && !instance.verified.includes(answerKey(part)) && (part.type === 'image' ? typeof answers.image === 'string' && answers.image.length > 0 : partComplete(part, answers)))
+    const part = captchaParts(challenge).map(p => instance.replacements[answerKey(p)] || p).find(part => !part.deferred && !instance.failedParts.includes(answerKey(part)) && !instance.verified.includes(answerKey(part)) && (part.type === 'image' ? typeof answers[answerKey(part)] === 'string' && answers[answerKey(part)].length > 0 : partComplete(part, answers)))
     if (!part) return
     const key = answerKey(part)
     const wasWaiting = instance.waiting
@@ -197,6 +197,16 @@ export default function useCaptchaVerification(challenge, answers, setAnswers, o
       }
       if (!response.ok) {
         instance.failedParts = [...new Set([...instance.failedParts, key])]
+        // A provider that could not issue a challenge: retry later, not in a loop.
+        if (response.status === 503) {
+          const deadline = instance.retryAt = Date.now() + 5000
+          clearTimeout(instance.retryTimer)
+          instance.retryTimer = setTimeout(() => {
+            if (instance.disposed || instance.retryAt !== deadline) return
+            instance.retryAt = 0
+            setProgress({ ...instance })
+          }, 5000)
+        }
         return
       }
       const result = await response.json()

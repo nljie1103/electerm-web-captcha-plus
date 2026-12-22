@@ -1,4 +1,5 @@
 import { isIP } from 'node:net'
+import { probeError, probeHttp, probeSignal } from './errors.js'
 
 const action = 'LOGIN'
 const key = value => typeof value === 'string' && value.length >= 20 && value.length <= 128 && !/[^A-Za-z0-9_-]/.test(value)
@@ -18,6 +19,27 @@ export function createRecaptcha(env, request = globalThis.fetch) {
     || /[^0-9.]/.test(threshold)) throw new TypeError('Invalid reCAPTCHA configuration')
   return Object.freeze({
     publicConfig: Object.freeze({ provider: 'recaptcha', sitekey }),
+    // Health: an assessment of a token that cannot be valid. The service
+    // answers it with tokenProperties.valid false; credential and project
+    // errors are configuration. (Assessments may be billed: the monitor
+    // probes commercial providers only for failover, at most every 5 min.)
+    async probe({ signal } = {}) {
+      try {
+        const response = await request('https://recaptchaenterprise.googleapis.com/v1/projects/' + project + '/assessments', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+          body: JSON.stringify({ event: { token: 'health-probe-invalid', siteKey: sitekey } }),
+          redirect: 'error',
+          signal: probeSignal(signal)
+        })
+        const http = probeHttp(response)
+        if (http) return http
+        if ([401, 403, 404].includes(response.status)) return { result: 'config', code: 'http-' + response.status }
+        if (!response.ok) return { result: 'inconclusive', code: 'http-' + response.status }
+        const result = await response.json()
+        return result?.tokenProperties?.valid === false ? { result: 'ok' } : { result: 'inconclusive', code: 'unexpected-answer' }
+      } catch (e) { return probeError(e) }
+    },
     async verify(proof, ip, _challengeId, diagnose = () => {}) {
       const reject = (reason) => {
         console.warn('[reCAPTCHA] assessment rejected:', reason)

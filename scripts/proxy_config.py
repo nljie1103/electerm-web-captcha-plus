@@ -4,6 +4,7 @@ Installed beside the root helper, so it must stay self-contained.
 """
 import fnmatch
 import glob
+import ipaddress
 import os
 from pathlib import Path
 import re
@@ -15,14 +16,29 @@ PROTOCOL=2
 
 
 class ConfigError(ValueError):
-    """A refused configuration, with an optional fixed code (no paths or values)."""
-    def __init__(self,message,code=None):
+    """A refused configuration, with an optional fixed code (no paths or values).
+
+    detail, when given, names what was refused for the administrator: kind,
+    directive (secrets redacted), scope (http, server, location or socket),
+    inherited (written above the selected location), file, line, remedy.
+    The root helper prints only the code; the installer prints the detail.
+    """
+    def __init__(self,message,code=None,detail=None):
         super().__init__(message)
         self.code=code
+        self.detail=detail
+
+    def __str__(self):
+        text=super().__str__();d=self.detail
+        if not d:return text
+        where=' at '+d['file']+(':'+str(d['line']) if d.get('line') else '') if d.get('file') else ''
+        scope=d.get('scope')
+        how=(' ('+scope+' level, inherited by the selected location)' if d.get('inherited') else ' ('+scope+' level)') if scope else ''
+        return text+': `'+d['directive']+'`'+how+where+'. '+d.get('remedy','')
 
 
-def require(condition,message,code=None):
-    if not condition:raise ConfigError(message,code)
+def require(condition,message,code=None,detail=None):
+    if not condition:raise ConfigError(message,code,detail)
 
 
 # Only recognized installation layouts from the live nginx -T dump.
@@ -93,44 +109,233 @@ def config_layout(files, name):
     return layout,config
 
 
-def locate_route(files,domain,port):
-    require(DOMAIN_RE.fullmatch(domain),'Specify an exact public hostname (without scheme or port)')
-    # $remote_addr must be the directly connected visitor, not derived from
-    # unverified real-IP headers or PROXY protocol. Advanced chains are manual.
-    for text in files.values():
-        require(not re.search(r'\b(?:set_real_ip_from|real_ip_header|real_ip_recursive|proxy_set_header_inherit)\b',text)
-                        and not re.search(r'\bproxy_protocol\b',text),
-                        'Custom upstream/real-IP configuration requires manual review','nginx-site-changed')
-    candidates=[]
-    for path,text in files.items():
-        if domain not in text or 'server_name' not in text:continue
-        for server in walk(tree(text)):
-            if server['args']!=['server'] or server['children'] is None:continue
-            names=[n for d in directives(server,'server_name') for n in d['args'][1:]]
-            if domain not in names:continue
-            # The public route must actually be the TLS vhost, not a port-80 redirect.
-            if not any(len(d['args'])>=3 and re.fullmatch(r'(?:.*:)?443',d['args'][1]) and 'ssl' in d['args'][2:] for d in directives(server,'listen')):continue
-            for source,location in server_locations(files,server):
-                if location['args'] not in (['location','/'],['location','^~','/']):continue
-                passes=directives(location,'proxy_pass')
-                if len(passes)!=1 or passes[0]['args'][1:] not in ([f'http://127.0.0.1:{port}'],[f'http://127.0.0.1:{port}/']):continue
-                # BT/aaPanel proxy locations carry cache-control if blocks; any
-                # other nested block could change which headers reach the host.
-                require(all(n['children'] is None or (n['args'][0]=='if' and all(c['children'] is None and c['args'][0] in SAFE_IF for c in n['children'])) for n in location['children']),
-                        'Nested proxy locations require manual review','nginx-site-changed')
-                require(not directives(location,'include'),'Proxy location includes require manual review','nginx-site-changed')
-                headers=directives(location,'proxy_set_header')
-                require(bool(headers),'Proxy location inherits headers; configure manually to preserve inheritance','nginx-site-changed')
-                require(not any(len(n['args'])>1 and n['args'][1].lower() in ('x-electerm-client-ip','x-electerm-proxy-token') for n in headers),'Existing proxy proof headers require manual review','nginx-site-changed')
-                candidates.append((source or path,passes[0]['end']))
-    # One included proxy file may serve several server blocks of the same site.
-    candidates=list(dict.fromkeys(candidates))
-    require(len(candidates)==1,'Cannot uniquely identify a direct Nginx location / for this domain and loopback port','nginx-site-changed')
-    return candidates[0]
-
+# Real-IP restoration (ngx_http_realip_module) decides what $remote_addr,
+# and so the proof header, carries. It is judged only where it applies: the
+# selected location, its server block and the http level it inherits from.
+# Cloudflare's published ranges (https://www.cloudflare.com/ips/, checked
+# 2026-12-20). Cloudflare passes client request headers through unchanged and
+# sets only CF-Connecting-IP itself, and appends to X-Forwarded-For.
+CLOUDFLARE=tuple(ipaddress.ip_network(n) for n in (
+    '173.245.48.0/20','103.21.244.0/22','103.22.200.0/22','103.31.4.0/22','141.101.64.0/18',
+    '108.162.192.0/18','190.93.240.0/20','188.114.96.0/20','197.234.240.0/22','198.41.128.0/17',
+    '162.158.0.0/15','104.16.0.0/13','104.24.0.0/14','172.64.0.0/13','131.0.72.0/22',
+    '2400:cb00::/32','2606:4700::/32','2803:f800::/32','2405:b500::/32','2405:8100::/32',
+    '2a06:98c0::/29','2c0f:f248::/32'))
+# Addresses only this host or its private networks can connect from.
+LOCAL_NETS=tuple(ipaddress.ip_network(n) for n in (
+    '127.0.0.0/8','10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','100.64.0.0/10','169.254.0.0/16',
+    '::1/128','fc00::/7','fe80::/10'))
+ROUTE_LOCATIONS=(['location','/'],['location','^~','/'])
+# The address the repair's HTTPS check connects from (forged headers attached);
+# the console's proxy probe accepts exactly this client address.
+PROBE=ipaddress.ip_address('127.0.0.2')
 # Directives a BT/aaPanel proxy location's if blocks may contain: none of them
 # changes proxy headers or where the request goes.
 SAFE_IF=('set','expires','add_header')
+SECRET_RE=re.compile(r'(?i)x-electerm-proxy-token|\b[a-f0-9]{64}\b')
+
+
+def resolve(files):
+    """The http context as Nginx assembles it, includes expanded in place.
+
+    Every node keeps 'file' (where it is written) and its offsets there; an
+    include directive stays in place, followed by what it loaded. The main
+    file's top level stands in when it has no http block (a one-file
+    fixture), and files no include reached count as loaded at http level,
+    which can only add checks.
+    """
+    parsed={};reached=set()
+    def load(name,depth):
+        require(depth<=32,'Nginx includes nest too deep','nginx-tree-unsupported')
+        if name not in parsed:parsed[name]=tree(files[name])
+        reached.add(name)
+        return expand(parsed[name],name,depth)
+    def expand(nodes,name,depth):
+        out=[]
+        for node in nodes:
+            item=dict(node,file=name)
+            if node['children'] is not None:item['children']=expand(node['children'],name,depth)
+            out.append(item)
+            if node['args'][0]=='include' and len(node['args'])==2:
+                for target in included(files,node['args'][1]):out.extend(load(target,depth+1))
+        return out
+    top=load(next(iter(files)),0)
+    http=next((n for n in top if n['args']==['http'] and n['children'] is not None),None)
+    http=dict(http,children=list(http['children'])) if http else {'args':['http'],'children':top}
+    for name in files:
+        if name not in reached:http['children']+=load(name,0)
+    return http
+
+
+def shown(node):
+    """A directive as the administrator may see it: never a proof token."""
+    text=' '.join(node['args'])
+    return node['args'][0]+' <redacted>' if SECRET_RE.search(text) else text
+
+
+def refuse(files,message,node,scope,kind,remedy,inherited=False):
+    raise ConfigError(message,'nginx-site-changed',{
+        'kind':kind,'directive':shown(node),'scope':scope,'inherited':inherited,
+        'file':node.get('file'),'line':files[node['file']].count('\n',0,node['start'])+1 if node.get('file') in files else None,
+        'remedy':remedy})
+
+
+def trust_kind(value):
+    """How far a set_real_ip_from entry reaches: local, cloudflare, proxy, broad or any."""
+    if value.startswith('unix:'):return 'local'
+    try:net=ipaddress.ip_network(value,strict=False)
+    except ValueError:return None
+    if net.prefixlen==0:return 'any'
+    if any(net.version==n.version and net.subnet_of(n) for n in LOCAL_NETS):return 'local'
+    if any(net.version==n.version and net.subnet_of(n) for n in CLOUDFLARE):return 'cloudflare'
+    return 'proxy' if net.prefixlen>=(24 if net.version==4 else 48) else 'broad'
+
+
+def effective(chain,name):
+    """(scope, nodes) of the innermost level of chain that sets `name` (Nginx inheritance)."""
+    for scope,block in chain:
+        found=directives(block,name)
+        if found:return scope,found
+    return None,[]
+
+
+def real_ip(files,chain):
+    """What real-IP restoration does for the selected location; refuses what a client could forge.
+
+    Returns None (none: $remote_addr is the connected peer) or
+    {'header', 'recursive', 'trusted': {kind: count}, 'scope'}.
+    """
+    for scope,block in chain:
+        for node in directives(block,'proxy_set_header_inherit'):
+            refuse(files,'Header inheritance is changed for the selected location',node,scope,'inherit-changed',
+                   'remove it from the scopes of this site, or configure the proxy proof manually',scope!='location')
+    scope,froms=effective(chain,'set_real_ip_from')
+    if not froms:return None
+    inherited=scope!='location'
+    trusted={}
+    for node in froms:
+        kind=trust_kind(node['args'][1]) if len(node['args'])==2 else None
+        if kind in (None,'any','broad'):
+            refuse(files,'Real-IP restoration trusts addresses that anyone could connect from',node,scope,'real-ip-trust-broad',
+                   'trust only your CDN\'s published ranges (for Cloudflare, https://www.cloudflare.com/ips/), '
+                   'your load balancers\' exact addresses or local proxies',inherited)
+        if kind=='local' and not node['args'][1].startswith('unix:') and PROBE in ipaddress.ip_network(node['args'][1],strict=False):
+            refuse(files,'Real-IP restoration trusts the address the repair verifies from',node,scope,'real-ip-trusts-probe',
+                   'trust your local proxies by exact address (for example set_real_ip_from 127.0.0.1;) instead of a whole range',inherited)
+        trusted[kind]=trusted.get(kind,0)+1
+    hscope,headers=effective(chain,'real_ip_header')
+    header=headers[-1]['args'][1].lower() if headers and len(headers[-1]['args'])==2 else 'x-real-ip'
+    rscope,recursion=effective(chain,'real_ip_recursive')
+    recursive=bool(recursion) and recursion[-1]['args'][1:]==['on']
+    if 'cloudflare' in trusted:
+        # Through Cloudflare a client controls every header except
+        # CF-Connecting-IP and the last X-Forwarded-For address.
+        if header=='x-forwarded-for' and recursive:
+            refuse(files,'Recursive X-Forwarded-For from Cloudflare can be forged through Cloudflare itself',recursion[-1],rscope,
+                   'real-ip-recursive-cdn','use real_ip_header CF-Connecting-IP (or real_ip_recursive off)',rscope!='location')
+        if header not in ('cf-connecting-ip','x-forwarded-for','proxy_protocol'):
+            node=headers[-1] if headers else froms[0]
+            refuse(files,'Cloudflare passes this header from the client unchanged',node,hscope or scope,'real-ip-header-forgeable',
+                   'use real_ip_header CF-Connecting-IP for Cloudflare'+('' if headers else ' (without real_ip_header Nginx reads X-Real-IP)'),
+                   (hscope or scope)!='location')
+    return {'header':header,'recursive':recursive,'trusted':trusted,'scope':scope}
+
+
+def listen_socket(arg):
+    """(address, port) of a listen argument as Nginx groups listening sockets."""
+    arg=arg.lower()
+    if arg.startswith('unix:'):return None
+    if arg.isdecimal():return ('*',arg)
+    if arg.startswith('[') and arg.endswith(']'):return (arg,'80')
+    host,colon,port=arg.rpartition(':')
+    if not colon or not port.isdecimal() or (host.startswith('[')!=host.endswith(']')):return (arg,'80')
+    return ('*' if host in ('*','0.0.0.0') else host,port)
+
+
+def proxy_protocol(files,http,sockets):
+    """Refuse a TLS socket of the site on which Nginx expects PROXY protocol.
+
+    The parameter applies to every server on the same address and port, so a
+    vhost elsewhere in the configuration can set it for this site; vhosts on
+    other sockets do not matter.
+    """
+    for server in http['children']:
+        if server['args']!=['server'] or server['children'] is None:continue
+        for node in directives(server,'listen'):
+            if len(node['args'])>=2 and 'proxy_protocol' in node['args'][2:] and listen_socket(node['args'][1]) in sockets:
+                refuse(files,'This site\'s HTTPS socket receives connections through PROXY protocol',node,'socket','proxy-protocol-socket',
+                       'serve the site on a socket without proxy_protocol, or configure the proxy proof manually '
+                       '(the automatic check connects without a PROXY header)')
+
+
+def check_location(files,chain,location):
+    for node in location['children']:
+        if node['children'] is not None and not (node['args'][0]=='if' and all(c['children'] is None and c['args'][0] in SAFE_IF for c in node['children'])):
+            refuse(files,'A nested block in the proxy location could change the forwarded headers',node,'location','nested-block',
+                   'move it out of location /, or configure the proxy proof manually')
+    for node in directives(location,'include'):
+        refuse(files,'The proxy location includes another file',node,'location','location-include',
+               'write the included directives into the location, or configure the proxy proof manually')
+    headers=directives(location,'proxy_set_header')
+    if not headers:
+        for scope,block in chain[1:]:
+            for node in directives(block,'proxy_set_header'):
+                refuse(files,'The proxy location inherits its headers; a header added there would end that inheritance',node,scope,
+                       'headers-inherited','copy the inherited proxy_set_header lines into location / and run the repair again',True)
+        refuse(files,'The proxy location sets no proxy_set_header',location,'location','headers-missing',
+               'add at least proxy_set_header Host $host; to location / and run the repair again')
+    for node in headers:
+        if len(node['args'])>1 and node['args'][1].lower() in ('x-electerm-client-ip','x-electerm-proxy-token'):
+            refuse(files,'The proxy location already sets a proxy proof header',node,'location','proof-exists',
+                   'remove the manually added X-Electerm-* lines, or keep the manual configuration')
+
+
+def analyze_route(files,domain,port):
+    """The one HTTPS location / that proxies `domain` to the loopback port, judged in its own scope.
+
+    Returns {'name','offset','real_ip'}: the file and offset right after its
+    proxy_pass, and what real-IP restoration applies there (None if none).
+    Other sites matter only where they share this site's listening socket.
+    """
+    require(DOMAIN_RE.fullmatch(domain),'Specify an exact public hostname (without scheme or port)')
+    http=resolve(files)
+    backend=([f'http://127.0.0.1:{port}'],[f'http://127.0.0.1:{port}/'])
+    found=[]
+    for server in http['children']:
+        if server['args']!=['server'] or server['children'] is None:continue
+        names=[n.lower() for d in directives(server,'server_name') for n in d['args'][1:]]
+        if domain not in names:continue
+        # The public route must actually be the TLS vhost, not a port-80 redirect.
+        tls=[d for d in directives(server,'listen') if len(d['args'])>=3 and re.fullmatch(r'(?:.*:)?443',d['args'][1]) and 'ssl' in d['args'][2:]]
+        if not tls:continue
+        for location in directives(server,'location'):
+            if location['args'] not in ROUTE_LOCATIONS:continue
+            passes=directives(location,'proxy_pass')
+            if len(passes)!=1 or passes[0]['args'][1:] not in backend:continue
+            found.append((server,location,passes[0],tls))
+    # One included proxy file may serve several server blocks of the same site.
+    routes=list(dict.fromkeys((p['file'],p['end']) for _,_,p,_ in found))
+    if len(routes)!=1:
+        where=', '.join(f'{name}:{files[name].count(chr(10),0,end)+1}' for name,end in routes)
+        raise ConfigError('Cannot uniquely identify a direct Nginx location / for this domain and loopback port','nginx-site-changed',
+                          {'kind':'route-ambiguous' if routes else 'route-missing','directive':'proxy_pass http://127.0.0.1:'+str(port),
+                           'scope':None,'inherited':False,'file':where or None,'line':None,
+                           'remedy':'keep exactly one HTTPS location / of this site proxying to the backend' if routes else
+                           'the site needs an HTTPS server block (listen 443 ssl) whose location / proxies to http://127.0.0.1:'+str(port)})
+    restored=None
+    for server,location,_,tls in found:
+        chain=[('location',location),('server',server),('http',http)]
+        check_location(files,chain,location)
+        restored=real_ip(files,chain)
+        proxy_protocol(files,http,{listen_socket(d['args'][1]) for d in tls})
+    name,offset=routes[0]
+    return {'name':name,'offset':offset,'real_ip':restored}
+
+
+def locate_route(files,domain,port):
+    """(file, offset after proxy_pass) of the route analyze_route accepts."""
+    route=analyze_route(files,domain,port)
+    return route['name'],route['offset']
 
 
 def included(files,pattern):

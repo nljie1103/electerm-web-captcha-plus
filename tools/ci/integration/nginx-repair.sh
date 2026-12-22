@@ -30,18 +30,11 @@ helper_path() { echo /usr/local/lib/captcha-plus-proxy/*/helper; }
 panel_master_pid() { pgrep -f '^nginx: master process /www/server/nginx/sbin/nginx( |$)' | head -1; }
 start_time() { awk '{print $22}' "/proc/$1/stat"; }
 # stop_master: stop whatever Nginx master the PID file names (test cleanup).
-# helper_run <operation>: the fixed helper, as the test user's sudo runs it. The
-# update worker may hold the helper's lock for a moment (helper-busy): retried.
+# helper_run <operation>: the fixed helper, as the test user's sudo runs it.
+# No retries: an operation that meets another (the update worker's periodic
+# check) waits for it inside the helper, so helper-busy here is a failure.
 helper_run() {
-  local out status
-  for _ in $(seq 15); do
-    status=0
-    out=$(sudo -n "$helper" "$1" 2>&1) || status=$?
-    [ "$status" != 0 ] && grep -qx 'Proxy helper failed: helper-busy' <<<"$out" || break
-    sleep 1
-  done
-  printf '%s\n' "$out"
-  return "$status"
+  sudo -n "$helper" "$1"
 }
 
 stop_master() {
@@ -107,6 +100,11 @@ step 'Privilege boundary: fixed helper operations, nothing else'
 sudo -K
 helper_run check >/dev/null || fail 'helper check not granted'
 [ "$(sudo -n "$helper" status)" = '{"protocol": 2, "pending": false}' ] || fail 'helper status not granted or unexpected'
+# Regression (helper-busy race): operations that meet wait for each other.
+pids=()
+for i in 1 2 3 4; do helper_run check >"/tmp/concurrent-$i.log" 2>&1 & pids+=("$!"); done
+for i in 1 2 3 4; do wait "${pids[$((i - 1))]}" || { cat "/tmp/concurrent-$i.log"; fail "concurrent check $i failed"; }; done
+pass 'four concurrent helper checks all succeed (no helper-busy)'
 for denied in "$helper revoke" "$helper apply extra" "/usr/bin/nginx -t" "/usr/bin/systemctl reload nginx.service" "true"; do
   # shellcheck disable=SC2086
   if sudo -n $denied >/dev/null 2>&1; then fail "unexpectedly allowed: $denied"; fi

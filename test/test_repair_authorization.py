@@ -239,6 +239,7 @@ class ConfigureTests(unittest.TestCase):
             Path('/usr/sbin/nginx'),
             Path('/etc/nginx/sites-enabled/site0'),
             'system',
+            None,
         )
         tty = mock_open(read_data=''.join(answers))
         installs = []

@@ -9,10 +9,17 @@ LABELS = {
     'failed': '失败 / Failed',
 }
 _entries = []
+_closing = []
 
 
 def reset():
     _entries.clear()
+    _closing.clear()
+
+
+def finish(text):
+    """A closing message shown after the results (already in one language)."""
+    _closing.append(text)
 
 
 def record(outcome, text, reason=''):
@@ -32,4 +39,6 @@ def render():
             f'  [{lang.pick(LABELS[outcome])}] {lang.pick(text)}'
             + (f': {reason}' if reason else '')
         )
+    for text in _closing:
+        out.extend(['', text])
     return '\n'.join(out) + '\n'

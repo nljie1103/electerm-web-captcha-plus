@@ -327,6 +327,44 @@ class HelperTests(TreeCase):
             self.helper.main()
         self.assertEqual(json.loads(out.call_args.args[0]), {'protocol': 2, 'pending': False})
 
+    def run_status(self):
+        with patch.object(sys, 'argv', ['helper', 'status']), patch.object(
+            os, 'geteuid', return_value=0
+        ), patch.object(self.helper, 'load_plan', return_value=self.plan), patch(
+            'builtins.print'
+        ) as out:
+            self.helper.main()
+        return out
+
+    def test_an_operation_waits_for_one_already_running(self):
+        # Regression (helper-busy race): the update worker's periodic check
+        # held the lock while an administrator's repair asked for a check,
+        # which failed at once with helper-busy. It now waits for the lock.
+        import fcntl
+        import threading
+        import time
+
+        holder = open(self.home / 'lock', 'w')  # noqa: SIM115 - closed by the timer
+        self.addCleanup(holder.close)
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        threading.Timer(0.5, holder.close).start()
+        started = time.monotonic()
+        out = self.run_status()
+        self.assertGreaterEqual(time.monotonic() - started, 0.4)
+        self.assertEqual(json.loads(out.call_args.args[0]), {'protocol': 2, 'pending': False})
+
+    def test_a_lock_held_too_long_is_reported_busy_without_changes(self):
+        import fcntl
+
+        holder = open(self.home / 'lock', 'w')  # noqa: SIM115
+        self.addCleanup(holder.close)
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        with patch.object(self.helper, 'LOCK_WAIT', 1):
+            with self.assertRaises(self.helper.Failure) as caught:
+                self.run_status()
+        self.assertEqual(caught.exception.code, 'helper-busy')
+        self.assertEqual(self.site.read_text(), SITE)
+
     def test_operations_are_fixed(self):
         for argv in (
             ['helper'],

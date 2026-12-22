@@ -5,6 +5,7 @@ import os
 import stat
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -460,6 +461,9 @@ class PersistenceGuard(unittest.TestCase):
         recreate.assert_called_once()
         self.assertIn(['docker', 'exec', 'c1'], calls)
         self.assertNotIn(['docker', 'stop', '--time'], calls)
+        # Killed before the recreation: no graceful stop while it serves
+        # sign-in with the password alone.
+        self.assertEqual(calls[0], ['docker', 'kill', 'c1'])
 
     def test_container_is_stopped_when_captcha_plus_does_not_answer(self):
         _, _, calls = self.run_guard(('registered', True), [self.info(self.ours)], probe_ok=False)
@@ -469,7 +473,12 @@ class PersistenceGuard(unittest.TestCase):
     def test_container_is_stopped_when_it_cannot_be_registered(self):
         _, recreate, calls = self.run_guard(('edited', None), [self.info([])])
         recreate.assert_not_called()
+        self.assertEqual(calls[0], ['docker', 'kill', 'c1'])
         self.assertIn(['docker', 'stop', '--time'], calls)
+
+    def test_a_container_with_captcha_plus_is_never_killed(self):
+        _, _, calls = self.run_guard(('registered', True), [self.info(self.ours)])
+        self.assertNotIn(['docker', 'kill', 'c1'], calls)
 
     def test_a_verified_start_is_not_probed_again(self):
         _, _, calls = self.run_guard(('registered', True), [self.info(self.ours)])
@@ -477,11 +486,110 @@ class PersistenceGuard(unittest.TestCase):
         _, _, calls = self.run_guard(('registered', True), [self.info(self.ours)])
         self.assertEqual(calls, [])
 
-    def test_nothing_happens_while_an_installer_runs(self):
+    def test_nothing_is_restored_while_an_installer_runs(self):
         with common.operation_lock(self.dep.home / 'install.lock'):
-            register, recreate, calls = self.run_guard(('absent', None), [self.info([])])
+            register, recreate, calls = self.run_guard(('absent', None), [self.info(self.ours)] * 2)
         register.assert_not_called()
+        recreate.assert_not_called()
         self.assertEqual(calls, [])
+
+    def test_a_container_without_captcha_plus_is_killed_while_an_installer_runs(self):
+        """Holding install.lock must not let the host serve sign-in with the
+        password alone; the guard looks again soon instead of in 5 seconds."""
+        with common.operation_lock(self.dep.home / 'install.lock'):
+            register, recreate, calls = self.run_guard(('absent', None), [self.info([])] * 2)
+        register.assert_not_called()
+        recreate.assert_not_called()
+        self.assertEqual(calls, [['docker', 'kill', 'c1']])
+        self.assertLessEqual(self.guard.due - time.monotonic(), docker_agent.BUSY_SECONDS)
+
+    def test_a_container_killed_while_an_installer_ran_is_recreated_afterwards(self):
+        with common.operation_lock(self.dep.home / 'install.lock'):
+            self.run_guard(('registered', True), [self.info([])] * 2)
+        self.assertTrue(self.guard.pending)
+        stopped = self.info([], running=False)
+        _, recreate, calls = self.run_guard(
+            ('registered', True), [stopped, self.info(self.ours, 't2')]
+        )
+        recreate.assert_called_once()
+        self.assertIn(['docker', 'exec', 'c1'], calls)
+        self.assertFalse(self.guard.pending)
+
+    def run_started(self, info):
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd[:2] + cmd[2:3])
+            return type('R', (), {'returncode': 0, 'stdout': '', 'stderr': ''})()
+
+        with patch.object(docker_host, 'inspect', side_effect=[info]), patch.object(
+            docker_agent.subprocess, 'run', side_effect=fake_run
+        ), patch.object(compose_registration, 'status') as status, patch.object(
+            docker_agent, 'save_state'
+        ), patch.object(
+            docker_agent, 'load_state', return_value={'seen': [], 'releases': {}, 'history': []}
+        ):
+            self.guard.started(['c1'])
+        status.assert_not_called()
+        return calls
+
+    def test_a_start_without_captcha_plus_is_killed_from_the_event_alone(self):
+        """The kill comes before the lock, the Compose file and the recreation:
+        the service answers sign-in about a second after it starts."""
+        calls = self.run_started(self.info([]))
+        self.assertEqual(calls, [['docker', 'kill', 'c1']])
+        self.assertTrue(self.guard.pending)
+
+    def test_a_start_with_captcha_plus_is_left_to_the_check(self):
+        self.assertEqual(self.run_started(self.info(self.ours)), [])
+        self.assertEqual(self.run_started(self.info(self.ours[:1])), [])
+        self.assertFalse(self.guard.pending)
+
+    def test_a_start_that_cannot_be_inspected_is_left_to_the_check(self):
+        with patch.object(docker_host, 'inspect', side_effect=common.InstallError('gone')):
+            self.guard.started(['c1'])
+        self.assertFalse(self.guard.pending)
+
+    def test_a_stopped_container_is_not_started_without_cause(self):
+        _, recreate, _ = self.run_guard(('registered', True), [self.info([], running=False)])
+        recreate.assert_not_called()
+
+    def test_a_partial_registration_is_left_to_the_installer(self):
+        partial = [m for m in self.ours][:1]
+        with common.operation_lock(self.dep.home / 'install.lock'):
+            _, _, calls = self.run_guard(('registered', True), [self.info(partial)] * 2)
+        self.assertEqual(calls, [])
+
+
+class StartWatcher(unittest.TestCase):
+    def test_start_events_of_the_service_wake_the_guard(self):
+        r, w = os.pipe()
+        reader = os.fdopen(r)
+        process = type('P', (), {'stdout': reader, 'poll': lambda self: None})()
+        with patch.object(docker_agent.subprocess, 'Popen', return_value=process) as popen:
+            watcher = docker_agent.StartWatcher('proj', 'web')
+            self.assertFalse(watcher.wait(0.05))
+            os.write(w, b'abc\ndef\nabc\n')
+            time.sleep(0.05)
+            self.assertEqual(watcher.wait(1), ['abc', 'def'])
+            self.assertEqual(watcher.wait(0.05), [])
+        cmd = popen.call_args.args[0]
+        self.assertEqual(cmd[:2], ['docker', 'events'])
+        self.assertIn('label=com.docker.compose.project=proj', cmd)
+        self.assertIn('label=com.docker.compose.service=web', cmd)
+        self.assertIn('event=start', cmd)
+        self.assertNotIn('event=create', cmd)
+        # Docker 29 rejects the old top-level .ID field.
+        self.assertEqual(cmd[-2:], ['--format', '{{.Actor.ID}}'])
+        os.close(w)
+        reader.close()
+
+    def test_without_docker_events_it_waits_like_the_periodic_loop(self):
+        with patch.object(docker_agent.subprocess, 'Popen', side_effect=OSError), patch.object(
+            docker_agent.time, 'sleep'
+        ) as sleep:
+            self.assertEqual(docker_agent.StartWatcher('p', 'w').wait(3), [])
+        sleep.assert_called_once_with(3)
 
 
 class RetireOverride(unittest.TestCase):

@@ -10,6 +10,11 @@ import { createManagedTianai } from './runtime/managed-tianai.js'
 import { resolve } from 'node:path'
 import { createLoginGuard, loginGuardPolicy } from './settings/login-guard.js'
 import { createIpSource, createIpWhitelist } from './settings/ip-whitelist.js'
+import { createHealthMonitor, createOverloadDetector, healthPolicy } from './captcha/health.js'
+import { healthProviders } from './captcha/health-probes.js'
+import { createTianai } from './captcha/tianai.js'
+import { tianaiTypes } from './captcha/tianai-policy.js'
+import { logFailure } from './failure-log.js'
 
 const cookie = 'electerm_captcha_extension'
 const browserKey = (req) => {
@@ -17,6 +22,17 @@ const browserKey = (req) => {
   return /^[a-f0-9]{64}$/.test(value || '') ? value : undefined
 }
 const assetRoot = fileURLToPath(new URL('./assets/tianai/tac/', import.meta.url))
+const healthAuditProviders = new Set(['tianai', 'image', 'slider', 'altcha', 'turnstile', 'hcaptcha', 'recaptcha', 'tencent', 'geetest', 'renderer:native', 'renderer:js'])
+// The managed runtime's settings for a policy (settings/schema.js defaults).
+function tianaiRuntimeSettings(env) {
+  const minutes = Number.parseInt(env.TIANAI_IDLE_MINUTES || '15', 10)
+  return {
+    enabled: (env.CAPTCHA_TYPE || '').split(',').includes('tianai'),
+    sleep: env.TIANAI_IDLE_SLEEP !== '0',
+    idleMs: Math.min(120, Math.max(5, Number.isInteger(minutes) ? minutes : 15)) * 60_000,
+    types: String(env.TIANAI_TYPE || 'SLIDER').split(',').filter(t => tianaiTypes.includes(t))
+  }
+}
 const assets = ['css/tac.css', 'js/tac.min.js', 'images/logo.png', 'images/dun.jpeg', 'frame.html', 'frame.js']
 
 export function createExtension(env = process.env, options) {
@@ -29,6 +45,34 @@ export function createExtension(env = process.env, options) {
   options = { ...options, ...(local ? { tianaiProvider: local } : {}) }
   const managed = readManagedSettings(bootstrap, options)
   const securityState = options?.securityState || {}
+  // An external Tianai service is probed through its own adapter, rebuilt
+  // when the subtypes change.
+  let externalAdapter = null
+  const externalTianai = (env) => {
+    if (!external) return null
+    if (!externalAdapter || externalAdapter.types !== env.TIANAI_TYPE) {
+      try {
+        externalAdapter = { types: env.TIANAI_TYPE, adapter: createTianai(env) }
+      } catch { externalAdapter = { types: env.TIANAI_TYPE, adapter: null } }
+    }
+    return externalAdapter.adapter
+  }
+  // One monitor for the process: it outlives policy changes and reads the
+  // active policy on every tick (current is set below, before it starts).
+  const overload = createOverloadDetector()
+  const health = createHealthMonitor({
+    policy: () => healthPolicy(current.env),
+    providers: () => healthProviders(current.env, { tianai: local || (options.tianaiProvider?.probe ? options.tianaiProvider : null) || externalTianai(current.env), failover: healthPolicy(current.env).failover }),
+    audit: (event, detail) => {
+      if (!healthAuditProviders.has(detail?.provider)) return
+      try {
+        audit(event + ':' + detail.provider)
+      } catch (e) { logFailure('settings', 'audit-write-failed', e) }
+    },
+    overloaded: overload,
+    // Issuance near its global budget: probe failures may be self-inflicted.
+    pressure: () => (securityState.generationBudget?.length || 0) >= 48
+  })
   const ipSource = createIpSource(bootstrap)
   // Verified visitor address for per-client limits; behind an unrepaired
   // reverse proxy every visitor shares the proxy's peer address.
@@ -61,15 +105,27 @@ export function createExtension(env = process.env, options) {
             return store.consumeTotpStep(secret, step)
           } finally { store.close() }
         }
-    const mfa = createLoginMfa(effective, { ...options, securityState, consumeRecoveryCode, consumeTotpStep, clientKey })
+    const mfa = createLoginMfa(effective, { ...options, securityState, consumeRecoveryCode, consumeTotpStep, clientKey, health })
     if (mfa.totp && revision === null) throw new Error('TOTP requires persistent CAPTCHA_SETTINGS_DIR')
     return { env: effective, revision, whitelist: createIpWhitelist(effective, ipSource), mfa }
   }
   let current = prepare(managed.env, managed.revision)
   const managedMode = managed.revision !== null
   const active = managedMode || current.mfa.active || ['ENABLE_IP_WHITELIST', 'ENABLE_LOGIN_IP_BAN', 'ENABLE_LOGIN_GLOBAL_PAUSE'].some(k => ['1', 'true'].includes(managed.env[k]))
-  if (!active) return {}
+  if (!active) {
+    overload.stop()
+    local?.stop()
+    return {}
+  }
+  local?.configure(tianaiRuntimeSettings(current.env))
+  health.start()
   const base = (bootstrap.BASE_PATH || '').replace(/\/$/, '')
+  // Java lookup for the console: at most once a minute (it starts a JVM).
+  let javaCheck = { at: 0, value: false }
+  const javaAvailable = () => {
+    if (Date.now() - javaCheck.at > 60_000) javaCheck = { at: Date.now(), value: existsSync(jar) && !!findJava() }
+    return javaCheck.value
+  }
   const requestPolicy = new WeakMap()
   const runtime = {
     revision: () => current.revision,
@@ -79,10 +135,12 @@ export function createExtension(env = process.env, options) {
     ipStatus: req => ({ source: ipSource.mode, ...ipSource.diagnose(req), currentIp: ipSource.resolve(req), matched: !!current.whitelist.matches(req) }),
     testEngine: effective => createLoginMfa(effective, { ...options, securityState: { usedProofs: securityState.usedProofs } }),
     tianaiMode: local ? 'managed' : 'external',
-    tianaiStatus: () => local ? { mode: 'embedded', available: existsSync(jar) && !!findJava(), running: local.running() } : { mode: 'external', available: !!bootstrap.TIANAI_TOKEN || !!options.tianaiProvider },
+    tianaiStatus: () => local ? { mode: 'embedded', available: javaAvailable(), running: local.running(), ...local.status() } : { mode: 'external', available: !!bootstrap.TIANAI_TOKEN || !!options.tianaiProvider },
+    health: () => ({ policy: healthPolicy(current.env), providers: health.snapshot(), tianai: local ? local.status() : null }),
     activate: (next) => {
       guard.configure(next.env)
       current = next
+      local?.configure(tianaiRuntimeSettings(next.env))
     }
   }
   return {
@@ -167,7 +225,9 @@ export function createExtension(env = process.env, options) {
         }
       : {}),
     async appExtend(app, requireSession) {
-      await runtime.ready(current.env)
+      // A Tianai service that cannot start must not keep the host down:
+      // logins that need it fail closed and the health monitor takes over.
+      await runtime.ready(current.env).catch(e => logFailure('captcha', 'tianai-start-failed', e))
       mountSettings(app, requireSession, bootstrap, runtime, options)
       // Only fixed public assets; no directory traversal or server files.
       if (!managedMode && !(current.env.CAPTCHA_TYPE || '').split(',').includes('tianai')) return

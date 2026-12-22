@@ -7,7 +7,7 @@
 面向自托管 Electerm Web 的部署管理员，
 在保留官方终端与登录界面的同时，按需增加验证码、二次验证和访问防护。
 
-[![Version](https://img.shields.io/badge/version-v0.9.1-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.9.1)
+[![Version](https://img.shields.io/badge/version-v0.10.0-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.10.0)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -24,13 +24,14 @@
 | 功能 | 说明 |
 |:---|:---|
 | 🧩 **多种验证码** | 支持本地字符、ALTCHA、内置天爱及商业验证码，多选时全部通过 |
+| 🩺 **可用性** | 后台健康监测、天爱自动恢复与空闲休眠；可选的按验证项备用字符验证码（默认关闭，其他验证项仍须全部通过） |
 | 🔐 **二次验证** | 邮箱 OTP、TOTP 身份验证器，可选择全部通过或二选一，支持一次性恢复码 |
 | 🌐 **访问防护** | 可信 IP 来源、Nginx 后台一键修复（源码与 Docker）、白名单、单 IP 临时封禁与全局暂停登录 |
 | ⚙️ **可视化管理** | 中英文安全控制台、统一保存、独立验证测试、隐藏字段按需查看 |
 | 💾 **持久化配置** | 加密保存密钥、安全审计、配置恢复及 TOTP 防重放 |
 | 🔄 **在线更新** | 正式版检查、独立宿主更新服务（Docker 主机为权限受限的 root 宿主代理）及手动安装回退 |
 | 🛡️ **持久保护** | 默认保持注册：Docker 写入部署自己的 Compose 文件（面板重建、更新镜像后仍在），源码部署每次启动前检查；宿主不再执行验证时拒绝启动，绝不只凭密码登录 |
-| 📦 **安装管理** | 交互菜单：源码与标准官方 Docker Compose 的安装、升级、组件管理、反向代理修复、维护诊断与卸载 |
+| 📦 **安装管理** | 交互菜单：源码与标准官方 Docker Compose 的安装、升级、组件管理、反向代理修复、维护诊断与卸载；安装后可随时运行管理命令 `electerm-captcha` |
 
 扩展基于官方登录扩展接口，不修改宿主认证源码，不替换终端，不包含多用户管理功能。
 
@@ -73,7 +74,7 @@
 确认信任本项目的 [安装脚本](bootstrap.sh) 后，在服务器终端复制以下一条命令（需要 curl）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.9.1/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.10.0/bootstrap.sh | bash
 ```
 
 自动下载固定版本并进入安装菜单：先只读检测常见宿主路径和官方 Compose 项目（唯一匹配时直接选中），显示部署、版本、服务状态与组件。每次更改都先显示一份完整计划，**只确认一次**；确认前不做任何更改：
@@ -85,6 +86,8 @@ curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus
 | 3 反向代理修复 | 状态、后台一键修复授权（限时、仅一次）、终端修复、撤销 |
 | 4 维护与诊断 | 健康检查、日志、备份与回滚、认证安全检查、语言 |
 | 5 卸载 | 输入 `UNINSTALL` 确认 |
+
+安装完成后，随时运行 `electerm-captcha` 打开同一菜单，`electerm-captcha help` 查看 `status`、`doctor`、`logs`、`update`、`repair` 等命令；只读命令可离线使用，不需要 Electerm Web 正在运行，详见 [管理命令](docs/install.zh-CN.md#管理命令-electerm-captcha)。
 
 宝塔等以 root 管理的 Docker 主机：在线更新与反向代理修复由权限受限的 root 宿主代理执行，容器不获得 Docker Socket，详见 [安装指南](docs/install.zh-CN.md#以-root-管理的-docker-主机宝塔--aapanel)。
 

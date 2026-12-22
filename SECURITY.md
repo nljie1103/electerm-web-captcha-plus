@@ -36,7 +36,10 @@
 - 可信 IP：本机回环与容器网关对端从不被当作访客；容器网关只有同时带有私有令牌才被信任；从不信任网段或单独的转发头。
 - 密钥字段使用 AES-256-GCM 加密存储在私有目录（0700）；常规接口不返回原值，查看单个隐藏字段需要重新验证管理员密码并留下审计记录。
 - 每个版本在发布前须通过本地与 GitHub Actions 的全部必需检查，包括 CodeQL、依赖审计与一次性容器中真实的 systemd、sudo、Nginx 与 Docker 集成测试。
-- 隐私与密钥扫描：文件、全部可达历史、提交与标签说明和发布说明在发布前都要通过 `tools/check-privacy.py`。已知的私有标识只以带密钥的 HMAC 摘要保存，扫描结果只给出位置与规则，不回显匹配内容。
+- 隐私与密钥扫描分两层：公开层（无密钥，也用于外部贡献的 PR）检查通用规则；维护者层使用 Actions 密钥检查已登记的私有标识，只在本仓库自身的推送与 PR 中运行，发布时缺少密钥即失败。工作流不使用会以密钥运行不可信代码的触发方式。已知的私有标识只以带密钥的 HMAC 摘要保存，扫描结果只给出位置与规则，不回显匹配内容。
+- 验证在服务端强制执行：登录在宿主密码之前核验回执；供应商的主机名与动作来自可信配置；无法核验时拒绝。备用验证码默认关闭；开启后也只替换由服务端健康监测确认不可用的那一项，其他验证项仍须全部通过，请求中的任何内容都无法触发或选择替换方式；过载时的失败不计入。腾讯与极验从不被替换。
+- 直连源站：能绕过反向代理直接访问源站端口的攻击者可以绕过只由代理提供的属性。请让 Electerm 只监听回环地址、限制源站只接受 CDN 回源或使用隧道，并为未知主机名设置默认拒绝（见[安装指南](docs/install.zh-CN.md#源站加固)）。安装器从不修改防火墙或 CDN。
+- 已知限制：hCaptcha 的校验结果不在扩展中核对主机名，依赖 hCaptcha 后台为站点密钥限定的域名；请在 hCaptcha 后台只登记真实域名。外部从不含 CAPTCHA Plus 挂载的 Compose 文件重建容器时，在宿主代理恢复之前存在短暂的仅密码登录窗口（见[安装指南](docs/install.zh-CN.md#持久化的剩余窗口docker)）。
 
 <a id="english"></a>
 
@@ -71,6 +74,9 @@ Out of scope: issues in the official Electerm Web host (report them [upstream](h
 - Trusted client IP: loopback and container-gateway peers are never taken for visitors; a container gateway is trusted only together with the private token; never a subnet or forwarding headers alone.
 - Secret fields are stored with AES-256-GCM in a private (0700) directory. Ordinary API responses never return them; revealing one field requires the administrator password again and is audited.
 - Every release must pass all required checks locally and in GitHub Actions, including CodeQL, dependency audit and real systemd, sudo, Nginx and Docker integration tests in disposable containers.
-- Privacy and secret scan: files, all reachable history, commit and tag messages and the release notes must pass `tools/check-privacy.py` before publication. Known private identifiers are stored only as keyed HMAC digests, and findings give the location and rule, never the matched text.
+- Privacy and secret scan, in two layers: the public layer (no key; also for pull requests from forks) applies the generic rules; the maintainer layer checks registered private identifiers with an Actions secret, runs only for this repository's own pushes and pull requests, and fails a release when the key is missing. No workflow uses a trigger that runs untrusted code with secrets. Known private identifiers are stored only as keyed HMAC digests, and findings give the location and rule, never the matched text.
+- Verification is enforced on the server: sign-in checks the receipt before the host password, providers bind hostname and action from trusted configuration, and anything that cannot be verified is refused. Fallback CAPTCHAs are off by default; when enabled, only a slot the server's health monitor confirmed unavailable is replaced, every other slot is still required, nothing in a request can trigger or choose a replacement, and failures under overload do not count. Tencent and GeeTest are never replaced.
+- Direct origin access: an attacker who reaches the origin port directly bypasses whatever only the proxy provides. Keep Electerm on loopback, restrict the origin to CDN pulls or a tunnel, and give Nginx a default deny for unknown host names (see [the installation guide](docs/install.md#origin-hardening)). The installer never changes firewalls or CDNs.
+- Known limitations: hCaptcha results are not checked for the hostname by the extension; it relies on the domains hCaptcha's dashboard allows for the site key, so register only your real domains there. When the container is recreated externally from a Compose file without the CAPTCHA Plus mounts, sign-in is password-only for a short time until the host agent restores it (see [the installation guide](docs/install.md#the-remaining-persistence-window-docker)).
 - Release integrity: installs and updates fetch this repository's stable tags over HTTPS. Tags are annotated but not signed, and the update service verifies no signature, so trust rests on the GitHub account and the repository rulesets that require every check. The bundled Tianai JAR is rebuilt byte for byte in CI and its checksum is committed.
 - Known limitation: behind a reverse proxy, the official host's own login backoff is shared by all visitors (see [the installation guide](docs/install.md#known-limitation-the-hosts-login-backoff-behind-a-proxy)).

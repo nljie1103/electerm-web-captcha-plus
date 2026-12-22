@@ -23,7 +23,7 @@ from manager import (
     preflight,
     report,
 )
-from proxy_repair import docker_job, root_helper
+from proxy_repair import docker_job, nginx_route, root_helper
 
 
 def require_root(what):
@@ -145,7 +145,8 @@ def run_authorize(args):
     plan.note(
         'detected',
         f'Nginx: https://{found["domain"]} → 127.0.0.1:{found["port"]} ({found["source"]}) · '
-        f'容器网关 / container gateway {found["gateway"]} ({found["network"]})',
+        f'容器网关 / container gateway {found["gateway"]} ({found["network"]}) · '
+        + nginx_route.real_ip_text(found.get('real_ip')),
     )
     facts = {k: found[k] for k in ('domain', 'port', 'gateway', 'network', 'helper', 'config')}
     plan.need(

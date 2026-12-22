@@ -66,7 +66,16 @@ release notes:
   the scan refuses to run with any other key.
 - Findings name the file, line and rule, never the matched value.
 
-The "Privacy scan" job is a required check, and the release workflow scans
+The scan has two layers. `--public` applies the generic rules and never
+reads a key; it is the required "Privacy scan" job and runs for every pull
+request, including forks. The maintainer layer (`--require-private`) checks
+the registered digests with the secret; it is the required "Privacy scan
+(maintainer)" job and runs only for pushes and for pull requests whose head
+is this repository. Never add `pull_request_target`, `workflow_run` or any
+other trigger that would run untrusted code with secrets, and never pass the
+secret to another job (`test/test_privacy_scan.py` checks the workflows).
+
+The maintainer job is a required check, and the release workflow scans
 the tag's tree, history, messages and notes with `--require-private` before
 it creates a release. To register a further identifier, pipe it into
 `python3 tools/check-privacy.py --add-private` on Instabox and append the
@@ -151,12 +160,32 @@ limits:
 
 ## Commits, versions and releases
 
-- Semantic versioning. One completed version is one commit on `main`, titled
-  `vX.Y.Z 中文变更摘要`. Work happens on `dev/*` branches and is squashed;
-  temporary, experimental and corrective commits never reach `main`.
+- Semantic versioning. One completed version is one commit on `main`. Its
+  subject is one meaningful Chinese line with the version at the end:
+  `修复 <具体中文摘要> vX.Y.Z` for a release that is mainly fixes, or
+  `更新 <具体中文摘要> vX.Y.Z` otherwise (one verb, never both or a slash),
+  for example `更新 统一限流与资源保护 v1.2.0`. No generic subjects, no AI
+  credits and no `Co-authored-by` trailers. Releases up to v0.9.1 used the
+  retired `vX.Y.Z 中文变更摘要` form; published history stays as it is.
+  Work happens on `dev/*` branches and is squashed; temporary, experimental
+  and corrective commits never reach `main`.
+- The sole release owner and publisher is Jiu Liu (GitHub `nljie1103`). The
+  author, committer and tagger of every new release are the identity above;
+  no other user, bot or AI identity. Never change the global Git identity.
+- Every new release commit is signed with the owner's dedicated signing key
+  for this repository (SSH, configured in this repository's Git config
+  only; the private key stays on Instabox outside the repository and is
+  never printed, copied or exported), and GitHub must report
+  `commit.verification.verified == true` for the exact SHA before `main`
+  moves. A signed tag does not replace a signed commit; tags are annotated
+  and signed with the same key. Any re-signing or new subject is a new SHA:
+  run every check again on it. Without a working, GitHub-verified signing
+  key, development continues but nothing is published. Never use a key that
+  belongs to another project.
 - Annotated tag `vX.Y.Z`, message `Electerm Web CAPTCHA Plus vX.Y.Z`, tagger
   as above, pointing at the exact commit that passed every required check.
-- GitHub Release: title `vX.Y.Z · 中文摘要`; Chinese body with
+- GitHub Release: published by the owner's account `nljie1103`, never by
+  `github-actions[bot]`; title `vX.Y.Z · 中文摘要`; Chinese body with
   `## 新增与修复` and `## 验收与限制`, plus `## 安全` and `## 迁移` when the
   release changes security boundaries or needs operator action. Source file:
   `.github/releases/vX.Y.Z.md` (first line `# <title>`). Stable releases only:
@@ -291,14 +320,21 @@ only by the owner, never by a development session.
    passing checks).
 7. Verify `main` equals the tested commit.
 8. Create and push the annotated tag.
-9. The release workflow verifies the tag, version consistency, release notes
-   and required checks on the tagged commit, and fails closed. Fast-forwarding
-   `main` starts another CI run on the same commit; the workflow waits for it
-   and requires the newest run of every check to have succeeded. If it ever
-   fails only because checks were still running, re-run that same workflow
-   after they pass; never re-tag.
-10. It publishes the stable GitHub Release.
-11. Verify the published release, tag, commit, installer URL and versions.
+9. The release workflow (validation only, read-only token, it cannot
+   publish) verifies the tag, the owner identity of author, committer and
+   tagger, GitHub's verified signature, version consistency, release notes,
+   required checks and the maintainer privacy scan on the tagged commit,
+   and fails closed. Fast-forwarding `main` starts another CI run on the
+   same commit; the workflow waits for it and requires the newest run of
+   every check to have succeeded. If it ever fails only because checks were
+   still running, re-run that same workflow after they pass; never re-tag.
+10. The owner's authenticated CLI on Instabox publishes the stable GitHub
+    Release with `tools/publish-release.sh vX.Y.Z`. It requires the newest
+    release workflow run for that tag and commit to have succeeded, repeats
+    the release checks, refuses when a release already exists, and verifies
+    the published release's author (`nljie1103`), state and pinned installer.
+11. Verify the published release, tag, commit, signature, publisher,
+    installer URL and versions.
 12. Delete the version's temporary branches as described under Branches.
 
 Never bypass a failed or missing check to publish.
@@ -354,7 +390,11 @@ Never bypass a failed or missing check to publish.
   other, and a repair grant stays expiring and single use. The persistence
   guard needs no capability and always runs on root Docker hosts; it may
   only restore the marked Compose lines, recreate the one service or stop
-  it, and it skips while `install.lock` is held. The container's only
+  it. While `install.lock` is held it does only one thing: it kills a
+  running container of the service that has no CAPTCHA Plus mount at all
+  (never a partial or complete registration), then recreates it from the
+  registered file once the lock is free. Holding the lock must never leave
+  sign-in served with the host password alone. The container's only
   writable host path is its request folder; the other registration mounts
   are read-only: never mount the Docker socket, run privileged, add
   capabilities or mount other host paths for it. Everything in the
@@ -377,6 +417,23 @@ Never bypass a failed or missing check to publish.
 - The interactive menu (`scripts/tui.py`) only chooses what install.py
   runs; install.py keeps its single plan and confirmation. The menu's own
   typed `UNINSTALL` before an uninstall is the owner's explicit requirement.
+- The `electerm-captcha` command (`scripts/manage_cli.py`, launcher and
+  records in `manager/command.py`) is part of the install plan
+  (`management-command`) and of the uninstall plan when recorded; the
+  update worker never installs or changes it. It reuses the menu and
+  install.py and implements no installer logic of its own; read-only
+  commands must stay read-only, and changes go through install.py's plan
+  (`restart`, outside install.py, asks once). Never overwrite or remove a
+  file of that name the installer did not write, and never run, as root,
+  an installed copy that others can modify. Tests redirect its state and
+  bin directories; no test may write to the real ones.
+- Availability (`captcha/health.js`): only the monitor's probes change a
+  state; nothing in a login request may change a state or choose how a
+  slot is served. Failover stays off by default, replaces only a confirmed
+  unavailable slot, keeps every other slot required, and fails closed when
+  no renderer works. Commercial probes stay behind the failover setting.
+- The root helper waits for a running operation (a bounded lock) instead of
+  failing; callers must not add retries or sleeps around helper calls.
 
 ## Delivery report
 

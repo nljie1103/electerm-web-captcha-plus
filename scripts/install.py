@@ -12,10 +12,12 @@ if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 from job_errors import EXIT_HEALTH_CHECK, EXIT_INSTALLER_BUSY
 from manager import (
+    command,
     common,
     consent,
     docker_install,
     host_env,
+    lang,
     preflight,
     report,
     source_install,
@@ -173,6 +175,57 @@ def accept(args, plan):
     return consent.accept(plan, args.yes)
 
 
+def interactive():
+    """An administrator's run; the update worker leaves the command as it is."""
+    return os.environ.get(UNATTENDED) != '1'
+
+
+def install_command(record):
+    """Record the deployment and write the electerm-captcha launcher (never fatal)."""
+    label = '管理命令 / management command ' + command.NAME
+    try:
+        path, reason = command.register(record)
+    except OSError as exc:
+        report.record('failed', label, str(exc))
+        return
+    if path is None:
+        report.record('skipped', label, reason)
+        return
+    report.record('done', label, str(path))
+    zh = (
+        'Electerm Web CAPTCHA Plus 安装成功。\n'
+        '随时打开管理菜单：electerm-captcha\n'
+        '查看可用命令：electerm-captcha help'
+    )
+    en = (
+        'Electerm Web CAPTCHA Plus installed successfully.\n'
+        'Open the management menu at any time: electerm-captcha\n'
+        'For available commands: electerm-captcha help'
+    )
+    if not command.on_path():
+        zh += f'\n（{path.parent} 不在 PATH 中，请使用完整路径 {path}）'
+        en += f'\n({path.parent} is not on PATH; use the full path {path})'
+    current = lang.current()
+    report.finish(zh if current == 'zh' else en if current == 'en' else en + '\n\n' + zh)
+
+
+def uninstall_command(record):
+    """Drop the deployment's record; the launcher goes with the last one."""
+    try:
+        state = command.unregister(record)
+    except OSError as exc:
+        report.record('failed', '管理命令 / management command ' + command.NAME, str(exc))
+        return
+    if state == 'removed':
+        report.record('done', '管理命令已移除 / management command removed', command.NAME)
+    elif state == 'kept':
+        report.record(
+            'kept',
+            '管理命令 / management command ' + command.NAME,
+            'other installations still use it',
+        )
+
+
 def repair_settings(updater):
     settings = updater and updater.get('settings')
     return settings if settings and settings.is_dir() else None
@@ -188,8 +241,18 @@ def run_setup(args):
     plan = consent.Plan(title)
     if args.mode == 'source':
         host, destination, installed = preflight.source(args, plan)
+        record = command.entry('source', host, destination, unit=args.systemd)
     else:
-        _, _, installed = preflight.docker(args, plan)
+        compose, service, installed = preflight.docker(args, plan)
+        record = command.entry(
+            'docker',
+            compose,
+            compose.parent / ('.captcha-plus-' + service) / 'extension',
+            service=service,
+            project=args.project_name,
+        )
+    if interactive():
+        command.describe(plan)
     dep = None
     if docker_root(args):
         import docker_cli
@@ -245,6 +308,8 @@ def run_setup(args):
             else ' (upgraded from v' + installed + ')'
         ),
     )
+    if consent.planned(command.PLAN_KEY):
+        install_command(record)
     if dep is not None:
         return docker_components(args, dep)
     if not updater:
@@ -321,6 +386,7 @@ def run_uninstall(args):
     plan = consent.Plan('卸载计划 / Execution plan: ' + args.mode + ' uninstall')
     if args.mode == 'source':
         host, destination, installed = preflight.source(args, plan)
+        record = command.entry('source', host, destination, unit=args.systemd)
         plan.note(
             'remove',
             '在线更新服务与其 sudo 授权（如有） / the online update worker and its sudo rule, if any',
@@ -332,7 +398,13 @@ def run_uninstall(args):
                 'web IP repair, if any: the Nginx site is restored; helper, rules and the .env proxy trust are removed',
             )
     else:
-        preflight.docker(args, plan)
+        compose, service, _ = preflight.docker(args, plan)
+        record = command.entry(
+            'docker',
+            compose,
+            compose.parent / ('.captcha-plus-' + service) / 'extension',
+            service=service,
+        )
         plan.note('remove', '在线更新服务（如有） / the online update worker, if any')
         if docker_root(args):
             plan.note(
@@ -341,6 +413,14 @@ def run_uninstall(args):
                 'the host agent (persistence guard, stopped first) and proxy repair, if any: the Nginx site '
                 'is restored; helper and proxy trust removed',
             )
+    if command.registered(record):
+        plan.need(
+            command.REMOVE_KEY,
+            {'path': record['path']},
+            'remove',
+            '此部署的管理命令记录（最后一个部署卸载时移除 electerm-captcha） / '
+            "this deployment's management command record (electerm-captcha goes with the last one)",
+        )
     if not accept(args, plan):
         return False
     dep = None
@@ -359,6 +439,8 @@ def run_uninstall(args):
             provision_updater.provision_docker_agent(dep)
         raise
     report.record('done', 'CAPTCHA Plus 已注销 / unregistered')
+    if consent.planned(command.REMOVE_KEY):
+        uninstall_command(record)
     if dep is not None:
         if guarded:
             report.record('done', '宿主代理已移除 / host agent removed')

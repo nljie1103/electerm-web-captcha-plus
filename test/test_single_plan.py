@@ -3,6 +3,7 @@
 import io
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import install as m  # noqa: E402
 import provision_updater as p  # noqa: E402
-from manager import common, consent, preflight, source_install  # noqa: E402
+from manager import command, common, consent, preflight, source_install  # noqa: E402
 from proxy_repair import terminal_setup  # noqa: E402
 
 HOST = Path('/srv/electerm-web')
@@ -82,7 +83,13 @@ class Session:
             self.calls.append(('repair-apply', found['kind']))
             return True
 
+        # The management command goes to a private directory, never the real one.
+        home = tempfile.TemporaryDirectory()
+        self.command_home = Path(home.name)
+        self.registered = []
         patches = [
+            patch.object(command, 'STATE', self.command_home / 'state'),
+            patch.object(command, 'bin_dir', lambda: self.command_home / 'bin'),
             patch.object(sys, 'argv', ['install.py', *argv]),
             patch.dict(os.environ, self.env),
             patch.object(preflight, 'source', side_effect=plan_source),
@@ -108,9 +115,12 @@ class Session:
             out = io.StringIO()
             with patch('sys.stdout', out), patch('sys.stderr', out):
                 status = m.main()
+            self.registered = command.load()
+            self.launcher = (self.command_home / 'bin' / 'electerm-captcha').is_file()
         finally:
             for item in reversed(patches):
                 item.stop()
+            home.cleanup()
         self.output = out.getvalue()
         self.shown = self.writer.getvalue()
         return status
@@ -138,6 +148,14 @@ class SinglePlanTests(unittest.TestCase):
             ],
         )
         self.assertIn('== 结果 / Result ==', s.output)
+        # The management command is part of the same plan and confirmation.
+        self.assertIn('management command electerm-captcha', s.shown)
+        self.assertTrue(s.launcher)
+        self.assertEqual(
+            [(e['kind'], e['path'], e['unit']) for e in s.registered],
+            [('source', str(HOST), 'electerm-web.service')],
+        )
+        self.assertIn('Open the management menu at any time: electerm-captcha', s.output)
 
     def test_any_other_answer_or_closed_input_changes_nothing(self):
         for answer in ('n\n', '\n', 'yes please\n', ''):
@@ -154,6 +172,8 @@ class SinglePlanTests(unittest.TestCase):
         self.assertEqual(s.run(*UPGRADE), 1)
         self.assertEqual([c for c in s.calls if c[0] != 'repair-assess'], [])
         self.assertIn('No terminal to confirm on', s.output)
+        self.assertFalse(s.launcher)
+        self.assertEqual(s.registered, [])
 
     def test_yes_flag_accepts_the_displayed_plan(self):
         s = Session('')
@@ -176,6 +196,9 @@ class SinglePlanTests(unittest.TestCase):
         self.assertNotIn(('grant', 'deployer'), s.calls)
         self.assertNotIn(('repair-apply', 'authorize'), s.calls)
         self.assertIn(('extension',), s.calls)
+        # The update worker never installs the management command.
+        self.assertFalse(s.launcher)
+        self.assertNotIn('management command', s.output)
 
     def test_a_host_that_changed_after_the_plan_stops_the_run(self):
         s = Session('y\n')

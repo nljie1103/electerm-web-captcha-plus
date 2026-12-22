@@ -11,6 +11,11 @@ import { enrollmentHostname, totpEnrollment } from '../totp-label.js'
 
 export function mountPolicy(app, ctx) {
   const { bootstrap, candidate, enrollment, err, failed, open, proofLimit, protect, reauthorize, runtime, snapshot, tests } = ctx
+  // Provider health and the Tianai runtime: states, times and fixed codes
+  // only (no keys, tokens, answers or addresses).
+  app.get(route + '/api/health', ...protect, (req, res) => {
+    res.json(runtime.health?.() || { policy: null, providers: {}, tianai: null })
+  })
   app.get(route + '/api', ...protect, (req, res) => {
     let store
     try {
@@ -103,6 +108,11 @@ export function mountPolicy(app, ctx) {
       if (restore) store.restore(body.revision)
       else store.save(body.revision, body.patch)
       runtime.activate(next)
+      if ((before.CAPTCHA_FAILOVER || '0') !== (effective.CAPTCHA_FAILOVER || '0')) {
+        try {
+          store.recordAudit(effective.CAPTCHA_FAILOVER === '1' ? 'captcha-failover-enabled' : 'captcha-failover-disabled', store.read().revision)
+        } catch (e) { logFailure('settings', 'audit-write-failed', e) }
+      }
       if (needsEmailEnrollment(before, effective)) {
         try {
           store.recordAudit('email-enrollment-verified', store.read().revision)

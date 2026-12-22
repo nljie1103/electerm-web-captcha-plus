@@ -26,7 +26,15 @@ if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import provision_updater  # noqa: E402
 import quick_install as detect  # noqa: E402
-from manager import common, compose_registration, deploy, docker_host, persistence  # noqa: E402
+from manager import (  # noqa: E402
+    command,
+    common,
+    compose_registration,
+    deploy,
+    docker_host,
+    persistence,
+    release,
+)
 from manager.redaction import redact  # noqa: E402
 
 CONFIG = Path.home() / '.config' / 'electerm-captcha-plus'
@@ -95,10 +103,14 @@ class UI:
 class Target:
     """The selected deployment."""
 
-    def __init__(self, kind, path, unit=None):
+    def __init__(self, kind, path, unit=None, service=None):
         self.kind, self.path, self.unit = kind, Path(path), unit
         self.service = self.project = None
-        if kind == 'docker':
+        if kind == 'docker' and service:
+            # Recorded by the installer (electerm-captcha): no detection needed.
+            self.project = detect.compose_project(self.path)
+            self.service = service
+        elif kind == 'docker':
             self.project = detect.compose_project(self.path)
             try:
                 config = json.loads(
@@ -214,8 +226,34 @@ class Menu:
 
     # Running install.py -------------------------------------------------
 
-    def run(self, args, title):
-        """Run install.sh with args; stream and log its output. True on success."""
+    def run(self, args, title, release_tag=None):
+        """Run install.sh with args; stream and log its output. True on success.
+
+        From an installed copy (the electerm-captcha command) installs and
+        upgrades run the installer of an exact release downloaded for the
+        run: release_tag ('latest' or vX.Y.Z), else --version in args, else
+        the deployment's installed release.
+        """
+        ui = self.ui
+        if args[1] in ('install', 'upgrade') and not release.checkout_available():
+            tag = release_tag
+            if '--version' in args:
+                tag = args[args.index('--version') + 1]
+            if not tag:
+                installed = self.target.installed() if self.target else None
+                tag = ('v' + installed) if installed else 'latest'
+            try:
+                if tag == 'latest':
+                    tag = release.latest_tag()
+                ui.write(ui.t('下载正式版本 ', 'Downloading release ') + tag + ' …')
+                with release.checkout(tag) as repo:
+                    return self.run_installer(repo, args, title)
+            except common.InstallError as exc:
+                ui.error(str(exc))
+                return False
+        return self.run_installer(common.ROOT, args, title)
+
+    def run_installer(self, root, args, title):
         ui = self.ui
         STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
         (STATE / 'logs').mkdir(exist_ok=True, mode=0o700)
@@ -250,7 +288,7 @@ class Menu:
                 os.chmod(log, 0o600)
                 out.write('$ install.sh ' + redact(' '.join(args)) + '\n')
                 process = subprocess.Popen(
-                    ['bash', str(common.ROOT / 'install.sh'), *args],
+                    ['bash', str(Path(root) / 'install.sh'), *args],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     text=True,
@@ -282,9 +320,25 @@ class Menu:
 
     def detect(self):
         ui = self.ui
+        recorded = registered_targets()
+        chosen = getattr(self.options, 'deployment', None)
+        if chosen is not None:
+            self.target = chosen
+            return True
         found = [('docker', p) for p in detect.compose_candidates()] + [
             ('source', p) for p in detect.source_candidates()
         ]
+        # Deployments recorded by the installer, also when detection misses
+        # them (Docker stopped, a path outside the usual places).
+        found += [
+            (kind, path)
+            for kind, path, _, _ in recorded
+            if (kind, path) not in found and path.exists()
+        ]
+        if len(found) == 1 and any((k, p) == found[0] for k, p, _, _ in recorded):
+            kind, path, unit, service = next(r for r in recorded if (r[0], r[1]) == found[0])
+            self.target = Target(kind, path, unit, service)
+            return True
         if len(found) == 1:
             kind, path = found[0]
         else:
@@ -324,6 +378,10 @@ class Menu:
                 kind, path = ('docker' if raw.is_file() else 'source'), raw.resolve()
             else:
                 kind, path = found[int(choice) - 1]
+        match = next((r for r in recorded if (r[0], r[1]) == (kind, path)), None)
+        if match:
+            self.target = Target(kind, path, match[2], match[3])
+            return True
         unit = detect.choose_unit(ui.tty, path) if kind == 'source' else None
         self.target = Target(kind, path, unit)
         return True
@@ -449,7 +507,7 @@ class Menu:
         steps = install_steps(
             t.kind, t.base('upgrade' if installed else 'install'), chosen, current
         )
-        ok = self.run(steps[0], ui.t('安装 / 升级', 'Install / Upgrade'))
+        ok = self.run(steps[0], ui.t('安装 / 升级', 'Install / Upgrade'), 'latest')
         if ok and len(steps) > 1:
             ui.write(
                 ui.t(
@@ -652,54 +710,22 @@ class Menu:
         )
         lines = {'1': '50', '2': '200', '3': '50'}[mode]
         follow = mode == '3'
-        if source == '1':
-            logs = sorted((STATE / 'logs').glob('*.log')) if (STATE / 'logs').is_dir() else []
-            if not logs:
-                ui.warn(ui.t('还没有操作日志。', 'No operation logs yet.'))
-                ui.pause()
-                return
-            cmd = ['tail', '-n', lines] + (['-f'] if follow else []) + [str(logs[-1])]
-        elif source == '2':
-            cmd = (
-                (t.compose_cmd() + ['logs', '--tail', lines] + (['-f'] if follow else []))
-                if t.kind == 'docker'
-                else (
-                    [
-                        'journalctl',
-                        '-u',
-                        t.unit or 'electerm-web.service',
-                        '-n',
-                        lines,
-                        '--no-pager',
-                    ]
-                    + (['-f'] if follow else [])
-                )
+        cmd = log_command(
+            t, {'1': 'installer', '2': 'service', '3': 'agent'}[source], lines, follow
+        )
+        if cmd is None:
+            ui.warn(
+                ui.t('还没有操作日志。', 'No operation logs yet.')
+                if source == '1'
+                else ui.t('没有宿主代理服务。', 'No host agent service.')
             )
-        else:
-            unit = self.agent_unit()
-            if not unit:
-                ui.warn(ui.t('没有宿主代理服务。', 'No host agent service.'))
-                ui.pause()
-                return
-            cmd = ['journalctl', '-u', unit, '-n', lines, '--no-pager'] + (['-f'] if follow else [])
+            ui.pause()
+            return
         with contextlib.suppress(KeyboardInterrupt):
             result = subprocess.run(common.root_command(cmd), capture_output=not follow, text=True)
             if not follow:
                 ui.write(redact(result.stdout + result.stderr))
         ui.pause()
-
-    def agent_unit(self):
-        t = self.target
-        if t.kind == 'docker' and t.service:
-            names = [
-                provision_updater.docker_agent_name(t.path.resolve(), t.service),
-                provision_updater.unit_name('docker', t.path.resolve(), t.service),
-            ]
-        elif t.kind == 'source' and t.unit:
-            names = [provision_updater.unit_name('source', t.path, t.unit)]
-        else:
-            names = []
-        return next((n for n in names if (Path('/etc/systemd/system') / n).exists()), None)
 
     def backups(self):
         ui, t = self.ui, self.target
@@ -775,6 +801,49 @@ class Menu:
             return
         self.run(t.base('uninstall'), ui.t('卸载', 'Uninstall'))
         ui.pause()
+
+
+def registered_targets():
+    """(kind, path, unit, service) of the deployments the installer recorded."""
+    return [(e['kind'], Path(e['path']), e['unit'], e['service']) for e in command.load()]
+
+
+def agent_unit(t):
+    if t.kind == 'docker' and t.service:
+        names = [
+            provision_updater.docker_agent_name(t.path.resolve(), t.service),
+            provision_updater.unit_name('docker', t.path.resolve(), t.service),
+        ]
+    elif t.kind == 'source' and t.unit:
+        names = [provision_updater.unit_name('source', t.path, t.unit)]
+    else:
+        names = []
+    return next((n for n in names if (Path('/etc/systemd/system') / n).exists()), None)
+
+
+def log_command(t, source, lines, follow):
+    """The read-only command that shows a log: installer, service or agent; None if absent."""
+    lines = str(lines)
+    if source == 'installer':
+        logs = sorted((STATE / 'logs').glob('*.log')) if (STATE / 'logs').is_dir() else []
+        if not logs:
+            return None
+        return ['tail', '-n', lines] + (['-f'] if follow else []) + [str(logs[-1])]
+    if source == 'service':
+        if t.kind == 'docker':
+            return t.compose_cmd() + ['logs', '--tail', lines] + (['-f'] if follow else [])
+        return [
+            'journalctl',
+            '-u',
+            t.unit or 'electerm-web.service',
+            '-n',
+            lines,
+            '--no-pager',
+        ] + (['-f'] if follow else [])
+    unit = agent_unit(t)
+    if not unit:
+        return None
+    return ['journalctl', '-u', unit, '-n', lines, '--no-pager'] + (['-f'] if follow else [])
 
 
 def install_steps(kind, base, chosen, current):
@@ -983,7 +1052,8 @@ def choose_language(ui, force=False):
     return lang
 
 
-def main(argv=None):
+def main(argv=None, target=None):
+    """The menu; target: a Target chosen by the electerm-captcha command."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--lang', choices=['zh', 'en'])
     parser.add_argument('--no-color', action='store_true')
@@ -992,6 +1062,7 @@ def main(argv=None):
     )
     parser.add_argument('--debug', action='store_true', help='show full error details')
     options = parser.parse_args(argv)
+    options.deployment = target
     try:
         with open('/dev/tty', encoding='utf-8') as reader, open(
             '/dev/tty', 'w', encoding='utf-8', buffering=1

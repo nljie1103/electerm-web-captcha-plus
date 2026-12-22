@@ -44,8 +44,12 @@ def stage_release(destination, ref, docker_image=None, tianai=False, previous=No
     stage = Path(tempfile.mkdtemp(prefix='.captcha-plus-stage-', dir=destination.parent))
     try:
         with tempfile.TemporaryFile() as archive:
+            # Code is written owner-only (0644/0755), whoever extracts it:
+            # the management command refuses copies others can modify.
             subprocess.run(
-                ['git', '-C', str(common.ROOT), 'archive', ref], stdout=archive, check=True
+                ['git', '-C', str(common.ROOT), '-c', 'tar.umask=022', 'archive', ref],
+                stdout=archive,
+                check=True,
             )
             archive.seek(0)
             subprocess.run(['tar', '-xf', '-', '-C', str(stage)], stdin=archive, check=True)
@@ -84,7 +88,9 @@ def stage_release(destination, ref, docker_image=None, tianai=False, previous=No
                 '-c',
                 'npm ci --include=dev'
                 + (' && (' + setup + ')' if wanted else '')
-                + ' && npm prune --omit=dev',
+                + ' && npm prune --omit=dev'
+                # The fallback character CAPTCHA works on this platform.
+                + ' && node scripts/check-fallback.js',
             ]
             common.run(*args)
             runtime = stage / '.runtime'
@@ -101,6 +107,8 @@ def stage_release(destination, ref, docker_image=None, tianai=False, previous=No
                     common.run('npm', 'run', 'setup', cwd=stage)
             # Build tools and test frameworks are not needed at runtime.
             common.run('npm', 'prune', '--omit=dev', cwd=stage)
+            # The fallback character CAPTCHA works on this platform.
+            common.run('node', 'scripts/check-fallback.js', cwd=stage)
         if wanted:
             (stage / '.runtime').mkdir(exist_ok=True)
             (stage / '.runtime/tianai-enabled').touch()

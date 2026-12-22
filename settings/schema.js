@@ -25,6 +25,22 @@ export const securityFields = Object.freeze({
   CAPTCHA_TYPE: field('none'),
   TIANAI_TYPE: field('SLIDER'),
   TIANAI_MODE: field('random'),
+  // The managed Tianai runtime (runtime/managed-tianai.js): sleep after the
+  // idle time, woken by the next login that needs it.
+  TIANAI_IDLE_SLEEP: field('1', { group: 'tianai' }),
+  TIANAI_IDLE_MINUTES: field('15', { group: 'tianai', range: [5, 120] }),
+  // CAPTCHA availability (captcha/health.js). Failover replaces only a
+  // provider the monitor confirmed down, slot by slot, and stays off unless
+  // the administrator turns it on.
+  CAPTCHA_HEALTH_MONITOR: field('1', { group: 'availability' }),
+  CAPTCHA_AUTO_RECOVERY: field('1', { group: 'availability' }),
+  CAPTCHA_FAILOVER: field('0', { group: 'availability' }),
+  CAPTCHA_HEALTH_INTERVAL_SECONDS: field('60', { group: 'availability', range: [15, 3600] }),
+  CAPTCHA_HEALTH_TIMEOUT_SECONDS: field('10', { group: 'availability', range: [2, 60] }),
+  CAPTCHA_RECOVERY_ATTEMPTS: field('3', { group: 'availability', range: [0, 10] }),
+  CAPTCHA_RECOVERY_COOLDOWN_SECONDS: field('300', { group: 'availability', range: [30, 86400] }),
+  CAPTCHA_FAILURE_THRESHOLD: field('3', { group: 'availability', range: [2, 10] }),
+  CAPTCHA_RECOVERY_THRESHOLD: field('3', { group: 'availability', range: [2, 20] }),
   // Second factor: email one-time codes and an authenticator (TOTP).
   MFA_MODE: field('all'),
   ENABLE_EMAIL_2FA: field('0'),
@@ -70,6 +86,8 @@ export const loginGuardDefaults = Object.freeze(Object.fromEntries(
   Object.entries(securityFields).filter(([, spec]) => spec.group === 'guard').map(([key, spec]) => [key, spec.default])
 ))
 export const emailFields = keysWhere(spec => spec.group === 'email')
+export const availabilityFields = keysWhere(spec => spec.group === 'availability')
+export const tianaiRuntimeFields = keysWhere(spec => spec.group === 'tianai')
 
 // Credentials per commercial provider, in declaration order.
 export const commercialFields = Object.freeze(Object.fromEntries(

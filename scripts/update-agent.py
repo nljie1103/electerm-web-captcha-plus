@@ -321,13 +321,19 @@ def repair_capability(settings, command):
         now = time.monotonic()
         if previous and now - previous[0] < (PROBE_TTL_OK if previous[1] else PROBE_TTL_FAILED):
             return previous[1]
+        # The helper waits for another operation (up to its LOCK_WAIT);
+        # a helper that still reports busy says nothing about the repair.
         result = subprocess.run(
             ['/usr/bin/sudo', '-k', '-n', '--', str(helper), 'check'],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=10,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=60,
         )
+        busy = root_helper.HELPER_CODE.search(result.stderr or '')
+        if result.returncode and busy and busy.group(1) == 'helper-busy':
+            return previous[1] if previous else None
         domain = plan['domain'] if result.returncode == 0 else None
         _repair_probe_cache.clear()
         _repair_probe_cache[key] = (now, domain)

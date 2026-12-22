@@ -4,22 +4,34 @@
 The extension is a universal solution: no user's own infrastructure (host
 names, domains, addresses, deployment paths, credentials) may appear in its
 files, history, commit or tag messages, release notes or release archives.
-Four rules:
+Two layers share these rules. The public layer (--public: address, host,
+path, secret) needs no secret and runs for every contributor, fork pull
+requests included. The maintainer layer adds `private` with a key that only
+trusted workflows of this repository and the release workflow receive; a
+release fails closed without it.
 
   private   identifiers the owner registered privately. The repository keeps
-            only keyed digests (HMAC-SHA256) of them in
+            only keyed digests (HMAC-SHA256, 256-bit random key) of them in
             tools/privacy/private-digests.txt; the key lives outside the
-            repository (CI secret PRIVACY_SCAN_KEY, or PRIVACY_SCAN_KEY_FILE),
-            so the digests reveal nothing to anyone without it.
+            repository (CI secret PRIVACY_SCAN_KEY, or PRIVACY_SCAN_KEY_FILE)
+            and serves no other purpose. Without the key a digest cannot be
+            checked against guesses offline, however predictable the value;
+            whoever holds the key can, so it is never logged or shared.
   address   IPv4 addresses must be loopback, unspecified or in the reserved
             documentation ranges (192.0.2.0/24, 198.51.100.0/24,
-            203.0.113.0/24). Checked in the tree and in new text; history
-            keeps older arbitrary test values, which name nobody's host.
+            203.0.113.0/24), or one of the exact network literals listed in
+            tools/privacy/allowlist.json (published CDN ranges and the
+            private-range definitions, never a host's address). Checked in
+            the tree and in new text; history keeps older arbitrary test
+            values, which name nobody's host.
   host      host names in URLs, e-mail addresses, quoted strings and prose
             must be reserved examples (example.com/.org/.net, *.example,
             *.test, *.invalid, *.localhost) or listed in
             tools/privacy/allowlist.json (vendors, registries, references).
-  secret    credentials in recognizable formats (private keys, tokens).
+  path      a panel's per-project deployment directory must be a
+            placeholder (<project>, example-project, $project).
+  secret    credentials in recognizable formats (private keys, tokens,
+            JWTs, webhook URLs).
 
 Findings name the file, line and rule, never the matched text, so the scan's
 own output (CI logs) cannot disclose what it looks for.
@@ -30,6 +42,8 @@ own output (CI logs) cannot disclose what it looks for.
                                            reachable from REV (default HEAD)
   check-privacy.py --text FILE ...         other text (release notes)
   --require-private                        fail when no key is available
+  --public                                 generic rules only, never a key
+                                           (the contributor layer)
   --add-private                            print the digest of each identifier
                                            read from standard input (owner use)
   --key-check                              print the key check line for the
@@ -73,7 +87,15 @@ PROSE = ('.md', '.txt', '.markdown', '.rst')
 SECRETS = re.compile(
     r'-----BEGIN [A-Z ]*PRIVATE KEY-----|\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}'
     r'|\bAKIA[0-9A-Z]{16}\b|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bsk-[A-Za-z0-9]{32,}|\bAIza[0-9A-Za-z_-]{35}\b'
+    r'|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}'
+    r'|https://hooks\.slack\.com/services/[A-Za-z0-9/]{20,}|\b\d{8,10}:AA[A-Za-z0-9_-]{33}\b'
 )
+# A panel's per-project deployment directory names a real installation unless
+# it is a placeholder (<project>, example-project, $project, ...).
+DEPLOY_PATH = re.compile(
+    r'/www/server/panel/data/compose/([^/\s\'"`)]+)|/opt/1panel/apps/[^/\s]+/([^/\s\'"`)]+)'
+)
+DEPLOY_PLACEHOLDERS = re.compile(r'[<${*(\\].*|example(-[a-z]+)?|\.\.\.|\*')
 TOKEN = re.compile(r'[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?')
 RESERVED_SUFFIXES = ('.example', '.test', '.invalid', '.localhost', '.local')
 RESERVED = ('example.com', 'example.org', 'example.net')
@@ -81,7 +103,7 @@ RESERVED = ('example.com', 'example.org', 'example.net')
 
 def load_allowlist():
     data = json.loads((CONFIG / 'allowlist.json').read_text())
-    return {h.lower() for h in data['hosts']}, data.get('skip', [])
+    return {h.lower() for h in data['hosts']}, data.get('skip', []), set(data.get('networks', []))
 
 
 KEY_CHECK = b'electerm-captcha-plus privacy scan key check'
@@ -138,7 +160,7 @@ class Scanner:
     def __init__(self, key, digests):
         self.key = key
         self.digests = digests
-        self.hosts, self.skip = load_allowlist()
+        self.hosts, self.skip, self.networks = load_allowlist()
         self.cache = {}
         self.findings = []
 
@@ -167,6 +189,8 @@ class Scanner:
             if self.key and self.digests and any(self.private(t) for t in candidates(line)):
                 rules.append('private identifier')
             for m in IPV4.finditer(line) if addresses else ():
+                if m.group(0) in self.networks:
+                    continue
                 address = ipaddress.ip_address(m.group(1))
                 if not any(address in net for net in DOC_NETS):
                     rules.append('address outside loopback and documentation ranges')
@@ -178,6 +202,10 @@ class Scanner:
                     found += [m.group(1) for m in PROSE_HOST.finditer(line)]
                 if any(not self.allowed_host(h) for h in found):
                     rules.append('host name not reserved or allowlisted')
+            for m in DEPLOY_PATH.finditer(line):
+                name = m.group(1) or m.group(2)
+                if not DEPLOY_PLACEHOLDERS.fullmatch(name):
+                    rules.append('deployment path names a real installation')
             if SECRETS.search(line):
                 rules.append('credential')
             for rule in dict.fromkeys(rules):
@@ -256,10 +284,14 @@ def main():
     parser.add_argument('--history', nargs='*')
     parser.add_argument('--text', nargs='*', default=[])
     parser.add_argument('--require-private', action='store_true')
+    parser.add_argument('--public', action='store_true')
     parser.add_argument('--add-private', action='store_true')
     parser.add_argument('--key-check', action='store_true')
     args = parser.parse_args()
-    key = load_key()
+    if args.public and (args.require_private or args.add_private or args.key_check):
+        sys.exit('--public uses no key; it cannot be combined with key options')
+    # The public layer never reads a key, even if one is in the environment.
+    key = None if args.public else load_key()
     if (args.add_private or args.key_check) and not key:
         sys.exit('A key is required')
     if args.key_check:
@@ -281,7 +313,7 @@ def main():
     if args.require_private and not digests:
         print('Privacy scan: no private identifier digests to check', file=sys.stderr)
         return 2
-    if not key:
+    if not key and not args.public:
         if args.require_private:
             print(
                 'Privacy scan: no key (PRIVACY_SCAN_KEY); private identifiers cannot be checked',

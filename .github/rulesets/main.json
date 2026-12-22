@@ -36,6 +36,10 @@
             "integration_id": 15368
           },
           {
+            "context": "Privacy scan (maintainer)",
+            "integration_id": 15368
+          },
+          {
             "context": "Unit tests (host 0ea3040, amd64)",
             "integration_id": 15368
           },

@@ -4,6 +4,8 @@
 import { createHash, randomInt } from 'node:crypto'
 import { createAltcha } from '../captcha/altcha.js'
 import { generateCharacterCaptcha, verifyCharacterCaptcha } from '../captcha/character.js'
+import { generateCharacterCaptchaJs } from '../captcha/character-js.js'
+import { ProviderUnavailable } from '../captcha/errors.js'
 import { createGeeTest, createTencent, validateTencentConfig } from '../captcha/cloud.js'
 import { createHCaptcha } from '../captcha/hcaptcha.js'
 import { createRecaptcha } from '../captcha/recaptcha.js'
@@ -32,7 +34,7 @@ export function parseCaptchaPolicy(env) {
   return { types, tianaiTypes, tianaiMode, tianaiAll, type }
 }
 
-export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, type }, { captchaFactory, characterFactory = captchaFactory ? () => captchaFactory('image') : generateCharacterCaptcha, altchaProvider, cloudProvider, cloudProviders = {}, tianaiProvider, securityState = {}, clientKey = peerKey } = {}) {
+export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, type }, { captchaFactory, characterFactory = captchaFactory ? () => captchaFactory('image') : generateCharacterCaptcha, altchaProvider, cloudProvider, cloudProviders = {}, tianaiProvider, securityState = {}, clientKey = peerKey, health = null, fallbackRenderers = { native: generateCharacterCaptcha, js: generateCharacterCaptchaJs } } = {}) {
   const cloudTypes = new Set(['tencent', 'geetest', 'turnstile', 'hcaptcha', 'recaptcha'])
   const idleCloud = types.length > 0 && types.every(p => cloudTypes.has(p))
   const idleLifetime = 30 * minute
@@ -59,8 +61,37 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
   let rendering = 0
   const issuing = new Set()
   const generationBudget = securityState.generationBudget ??= []
-  async function generatePart({ provider, key, subtype }, id, partId) {
-    const generated = provider === 'tianai' ? await tianai.generate(subtype) : null
+  // Authorized failover replaces one requirement's challenge with an
+  // independent character challenge (its own answer, ID and deadline). The
+  // decision comes only from the health monitor's confirmed state, never
+  // from anything in the request or from earlier verification results.
+  const failover = provider => health?.failoverActive(provider) === true
+  async function fallbackPart({ provider, key }, partId) {
+    const choice = health.fallbackRenderer()
+    const order = choice === 'native' ? ['native', 'js'] : choice === 'js' ? ['js'] : []
+    for (const name of order) {
+      if (name === 'js' && health.state('renderer:js') !== 'HEALTHY') continue
+      try {
+        const { answer, publicData } = await fallbackRenderers[name]()
+        health.noteFallback?.(provider, name)
+        return { answer, part: { type: 'image', image: publicData.image, id: partId, answerKey: key, fallback: true, original: provider } }
+      } catch (e) {
+        logFailure('login', 'captcha-fallback-renderer', e)
+        health.signal(name === 'js' ? 'renderer:js' : types.includes('image') ? 'image' : 'renderer:native')
+      }
+    }
+    health.noteFallback?.(provider, null)
+    throw new Error('No fallback CAPTCHA renderer available')
+  }
+  async function generatePart(requirement, id, partId, useFallback = false) {
+    if (useFallback) return fallbackPart(requirement, partId)
+    const { provider, key, subtype } = requirement
+    const generated = provider === 'tianai'
+      ? await tianai.generate(subtype).catch((e) => {
+          health?.signal('tianai')
+          throw e
+        })
+      : null
     const { answer, publicData } = generated
       ? { answer: generated.id, publicData: { type: provider, challenge: generated.data } }
       : cloudTypes.has(provider)
@@ -68,7 +99,10 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
         : provider === 'slider'
           ? await (captchaFactory || makeCaptcha)('slider')
           : provider === 'image'
-            ? await characterFactory()
+            ? await Promise.resolve().then(characterFactory).catch((e) => {
+                health?.signal('image')
+                throw e
+              })
             : await (async () => {
                 const challenge = await altcha.generate()
                 return { answer: challenge, publicData: { type: provider, challenge } }
@@ -127,23 +161,27 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
     // A widget can fail before delivering a proof. Only unverified parts may
     // be replaced, and every replacement is admitted like a new challenge.
     const client = clientKey(req)
-    const rendered = !cloudTypes.has(requirement.provider)
+    const useFallback = failover(requirement.provider)
+    const cloud = cloudTypes.has(requirement.provider) && !useFallback
+    const rendered = !cloud
     if (!issuanceAllowed(client, rendered, now)) return res.set('Retry-After', '60').sendStatus(429)
     recordIssuance(client, rendered, now)
     entry.retrying = true
     rendering++
     try {
       const partId = token()
-      const { part, answer } = await generatePart(requirement, partId, partId)
+      const { part, answer } = await generatePart(requirement, partId, partId, useFallback)
       if (captchas.get(captchaId) !== entry || !bound(entry, req, Date.now())) return res.sendStatus(410)
-      if (cloudTypes.has(requirement.provider)) part.waiting = true
-      if (cloudTypes.has(requirement.provider)) entry.deadlines.delete(key)
+      if (cloud) part.waiting = true
+      if (cloud) entry.deadlines.delete(key)
       else entry.deadlines.set(key, Math.min(entry.expires, Date.now() + 2 * minute))
+      if (useFallback) entry.effective[key] = 'image'
+      else delete entry.effective[key]
       entry.answers[key] = answer
       const index = entry.requirements.indexOf(requirement)
       entry.publicData.challenges[index] = part
       entry.failed.delete(key)
-      res.json({ part, expiresInMs: entry.expires - Date.now(), ...partState(entry, Date.now()) })
+      res.json({ part, expiresInMs: entry.expires - Date.now(), ...partState(entry, Date.now()), ...(useFallback ? { fallback: true } : {}) })
     } catch (e) {
       logFailure('login', 'captcha-unavailable', e)
       res.sendStatus(503)
@@ -188,9 +226,13 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
       : tianaiAll
         ? tianaiTypes.map(subtype => ({ provider, key: 'tianai:' + subtype, subtype }))
         : [{ provider, key: provider, subtype: tianaiTypes[randomInt(tianaiTypes.length)] }])
+    // Every requirement stays; one whose provider is confirmed down (and
+    // failover authorized) is served by its own fallback challenge.
+    const fallback = new Set(requirements.filter(r => failover(r.provider)).map(r => r.key))
     // Browsers receive deferred Tianai/slider descriptors and render them on
     // demand through retryPart; only eager local parts count as rendering.
-    const rendered = requirements.some(({ provider }) => !cloudTypes.has(provider) && !(browserKey && deferredInBrowser.has(provider)))
+    const deferred = r => browserKey && deferredInBrowser.has(r.provider) && !fallback.has(r.key)
+    const rendered = requirements.some(r => fallback.has(r.key) || (!cloudTypes.has(r.provider) && !deferred(r)))
     const client = clientKey(req)
     const allowed = issuanceAllowed(client, rendered, now)
     if (allowed && captchas.size + rendering >= maxEntries) {
@@ -215,25 +257,28 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
       // authenticated settings test and legacy API keep eager generation.
       const independent = !!browserKey && (requirements.length > 1 || (types.includes('tianai') || types.includes('slider')))
       for (const requirement of requirements) {
-        if (browserKey && deferredInBrowser.has(requirement.provider)) {
-          parts.push({ type: requirement.provider, id: token(), deferred: true, ...(requirement.key !== 'tianai' ? { answerKey: requirement.key, subtype: requirement.subtype } : {}) })
+        if (deferred(requirement)) {
+          parts.push({ type: requirement.provider, id: token(), deferred: true, ...(requirement.key !== 'tianai' ? { answerKey: requirement.key, subtype: requirement.subtype } : {}), ...(requirement.provider === 'tianai' && tianai?.sleeping?.() ? { waking: true } : {}) })
           continue
         }
-        const { part, answer } = await generatePart(requirement, id, requirements.length === 1 ? id : id + '-' + requirement.key)
+        const { part, answer } = await generatePart(requirement, id, requirements.length === 1 ? id : id + '-' + requirement.key, fallback.has(requirement.key))
         generatedAt.set(requirement.key, Date.now())
         answers[requirement.key] = answer
         parts.push(part)
       }
-      const idle = !!browserKey && idleCloud && !independent
+      const idle = !!browserKey && idleCloud && !independent && fallback.size === 0
       const lifetime = independent || idle ? idleLifetime : 2 * minute
       const created = Date.now()
       const deadlines = new Map()
       for (const [index, requirement] of requirements.entries()) {
-        if (independent && !parts[index].deferred && !cloudTypes.has(requirement.provider)) deadlines.set(requirement.key, generatedAt.get(requirement.key) + 2 * minute)
-        if ((independent || idle) && cloudTypes.has(requirement.provider)) parts[index].waiting = true
+        const cloud = cloudTypes.has(requirement.provider) && !fallback.has(requirement.key)
+        if (independent && !parts[index].deferred && !cloud) deadlines.set(requirement.key, generatedAt.get(requirement.key) + 2 * minute)
+        if ((independent || idle) && cloud) parts[index].waiting = true
       }
-      const publicData = requirements.length === 1 && !independent ? parts[0] : { type: 'multiple', id, challenges: parts }
-      const entry = { answers, requirements, ip, origin: req.headers.origin, browserKey, publicData, idle, independent, deadlines, failed: new Set(), expires: created + lifetime }
+      const single = requirements.length === 1 && !independent
+      const publicData = single ? parts[0] : { type: 'multiple', id, challenges: parts, ...(fallback.size ? { fallback: true } : {}) }
+      const effective = Object.fromEntries([...fallback].map(key => [key, 'image']))
+      const entry = { answers, requirements, effective, ip, origin: req.headers.origin, browserKey, publicData, idle, independent, deadlines, failed: new Set(), expires: created + lifetime }
       captchas.set(id, entry)
       res.json(browserKey ? { ...publicData, expiresInMs: lifetime, verifiedParts: [], ...(idle ? { waiting: true } : {}), ...partState(entry, created) } : publicData)
     } catch (e) {
@@ -244,8 +289,11 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
       if (browserKey) issuing.delete(browserKey)
     }
   }
+  // true, false (answered: not verified) or 'unavailable' (the provider could
+  // not answer). Only the server's record says which provider serves a part.
   async function verifyPart(entry, part, proof, req, id, now, diagnose) {
-    const { provider, key } = part
+    const { key } = part
+    const provider = entry.effective?.[key] || part.provider
     if (provider === 'image') return verifyCharacterCaptcha(entry.answers[key], proof)
     if (provider === 'slider') return Number.isInteger(proof) && proof >= 0 && Number.isInteger(entry.answers[key]) && Math.abs(proof - entry.answers[key]) <= 4
     if (cloudVerifications >= 4) return false
@@ -269,6 +317,10 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
       return passed === true
     } catch (e) {
       logFailure('login', 'captcha-verification-error', e)
+      if (e instanceof ProviderUnavailable) {
+        health?.signal(provider)
+        return 'unavailable'
+      }
       return false
     } finally {
       cloudVerifications--
@@ -316,13 +368,14 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
     }
     const finished = Date.now()
     expireParts(entry, finished)
-    if (!passed || entry.failed.has(key)) {
-      const detail = part.provider === 'turnstile' ? { error: diagnostic || 'turnstile-rejected' } : part.provider === 'recaptcha' ? { error: diagnostic || 'recaptcha-token-invalid' } : {}
+    if (passed !== true || entry.failed.has(key)) {
+      const served = entry.effective?.[key] || part.provider
+      const detail = passed === 'unavailable' ? { error: 'captcha-unavailable' } : served === 'turnstile' ? { error: diagnostic || 'turnstile-rejected' } : served === 'recaptcha' ? { error: diagnostic || 'recaptcha-token-invalid' } : {}
       if (entry.independent) {
         entry.failed.add(key)
         entry.deadlines.delete(key)
         delete entry.answers[key]
-        return { status: 422, ...detail }
+        return { status: passed === 'unavailable' ? 503 : 422, ...detail }
       }
       captchas.delete(id)
       return { status: 401, ...detail }
@@ -360,7 +413,7 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
     if (required.length > 1 && (!value || typeof value !== 'object' || Array.isArray(value)
       || Object.keys(value).length !== required.length || !required.every(p => Object.hasOwn(value, p.key)))) return false
     for (const part of [...required.filter(p => p.provider === 'image'), ...required.filter(p => p.provider === 'altcha'), ...required.filter(p => p.provider !== 'image' && p.provider !== 'altcha')]) {
-      if (!await verifyPart(entry, part, required.length === 1 ? value : value[part.key], req, id, now)) return false
+      if (await verifyPart(entry, part, required.length === 1 ? value : value[part.key], req, id, now) !== true) return false
     }
     expireParts(entry, Date.now())
     return entry.expires > Date.now() && !entry.failed.size

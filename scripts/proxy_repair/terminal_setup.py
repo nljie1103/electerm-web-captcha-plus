@@ -120,7 +120,9 @@ def assess(args, settings, domain=None, web=True, choose=None):
             'token': env[proxy_config.KEYS[2]],
         }
     try:
-        domain, source, nginx, config, layout = nginx_route.detect_route(env, port, domain, choose)
+        domain, source, nginx, config, layout, real_ip = nginx_route.detect_route(
+            env, port, domain, choose
+        )
     except nginx_route.RepairSkipped:
         return {**base, 'kind': 'skipped', 'reason': 'no site selected'}
     except (common.InstallError, ValueError) as exc:
@@ -132,6 +134,7 @@ def assess(args, settings, domain=None, web=True, choose=None):
         'kind': 'authorize',
         'domain': domain,
         'source': source,
+        'real_ip': real_ip,
         'nginx': nginx,
         'config': config,
         'layout': layout,
@@ -186,6 +189,8 @@ def describe(found, plan):
     route = f'{found.get("domain")}{origin} → 127.0.0.1:{found["port"]} · {found["unit"]}' + (
         f' · {found["config"]} ({found["layout"]})' if found.get('config') else ''
     )
+    if 'real_ip' in found:
+        route += ' · ' + nginx_route.real_ip_text(found['real_ip'])
     helper = (
         'root 修复器（仅可对此站点执行 check/status/apply/rollback/commit 固定操作） / '
         'root-owned helper limited to check/status/apply/rollback/commit on this site'

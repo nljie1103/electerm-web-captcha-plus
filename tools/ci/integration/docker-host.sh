@@ -124,6 +124,23 @@ status() { node -e "const s=require('$home/queue/status.json');console.log(Strin
 [ "$(status deployment)" = docker ] && [ "$(status capabilities)" = '{"update":true,"repair":"none","guard":true}' ] || fail "status: $(cat "$home/queue/status.json")"
 pass 'registered in the Compose file only; agent: root, hardened; container: request folder only, not privileged, no socket'
 
+step 'Management command for root: /usr/local/bin/electerm-captcha, read-only commands change nothing'
+cli=/usr/local/bin/electerm-captcha
+[ "$(stat -c %U:%G:%a "$cli")" = root:root:755 ] && grep -q 'electerm-captcha-plus management command' <<<"$(sed -n 2p "$cli")" || fail 'management command not installed for root'
+grep -q 'Open the management menu at any time: electerm-captcha' "$WORK/install.log" || { cat "$WORK/install.log"; fail 'success message missing'; }
+[ -z "$(find "$home/extension/scripts" "$home/extension/install.sh" \( -perm -0020 -o -perm -0002 \) -print -quit)" ] || fail 'installed code writable by group or others'
+before=$(sha256sum "$compose" "$home/deployment.json" 2>/dev/null; dc ps -q electerm-web)
+out=$("$cli" --lang en status </dev/null 2>&1) || { echo "$out"; fail 'status failed'; }
+grep -q "Docker Compose $compose" <<<"$out" && grep -q "Extension: v$(node -p "require('$home/extension/package.json').version")" <<<"$out" || { echo "$out"; fail 'status output'; }
+grep -q '^electerm-captcha (Electerm Web CAPTCHA Plus) v' <<<"$("$cli" --lang en version </dev/null)" || fail 'version'
+"$cli" --lang en doctor </dev/null >"$WORK/doctor.log" 2>&1 || { cat "$WORK/doctor.log"; fail 'doctor failed'; }
+"$cli" --lang en logs service -n 5 </dev/null >/dev/null 2>&1 || fail 'logs failed'
+[ "$before" = "$(sha256sum "$compose" "$home/deployment.json" 2>/dev/null; dc ps -q electerm-web)" ] || fail 'a read-only command changed the deployment'
+status=0
+"$cli" --lang en restart </dev/null >"$WORK/restart.log" 2>&1 || status=$?
+[ "$status" = 1 ] && grep -q 'Confirmation needed' "$WORK/restart.log" || { cat "$WORK/restart.log"; fail 'restart without confirmation was not refused'; }
+pass 'root command installed; status, version, doctor and logs read-only; restart needs confirmation'
+
 has_extension() {
   local id
   id=$(dc ps -q electerm-web)
@@ -295,21 +312,69 @@ settle() {
   fail "$1"
 }
 
+# watch_exposure <file>: every 0.2 s, whether the published port serves sign-in
+# without CAPTCHA Plus (the host answers but /captcha-settings/ is 404): the
+# password-only window of an external recreation. exposure <file> sums it.
+watch_exposure() {
+  local root settings
+  while :; do
+    root=$(curl -s -o /dev/null -w '%{http_code}' --max-time 1 --noproxy '*' "http://127.0.0.1:$port/" || true)
+    settings=$(curl -s -o /dev/null -w '%{http_code}' --max-time 1 --noproxy '*' "http://127.0.0.1:$port/captcha-settings/" || true)
+    echo "$(date +%s.%N) $root $settings"
+    sleep 0.2
+  done >"$1"
+}
+exposure() {
+  awk 'BEGIN{t=0} {if (prev != "" && open) t += $1 - prev; open = ($2 == 200 && $3 == 404); prev = $1} END{printf "%.1f", t}' "$1"
+}
+
 step 'Guard: the panel rewrites the Compose file without CAPTCHA Plus and recreates the container'
 cp "$WORK/compose.before" "$WORK/compose.panel"
 cp "$WORK/compose.panel" "$compose"
+watch_exposure "$WORK/exposure-1.log" & watcher=$!
 dc up -d --force-recreate >/dev/null 2>&1 || true
 settle 'not restored after the Compose file was rewritten'
+kill "$watcher"; wait "$watcher" 2>/dev/null || true
+window=$(exposure "$WORK/exposure-1.log")
+echo "Measured password-only window (rewritten Compose file, recreated): $window s"
+# Release gate: no sampled moment of sign-in with the host password alone.
+[ "$window" = 0.0 ] || { journal | tail -30; fail "sign-in served without CAPTCHA Plus for $window s"; }
 grep -q 'Persistence guard: restored' <<<"$(journal)" || { journal | tail -30; fail 'restoration not logged'; }
+# The start-event watcher must run (Docker 29 rejected its old format and
+# left only the periodic check).
+! grep -q 'docker events is not running' <<<"$(journal)" || { journal | tail -30; fail 'the start-event watcher does not run'; }
 pass 'the agent put the CAPTCHA Plus lines back; the container serves CAPTCHA Plus'
 
 step "Guard: the panel recreates the container from its own copy of the Compose file"
+watch_exposure "$WORK/exposure-2.log" & watcher=$!
 docker compose -f "$WORK/compose.panel" -p "$project" up -d --force-recreate >/dev/null 2>&1 || true
 settle 'not recreated with CAPTCHA Plus'
+kill "$watcher"; wait "$watcher" 2>/dev/null || true
+window=$(exposure "$WORK/exposure-2.log")
+echo "Measured password-only window (container from another copy of the Compose file): $window s"
+[ "$window" = 0.0 ] || { journal | tail -30; fail "sign-in served without CAPTCHA Plus for $window s"; }
 grep -q 'Persistence guard: recreated' <<<"$(journal)" || { journal | tail -30; fail 'recreation not logged'; }
 out=$(bash "$src/install.sh" docker status --compose-file "$compose" 2>&1)
 grep -q 'CAPTCHA Plus 已加载 / loaded' <<<"$out" && grep -q 'Last guard action' <<<"$out" || { echo "$out"; fail 'status does not show the guard'; }
 pass 'the agent recreated the container from the registered Compose file'
+
+step 'Guard: a container without CAPTCHA Plus is ended even while an installer holds the lock'
+# The guard used to skip its check while install.lock was held and look again
+# 5 seconds later; during that time the host served sign-in with its password
+# alone. Hold the lock as an installer would and recreate from the panel copy.
+flock "$home/install.lock" sleep 12 &
+holder=$!
+sleep 1
+watch_exposure "$WORK/exposure-3.log" & watcher=$!
+docker compose -f "$WORK/compose.panel" -p "$project" up -d --force-recreate >/dev/null 2>&1 || true
+wait "$holder"
+settle 'not recreated after the installer lock was released'
+kill "$watcher"; wait "$watcher" 2>/dev/null || true
+window=$(exposure "$WORK/exposure-3.log")
+echo "Measured password-only window (recreated while an installer holds the lock): $window s"
+[ "$window" = 0.0 ] || { journal | tail -30; fail "sign-in served without CAPTCHA Plus for $window s"; }
+grep -q 'Persistence guard: killed' <<<"$(journal)" || { journal | tail -30; fail 'kill not logged'; }
+pass 'killed at once while the lock was held, recreated with CAPTCHA Plus once it was free'
 
 step 'revoke-repair restores Nginx; uninstall removes the agent'
 bash "$src/install.sh" docker revoke-repair --compose-file "$compose" --yes >"$WORK/revoke.log" 2>&1 || { cat "$WORK/revoke.log"; fail 'revoke failed'; }
@@ -323,4 +388,5 @@ wait_status 200 "http://127.0.0.1:$port/" 120
 expect_status 404 "http://127.0.0.1:$port/captcha-settings/"
 sleep 12
 grep -q '# BEGIN Electerm Web CAPTCHA Plus' "$compose" && fail 'registration came back after uninstall'
+[ ! -e /usr/local/bin/electerm-captcha ] || fail 'management command left behind after the last uninstall'
 pass 'revoked and uninstalled; the Compose file is as the panel wrote it'

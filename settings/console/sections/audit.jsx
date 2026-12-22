@@ -4,6 +4,26 @@ import { Alert, Button, Input, Space, Tag } from 'antd'
 import { validTotpProof } from '../../../ui/security-form-fields.js'
 import { useConsole } from '../context.js'
 
+// Availability events read "event:provider"; other events are shown as recorded.
+const availability = {
+  'captcha-provider-unavailable': ['CAPTCHA service unavailable', '验证码服务不可用'],
+  'captcha-provider-restored': ['CAPTCHA service restored', '验证码服务已恢复'],
+  'captcha-provider-config-error': ['CAPTCHA configuration error', '验证码配置错误'],
+  'captcha-recovery-attempt': ['Automatic recovery attempted', '已尝试自动恢复'],
+  'captcha-recovery-failed': ['Automatic recovery failed', '自动恢复失败'],
+  'captcha-failover-active': ['Fallback character CAPTCHA in use', '已启用备用字符验证码'],
+  'captcha-fallback-js-active': ['Pure JavaScript fallback in use', '已启用纯 JavaScript 备用验证码'],
+  'captcha-fallback-failed': ['No fallback available; sign-in refused', '无可用备用验证码，已拒绝登录'],
+  'captcha-failover-enabled': ['Fallback enabled by an administrator', '管理员已开启备用验证'],
+  'captcha-failover-disabled': ['Fallback disabled by an administrator', '管理员已关闭备用验证']
+}
+function eventLabel(event, t) {
+  const [name, provider] = String(event).split(':')
+  const label = availability[name]
+  if (!label) return event
+  return t(...label) + (provider ? ' · ' + event.slice(name.length + 1) : '')
+}
+
 export default function AuditSection() {
   const { activeSection, auditEntries, busy, clearDraft, confirmAction, data, emailEnrollment, emailProof, emailReady, password, restoreRequirements, sendBindingCode, setEmailProof, setTotpProof, showAudit, t, totpProof, write } = useConsole()
   return (
@@ -31,7 +51,7 @@ export default function AuditSection() {
             </Space>
           </div>
         )}
-        {auditEntries && <div className="plus-security-audit">{auditEntries.length ? auditEntries.map(entry => <div className="console-audit-row" key={entry.seq}><span><strong>{entry.event}</strong><small>{new Date(entry.at).toLocaleString()}</small></span><Tag>#{entry.revision}</Tag></div>) : t('No audit entries', '暂无审计记录')}</div>}
+        {auditEntries && <div className="plus-security-audit">{auditEntries.length ? auditEntries.map(entry => <div className="console-audit-row" key={entry.seq}><span><strong>{eventLabel(entry.event, t)}</strong><small>{new Date(entry.at).toLocaleString()}</small></span><Tag>#{entry.revision}</Tag></div>) : t('No audit entries', '暂无审计记录')}</div>}
       </section>
     </>
   )

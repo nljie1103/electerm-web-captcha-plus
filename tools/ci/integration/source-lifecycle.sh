@@ -30,6 +30,32 @@ grep -q 'manage-host.js" ensure' "$dropin" && grep -q 'manage-host.js" verify' "
 [ "$(stat -c %U:%a "$dropin")" = root:644 ] || fail 'startup guard not root-owned'
 pass 'startup guard installed (root-owned drop-in)'
 
+step 'Management command: installed for the administrator; read-only commands change nothing, also offline and with the service stopped'
+cli=$HOME/.local/bin/electerm-captcha
+[ -x "$cli" ] && grep -q 'electerm-captcha-plus management command' <<<"$(sed -n 2p "$cli")" || fail 'management command not installed'
+grep -q 'Open the management menu at any time: electerm-captcha' <<<"$log" && grep -q 'For available commands: electerm-captcha help' <<<"$log" || { echo "$log"; fail 'success message missing'; }
+snapshot() { sha256sum "$HOST_DIR/config.js" "$HOST_DIR/.env" "$dropin" 2>/dev/null; find "$EXT_DIR" -maxdepth 1 -printf '%P %s\n' | sort; ls /etc/systemd/system /etc/sudoers.d; }
+before=$(snapshot)
+offline=(env https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 http_proxy=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9)
+grep -q '^Usage: electerm-captcha' <<<"$("${offline[@]}" "$cli" help </dev/null)" || fail 'help'
+grep -q "Source $HOST_DIR · electerm-web.service: v$(installed_version "$EXT_DIR")" <<<"$("${offline[@]}" "$cli" --lang en version </dev/null)" || fail 'version'
+out=$("${offline[@]}" "$cli" --lang en status </dev/null 2>&1) || { echo "$out"; fail 'status failed'; }
+grep -q 'Service: active' <<<"$out" || { echo "$out"; fail 'status output'; }
+grep -q "Extension: $EXT_DIR" <<<"$("${offline[@]}" "$cli" --lang en config </dev/null)" || fail 'config'
+"${offline[@]}" "$cli" --lang en logs installer -n 3 </dev/null >/dev/null 2>&1 || true
+admin systemctl stop electerm-web.service </dev/null
+out=$("${offline[@]}" "$cli" --lang en status </dev/null 2>&1) || { echo "$out"; fail 'status with the service stopped failed'; }
+# A stopped Node service may end as 'failed' (its exit status on SIGTERM).
+grep -qE 'Service: (inactive|failed)' <<<"$out" || { echo "$out"; fail 'stopped service not reported'; }
+"${offline[@]}" "$cli" --lang en doctor </dev/null >/tmp/doctor.log 2>&1 || { cat /tmp/doctor.log; fail 'doctor with the service stopped failed'; }
+admin systemctl start electerm-web.service </dev/null
+wait_status 200 http://127.0.0.1:5577/
+[ "$before" = "$(snapshot)" ] || fail 'a read-only command changed the deployment'
+status=0
+"$cli" --lang en update </dev/null >/tmp/update.log 2>&1 || status=$?
+[ "$status" = 1 ] || grep -q 'Already up to date' /tmp/update.log || { cat /tmp/update.log; fail 'update without a terminal neither refused nor up to date'; }
+pass 'management command: help, version, status, config, logs, doctor read-only (offline, service stopped)'
+
 step 'Privilege boundary: only stop/start of the exact unit run without a password'
 # sudo -K drops the administrator's cached credential; from here only
 # NOPASSWD grants can run with -n.
@@ -121,4 +147,6 @@ expect_status 404 http://127.0.0.1:5577/captcha-settings/
 sudo -K
 if sudo -n /usr/bin/systemctl stop electerm-web.service 2>/dev/null; then fail 'service grant still present'; fi
 if systemctl is-active --quiet "$unit"; then fail 'updater still active'; fi
-pass 'uninstalled; startup guard and grant removed; updater stopped'
+[ ! -e "$HOME/.local/bin/electerm-captcha" ] || fail 'management command left behind after uninstall'
+python3 -c 'import json,os,sys; d=json.load(open(os.path.expanduser("~/.local/state/electerm-captcha-plus/installations.json"))); sys.exit(1 if d["installations"] else 0)' || fail 'deployment record left behind'
+pass 'uninstalled; startup guard, grant and management command removed; updater stopped'

@@ -9,7 +9,9 @@ export const bundledJava = join(runtimeDir, 'jre', ...(process.platform === 'dar
 export function findJava() {
   for (const command of [bundledJava, process.env.JAVA_HOME && join(process.env.JAVA_HOME, 'bin', binary), binary].filter(Boolean)) {
     if (command !== binary && !existsSync(command)) continue
-    const r = spawnSync(command, ['-version'], { encoding: 'utf8', timeout: 5000, windowsHide: true })
+    // A cold JVM on a slow disk (after a long idle period) can take several
+    // seconds just to print its version.
+    const r = spawnSync(command, ['-version'], { encoding: 'utf8', timeout: 20_000, windowsHide: true })
     const version = /version "(\d+)/.exec((r.stderr || '') + (r.stdout || ''))
     if (r.status === 0 && version && Number(version[1]) >= 21) return command
   }

@@ -40,6 +40,25 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 3. 密码正确后执行 `verify`。启用邮箱 OTP 或 TOTP 时开始第二步，只有第二步通过宿主才签发会话。白名单地址跳过验证码与二次验证，但不跳过密码。
 4. 保存配置时先完整准备新策略再原子替换；旧策略下未完成的挑战、回执及第二步全部失效。已有宿主会话不会被撤销，因为会话归宿主管理（见 [host-extension-api.md](host-extension-api.md)）。
 
+## 可用性与备用验证
+
+`captcha/health.js` 为每个已启用的验证码服务和每个备用渲染器（`renderer:native`、`renderer:js`）维护一个状态：UNKNOWN、HEALTHY、SLEEPING、STARTING、DEGRADED、UNAVAILABLE、RECOVERING、CONFIG_ERROR。
+
+- 只有监测自身的探测会改变状态。探测按定时器运行（同时最多两个，各有超时）；登录请求只能请求提前探测（`signal`，同一服务至少间隔 10 秒）。答错、被拒绝的令牌、刷新和请求字段都不会到达监测。
+- 探测结果为 ok、sleeping、starting、unavailable、config、rate-limited 或 inconclusive。本进程过载（事件循环 p99 超过 250 毫秒、负载超过 CPU 数的三倍、签发接近全局预算）时的 unavailable 记为 inconclusive。
+- 连续 `failures` 次确定的失败后先进行有限的恢复（重启天爱，每个 `cooldown` 周期最多 `attempts` 次），仍失败才进入 UNAVAILABLE。故障一经确认，在 RECOVERING 期间保持确认，直到连续 `successes` 次正常（防止反复切换）。
+- 商业验证码只在备用验证获授权时探测，最多每 5 分钟一次；腾讯与极验没有健康信号，保持 UNKNOWN。
+
+`login/captcha.js` 在签发挑战时按验证项决定是否切换，只依据 `health.failoverActive(provider)`（已监测、已授权、已确认）。被替换的验证项保留自己的键，并从第一个正常的渲染器（先原生、再纯 JavaScript）获得独立的字符挑战（答案、编号、有效期）；没有可用渲染器则拒绝签发（fail closed）。服务器记录每个键由哪种方式承担（`entry.effective`），核验只依据该记录。核验时服务无法应答返回 503 `captcha-unavailable`，从不算作答错。
+
+## 内置天爱运行时
+
+`runtime/managed-tianai.js` 是一个小状态机：sleeping、starting、running、stopping、error、disabled。`ensure()` 让所有调用者共享同一次启动；启动有预算（10 分钟内 5 次），失败后退避 3 秒，只有在进程报告端口、通过 `/health` 并为每个已配置类型生成一次挑战之后才算就绪，整体上限 45 秒。Java 路径只查找一次（`java -version` 超时 20 秒），JAR 校验异步进行。开启空闲休眠时，进程在空闲时间后停止，但调用进行中、或其发出的挑战仍可能被核验时（Java 保留 120 秒）不会停止。关闭休眠时，意外退出会以逐步加长的间隔重启。进程退出后的挑战报告为 `state-lost`（不可用），而不是答错。`probe()` 从不唤醒服务。
+
+## 管理命令
+
+`scripts/manage_cli.py` 是持久的 `electerm-captcha` 命令，启动器与部署记录由 `manager/command.py` 管理。它复用菜单（`tui.py`）与 `install.py`；从已安装副本运行时，安装与升级通过 `manager/release.py` 下载的精确正式版本执行。只读命令不做任何更改，变更沿用安装器的计划与一次确认。
+
 ## 数据
 
 | 数据 | 位置 | 保护方式 |

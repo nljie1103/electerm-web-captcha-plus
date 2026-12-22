@@ -6,13 +6,19 @@ python3 tools/check-release.py
     the stored rulesets against tools/ci/required-checks.txt, and (when
     tags are available) every released root helper file being recognized.
 python3 tools/check-release.py --tag vX.Y.Z
-    Also the annotated tag, the release commit subject and the release notes.
+    Also the annotated tag, the release commit subject, the owner identity
+    of its author, committer and tagger, and the release notes.
 python3 tools/check-release.py --tag vX.Y.Z --require-checks [--wait SECONDS]
     Also every required GitHub Actions check on the tagged commit
     (needs GH_TOKEN and GITHUB_REPOSITORY): the newest run of each must
     have succeeded. Fast-forwarding main starts new runs on the same
     commit; --wait polls until none is in progress. Missing, failed or
     still unfinished checks fail: the release workflow must fail closed.
+    GitHub must also report the commit's signature as verified and link
+    its author and committer to the owner's account.
+python3 tools/check-release.py --tag vX.Y.Z --published
+    After publication: the GitHub Release for the tag is stable (not a
+    draft or prerelease) and its author is the owner's account.
 """
 
 import argparse
@@ -41,6 +47,13 @@ REFERENCES = (
 REQUIRED_CHECKS = ROOT / 'tools/ci/required-checks.txt'
 RULESETS = ROOT / '.github/rulesets'
 GITHUB_ACTIONS_APP = 15368
+# The sole release owner. Author, committer and tagger of every new release,
+# and the account that publishes the GitHub Release (AGENTS.md).
+OWNER_NAME = 'Jiu Liu'
+OWNER_EMAIL = '59471244+nljie1103@users.noreply.github.com'
+OWNER_LOGIN = 'nljie1103'
+# `修复 <中文摘要> vX.Y.Z` or `更新 <中文摘要> vX.Y.Z`: one line, version last.
+SUBJECT_VERBS = ('修复', '更新')
 
 
 def git(*args):
@@ -86,9 +99,15 @@ def tag_problems(tag, version):
         message = git('tag', '-l', '--format=%(contents:subject)', tag)
         if message != 'Electerm Web CAPTCHA Plus ' + tag:
             errors.append(f'tag message is {message!r}, expected "Electerm Web CAPTCHA Plus {tag}"')
-        subject = git('log', '-1', '--format=%s', tag + '^{commit}')
-        if not re.fullmatch(re.escape(tag) + r' .*[一-鿿].*', subject):
-            errors.append(f'release commit subject {subject!r} must be "{tag} 中文变更摘要"')
+        errors += subject_problems(tag, git('log', '-1', '--format=%B', tag + '^{commit}'))
+        owner = f'{OWNER_NAME} <{OWNER_EMAIL}>'
+        for role, fmt in (('author', '%an <%ae>'), ('committer', '%cn <%ce>')):
+            who = git('log', '-1', '--format=' + fmt, tag + '^{commit}')
+            if who != owner:
+                errors.append(f'release commit {role} is {who!r}, expected {owner!r}')
+        tagger = git('tag', '-l', '--format=%(taggername) %(taggeremail)', tag)
+        if tagger != f'{OWNER_NAME} <{OWNER_EMAIL}>':
+            errors.append(f'tagger is {tagger!r}, expected {owner!r}')
     except subprocess.CalledProcessError:
         errors.append(tag + ' does not exist locally')
     notes = ROOT / '.github/releases' / (tag + '.md')
@@ -103,6 +122,21 @@ def tag_problems(tag, version):
             errors.append(f'release notes lack "{heading}"')
     if re.search(r'\bTODO\b|\{\{', body):
         errors.append('release notes contain placeholders')
+    return errors
+
+
+def subject_problems(tag, message):
+    """The release commit message: one Chinese subject line ending in the version."""
+    lines = message.strip('\n').split('\n')
+    subject, errors = lines[0], []
+    verbs = '|'.join(SUBJECT_VERBS)
+    if not re.fullmatch(rf'(?:{verbs}) (?=.*[一-鿿])\S.*\S {re.escape(tag)}', subject):
+        errors.append(
+            f'release commit subject {subject!r} must be "修复 <中文摘要> {tag}"'
+            f' or "更新 <中文摘要> {tag}"'
+        )
+    if re.search(r'^co-authored-by:', message, re.IGNORECASE | re.MULTILINE):
+        errors.append('release commit must not carry Co-authored-by trailers')
     return errors
 
 
@@ -217,6 +251,47 @@ def wait_for_checks(sha, seconds):
         time.sleep(max(1, min(30, deadline - time.monotonic())))
 
 
+def identity_problems(commit):
+    """GitHub's view of the release commit: verified signature, owner account."""
+    errors = []
+    verification = commit['commit'].get('verification') or {}
+    if verification.get('verified') is not True:
+        errors.append(
+            'release commit signature is not verified by GitHub'
+            f' ({verification.get("reason", "unknown")})'
+        )
+    for role in ('author', 'committer'):
+        login = (commit.get(role) or {}).get('login')
+        if login != OWNER_LOGIN:
+            errors.append(f'release commit {role} account is {login!r}, expected {OWNER_LOGIN!r}')
+    return errors
+
+
+def release_problems(tag, release):
+    """The published GitHub Release: stable, for this tag, by the owner."""
+    errors = []
+    if release.get('tag_name') != tag:
+        errors.append(f'release is for {release.get("tag_name")!r}, expected {tag!r}')
+    if release.get('draft') or release.get('prerelease'):
+        errors.append('release is a draft or prerelease')
+    login = (release.get('author') or {}).get('login')
+    if login != OWNER_LOGIN:
+        errors.append(f'release author is {login!r}, expected {OWNER_LOGIN!r}')
+    return errors
+
+
+def github_api(path):
+    token, repo = os.environ.get('GH_TOKEN'), os.environ.get('GITHUB_REPOSITORY')
+    if not token or not repo:
+        raise SystemExit('release check: GH_TOKEN and GITHUB_REPOSITORY are required')
+    request = urllib.request.Request(
+        f'https://api.github.com/repos/{repo}/{path}',
+        headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json'},
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response)
+
+
 def check_problems(sha):
     token, repo = os.environ.get('GH_TOKEN'), os.environ.get('GITHUB_REPOSITORY')
     if not token or not repo:
@@ -230,6 +305,7 @@ def check_problems(sha):
         with urllib.request.urlopen(request, timeout=30) as response:
             return json.load(response)
 
+    errors = identity_problems(api(f'commits/{sha}'))
     runs, page = [], 1
     while True:
         batch = api(f'commits/{sha}/check-runs?per_page=100&page={page}')['check_runs']
@@ -237,7 +313,6 @@ def check_problems(sha):
         if len(batch) < 100:
             break
         page += 1
-    errors = []
     # The live main ruleset must still require every check (nobody weakened it).
     live = {
         (c['context'], c.get('integration_id'))
@@ -266,6 +341,7 @@ def main():
     )
     parser.add_argument('--tag')
     parser.add_argument('--require-checks', action='store_true')
+    parser.add_argument('--published', action='store_true')
     parser.add_argument(
         '--wait', type=int, default=0, help='Seconds to wait for required checks still running'
     )
@@ -282,6 +358,10 @@ def main():
         if args.wait > 0:
             wait_for_checks(sha, args.wait)
         errors += check_problems(sha)
+    if args.published:
+        if not args.tag:
+            parser.error('--published needs --tag')
+        errors += release_problems(args.tag, github_api('releases/tags/' + args.tag))
     for error in errors:
         print('release check:', error, file=sys.stderr)
     if errors:

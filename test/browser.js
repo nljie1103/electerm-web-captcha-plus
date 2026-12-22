@@ -151,6 +151,149 @@ for (const type of ['image', 'slider', 'image,altcha']) {
   })
 }
 
+// An unavailable Tianai service, confirmed by the health monitor, is served
+// by an independent character challenge in its own slot; the configured
+// character CAPTCHA stays required beside it.
+test('failover replaces only the unavailable slot on the production login page', { timeout: 90000 }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'electerm-failover-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  for (const name of ['dist', 'package.json', 'node_modules']) {
+    await symlink(join(host, name), join(dir, name), name === 'package.json' ? 'file' : 'dir')
+  }
+  await mkdir(join(dir, 'home'), { mode: 0o700 })
+  await mkdir(join(dir, 'db'), { mode: 0o700 })
+  const entry = JSON.stringify(new URL('../index.js', import.meta.url).href)
+  const renderer = JSON.stringify(new URL('../login/legacy-captcha.js', import.meta.url).href)
+  const errors = JSON.stringify(new URL('../captcha/errors.js', import.meta.url).href)
+  // The Tianai stand-in is down: every probe and generation fails as a
+  // network outage. Answers are reported to the test over IPC.
+  await writeFile(join(dir, 'config.js'), `
+    import { createExtension } from ${entry}
+    import { makeCaptcha } from ${renderer}
+    import { ProviderUnavailable } from ${errors}
+    let probes = 0
+    export const extensions = [createExtension(process.env, {
+      async captchaFactory (type) {
+        const captcha = await makeCaptcha(type)
+        process.send({ answer: captcha.answer })
+        return captcha
+      },
+      fallbackRenderers: {
+        async native () {
+          const captcha = await makeCaptcha('image')
+          process.send({ fallback: captcha.answer })
+          return captcha
+        },
+        async js () { throw new Error('not expected') }
+      },
+      tianaiProvider: {
+        async probe () {
+          process.send({ probes: ++probes })
+          return { result: 'unavailable', code: 'network' }
+        },
+        async generate () { throw new ProviderUnavailable('tianai', 'network') },
+        async verify () { throw new ProviderUnavailable('tianai', 'network') },
+        sleeping: () => false
+      }
+    })]
+  `)
+  const password = 'failover-browser-password'
+  const child = fork(new URL('./serve.js', import.meta.url), [], {
+    cwd: dir,
+    env: {
+      ...process.env,
+      ELECTERM_WEB_DIR: host,
+      HOME: join(dir, 'home'),
+      DB_PATH: join(dir, 'db'),
+      NODE_ENV: 'production',
+      HOST: '127.0.0.1',
+      PUBLIC_ORIGIN: '',
+      ENABLE_AUTH: '1',
+      SERVER_PASS: password,
+      BASE_PATH: '/terminal',
+      DISABLE_LOCAL_TERMINAL: '1',
+      CAPTCHA_TYPE: 'image,tianai',
+      TIANAI_TYPE: 'SLIDER',
+      TIANAI_URL: '',
+      TIANAI_TOKEN: '',
+      CAPTCHA_FAILOVER: '1',
+      CAPTCHA_FAILURE_THRESHOLD: '2',
+      CAPTCHA_HEALTH_INTERVAL_SECONDS: '15',
+      ENABLE_EMAIL_2FA: '0',
+      ENABLE_TOTP: '0'
+    },
+    stdio: ['ignore', 'inherit', 'inherit', 'ipc']
+  })
+  t.after(async () => {
+    if (child.exitCode !== null || child.signalCode) return
+    const exited = once(child, 'exit')
+    child.kill('SIGKILL')
+    await exited
+  })
+  const values = {}
+  let confirmed
+  const outage = new Promise((resolve) => {
+    confirmed = resolve
+  })
+  child.on('message', (msg) => {
+    Object.assign(values, msg)
+    if (msg.probes >= 2) confirmed()
+  })
+  // Probe reports can arrive before the server announces its port.
+  const port = await new Promise((resolve, reject) => {
+    child.on('message', msg => msg.port && resolve(msg.port))
+    child.once('exit', code => reject(new Error('Server exited: ' + code)))
+  })
+  // Two consecutive failed probes (15 seconds apart) confirm the outage.
+  await Promise.race([outage, new Promise((resolve, reject) => setTimeout(() => reject(new Error('no second probe')), 40000))])
+  await new Promise(resolve => setTimeout(resolve, 300))
+  const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL, executablePath: process.env.CHROMIUM_PATH })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1200, height: 900 } })
+  const origin = 'http://127.0.0.1:' + port
+  const base = origin + '/terminal'
+  await page.route(/^https?:\/\//, (route) => {
+    return new URL(route.request().url()).origin === origin ? route.continue() : route.abort()
+  })
+  await page.goto(base + '/')
+  await page.getByText('A verification service is temporarily unavailable. An alternative verification method is being used.', { exact: true }).waitFor()
+  await page.getByText('Fallback character CAPTCHA (instead of Tianai CAPTCHA)', { exact: true }).waitFor()
+  const inputs = page.getByRole('textbox', { name: 'Enter the characters in the image' })
+  assert.equal(await inputs.count(), 2)
+  await page.getByLabel('Password', { exact: true }).fill(password)
+  const buttons = page.getByRole('button', { name: 'Verify characters', exact: true })
+  // Slots render in policy order: the configured character CAPTCHA, then
+  // the fallback. The configured answer does not open the fallback slot.
+  await inputs.nth(1).fill(values.answer)
+  await buttons.nth(1).click()
+  await page.getByText('This verification failed or expired', { exact: true }).waitFor()
+  assert.equal(await page.getByRole('button', { name: 'Sign in', exact: true }).isDisabled(), true)
+  assert.equal(await inputs.count(), 1)
+  // Each slot with its own answer: the fallback again after a retry.
+  await inputs.first().fill(values.answer)
+  await buttons.first().click()
+  await page.getByText('Complete every CAPTCHA · 1/2', { exact: true }).waitFor()
+  delete values.fallback
+  await page.getByText('Retry this CAPTCHA', { exact: true }).click()
+  await inputs.first().waitFor()
+  assert.equal(await inputs.count(), 1)
+  await expectValue(() => values.fallback)
+  await inputs.first().fill(values.fallback)
+  await buttons.first().click()
+  await page.getByText('Complete every CAPTCHA · 2/2', { exact: true }).waitFor()
+  const authorized = page.waitForResponse(res => res.url() === base + '/api/get-constants' && res.status() === 200)
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await authorized
+})
+
+async function expectValue(read, ms = 10000) {
+  const end = Date.now() + ms
+  while (!read()) {
+    if (Date.now() > end) throw new Error('value not received')
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+}
+
 test('native host session opens visual settings, saves multiple providers and activates without restart', { timeout: 120000 }, async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'electerm-captcha-settings-browser-'))
   t.after(() => rm(dir, { recursive: true, force: true }))

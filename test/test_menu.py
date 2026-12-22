@@ -84,7 +84,9 @@ class MenuFlows(unittest.TestCase):
         menu = tui.Menu(ui, type('Options', (), {'verbose': False, 'debug': False})())
         runs = []
         with patch.object(tui.Menu, 'detect', lambda self: setattr(self, 'target', target) or True):
-            with patch.object(tui.Menu, 'run', lambda self, args, title: runs.append(args) or True):
+            with patch.object(
+                tui.Menu, 'run', lambda self, args, title, *_: runs.append(args) or True
+            ):
                 with patch.object(tui.os, 'geteuid', return_value=0):
                     with contextlib.suppress(EOFError):
                         menu.main()

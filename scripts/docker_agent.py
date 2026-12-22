@@ -1,9 +1,11 @@
 """Host agent for a Docker Compose deployment (root, under systemd).
 
 It always guards the registration (persistence): the Compose file keeps the
-CAPTCHA Plus mounts, a container that runs without them is recreated from
-it, and a container in which CAPTCHA Plus does not answer is stopped rather
-than left running with the host password alone.
+CAPTCHA Plus mounts, a container that runs without them is killed at once
+and recreated from it, and a container in which CAPTCHA Plus does not answer
+is stopped rather than left running with the host password alone. Container
+start events of the service wake the guard immediately (StartWatcher); the
+periodic check remains the fallback.
 
 It is also the Docker backend of the online update service
 (update-agent.py). It acts only on the one registered Compose service, only
@@ -28,6 +30,7 @@ import json
 import os
 import re
 import secrets
+import select
 import stat
 import subprocess
 import sys
@@ -440,6 +443,10 @@ def process(queue, dep, release, progress_status, caps):
 
 
 GUARD_SECONDS = 5
+# While an installer holds install.lock the guard cannot restore anything, but
+# it still ends a container that runs without any CAPTCHA Plus mount, and
+# looks again this often until the lock is free.
+BUSY_SECONDS = 0.25
 # Inside the container: the host must answer and CAPTCHA Plus must refuse its
 # management route without a session. exit 0 = serving CAPTCHA Plus, 2 = the
 # host answers without it, 1 = no answer in time.
@@ -461,6 +468,9 @@ class Guard:
         self.verified = None
         self.due = 0.0
         self.quiet = set()
+        # Killed while an installer held the lock: recreate from the
+        # registered Compose file once the lock is free.
+        self.pending = False
 
     def say(self, key, text):
         """Log a condition once until it changes."""
@@ -485,6 +495,9 @@ class Guard:
         except common.InstallError as exc:
             if getattr(exc, 'code', None) != 'installer-busy':
                 self.say('error:' + str(exc), 'check failed: ' + str(exc))
+            else:
+                self.due = time.monotonic() + BUSY_SECONDS
+                self.end_unprotected()
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             self.say('error:' + type(exc).__name__, 'check failed: ' + type(exc).__name__)
 
@@ -512,12 +525,32 @@ class Guard:
             )
         info = dep.container()
         if not info or not (info.get('State') or {}).get('Running'):
+            if self.pending and compose == 'registered':
+                self.pending = False
+                try:
+                    docker_install.recreate(dep.cmd, dep.service)
+                    self.probe(dep.container())
+                    self.record('recreated', 'the container killed while an installer ran')
+                except (
+                    common.InstallError,
+                    OSError,
+                    subprocess.SubprocessError,
+                    ValueError,
+                    TypeError,
+                ):
+                    info = dep.container()
+                    if info and (info.get('State') or {}).get('Running'):
+                        self.stop(info, 'CAPTCHA Plus does not answer in the container')
             return
+        self.pending = False
         key = (info.get('Id'), info['State'].get('StartedAt'))
         if key == self.verified:
             return
         current = docker_host.registration(info, dep.home)
         if current != 'extension':
+            # It serves sign-in with the host password alone: end that now,
+            # before the (slower) recreation stops it gracefully.
+            self.kill(info)
             if compose == 'registered':
                 try:
                     docker_install.recreate(dep.cmd, dep.service)
@@ -542,6 +575,40 @@ class Guard:
         except (common.InstallError, OSError, subprocess.SubprocessError, ValueError, TypeError):
             self.stop(info, 'CAPTCHA Plus does not answer in the container')
 
+    def end_unprotected(self):
+        """While an installer runs: end a container that has no CAPTCHA Plus
+        mount at all. It serves sign-in with the host password alone, and no
+        installer step runs the service that way while the agent runs (the
+        installer recreates it with the registration; uninstall stops the
+        agent first). Restoring the registration waits for the lock."""
+        self.end_base(
+            self.dep.container(),
+            'the container ran without CAPTCHA Plus while an installer was running',
+        )
+
+    def started(self, ids):
+        """Called with the IDs of the service's containers that just started,
+        before anything else: one inspect, then kill a container with no
+        CAPTCHA Plus mount at once. The service answers sign-in within about
+        a second of starting, so the lock, the Compose file and the
+        recreation all wait until after the kill (check() recreates it)."""
+        for cid in ids:
+            try:
+                info = docker_host.inspect(cid)
+            except (common.InstallError, OSError, subprocess.SubprocessError, ValueError):
+                continue
+            self.end_base(info, 'the container started without CAPTCHA Plus')
+
+    def end_base(self, info, reason):
+        if not info or not (info.get('State') or {}).get('Running'):
+            return
+        if docker_host.registration(info, self.dep.home) != 'base':
+            return
+        self.verified = None
+        self.kill(info)
+        self.pending = True
+        self.record('killed', reason)
+
     def probe(self, info):
         result = subprocess.run(
             ['docker', 'exec', info['Id'], 'node', '-e', GUARD_PROBE, '90'],
@@ -552,6 +619,15 @@ class Guard:
         )
         common.require(result.returncode == 0, 'CAPTCHA Plus probe failed')
         self.verified = (info.get('Id'), info['State'].get('StartedAt'))
+
+    def kill(self, info):
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(
+                ['docker', 'kill', info['Id']],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=30,
+            )
 
     def stop(self, info, reason):
         """Fail closed: no sign-in at all rather than with the host password alone."""
@@ -566,6 +642,85 @@ class Guard:
             'stopped' if result.returncode == 0 else 'stop-failed',
             reason + '; fix it, then start it again (install.sh docker status shows the state)',
         )
+
+
+class StartWatcher:
+    """Wakes the guard when a container of the registered service starts.
+
+    Reads `docker events` for this project and service (fixed arguments);
+    when the stream ends it is restarted at most every RESTART_SECONDS, and
+    the periodic check covers the gap.
+    """
+
+    RESTART_SECONDS = 2
+
+    def __init__(self, project, service):
+        self.cmd = [
+            'docker',
+            'events',
+            '--filter',
+            'type=container',
+            '--filter',
+            'event=start',
+            '--filter',
+            'label=com.docker.compose.project=' + project,
+            '--filter',
+            'label=com.docker.compose.service=' + service,
+            '--format',
+            # .Actor.ID: Docker 29 removed the old top-level .ID field and
+            # rejects the whole format, which silently left only the
+            # periodic check.
+            '{{.Actor.ID}}',
+        ]
+        self.process = None
+        self.started = -1e9
+        self.buffer = b''
+        self.reported = 0
+
+    def wait(self, timeout):
+        """The IDs of the containers that started within timeout seconds
+        (empty when none did)."""
+        now = time.monotonic()
+        if (
+            self.process is None or self.process.poll() is not None
+        ) and now - self.started > self.RESTART_SECONDS:
+            self.started = now
+            self.buffer = b''
+            with contextlib.suppress(OSError):
+                self.process = subprocess.Popen(
+                    self.cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                )
+        if self.process is None or self.process.poll() is not None:
+            code = None if self.process is None else self.process.returncode
+            if code != self.reported:
+                self.reported = code
+                print(
+                    'Persistence guard: docker events is not running (exit '
+                    + str(code)
+                    + '); only the periodic check is active',
+                    flush=True,
+                )
+            time.sleep(timeout)
+            return []
+        fd = self.process.stdout.fileno()
+        ready, _, _ = select.select([fd], [], [], timeout)
+        if not ready:
+            return []
+        # Read the pipe itself: a buffered readline would hold events that
+        # select() can no longer see until the next one arrives.
+        while True:
+            data = os.read(fd, 65536)
+            if not data:
+                break
+            self.buffer += data
+            if not select.select([fd], [], [], 0)[0]:
+                break
+        *lines, self.buffer = self.buffer.split(b'\n')
+        ids = [line.strip().decode('ascii', 'replace') for line in lines]
+        return [cid for cid in dict.fromkeys(ids) if cid]
 
 
 def main(argv=None):
@@ -640,6 +795,7 @@ def main(argv=None):
         queue.unlink('request.json')
         queue.unlink('active.json')
     guard = Guard(dep)
+    watcher = StartWatcher(args.project_name, args.service)
 
     def publish(state, tag, phase, operation, error=None, code=None, notice=None):
         caps = docker_host.capabilities(dep.home)
@@ -686,7 +842,10 @@ def main(argv=None):
                         *sys.argv[1:],
                     ],
                 )
-        time.sleep(3)
+        ids = watcher.wait(3)
+        if ids:
+            guard.started(ids)
+            guard.due = 0.0
 
 
 if __name__ == '__main__':

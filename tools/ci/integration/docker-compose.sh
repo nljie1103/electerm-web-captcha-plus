@@ -11,6 +11,11 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 . "$here/lib.sh"
 export ANSWER_PY=$here/answer.py
 work=$(mktemp -d)
+# A private HOME: the management command and the installer's state go there,
+# never into the account running the tests (Docker's client config stays).
+export DOCKER_CONFIG=${DOCKER_CONFIG:-$HOME/.docker}
+export HOME=$work/home
+mkdir -p "$HOME"
 project="captcha-plus-it-$$"
 compose="$work/docker-compose.yml"
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
@@ -41,6 +46,14 @@ expect_confirmations 1 "$(cat "$work/install.log")" 'docker install'
 wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
 grep -q '# BEGIN Electerm Web CAPTCHA Plus' "$compose" || fail 'not registered in the Compose file'
 ! grep -q 'online-update' "$compose" || fail 'request folder mounted without root'
+cli=$HOME/.local/bin/electerm-captcha
+[ -x "$cli" ] && grep -q 'Open the management menu at any time: electerm-captcha' "$work/install.log" || { cat "$work/install.log"; fail 'management command not installed'; }
+before=$(sha256sum "$compose"; docker compose -f "$compose" ps -q)
+out=$("$cli" --lang en status </dev/null 2>&1) || { echo "$out"; fail 'status failed'; }
+grep -q "Docker Compose $compose" <<<"$out" || { echo "$out"; fail 'status output'; }
+grep -q "Docker Compose $compose · electerm-web: v" <<<"$("$cli" --lang en version </dev/null)" || fail 'version'
+[ "$before" = "$(sha256sum "$compose"; docker compose -f "$compose" ps -q)" ] || fail 'a read-only command changed the deployment'
+pass 'management command for the administrator: status and version read-only'
 
 step 'Persistence: recreating from the Compose file alone keeps CAPTCHA Plus'
 docker compose -f "$compose" up -d --force-recreate --wait >/dev/null 2>&1
@@ -66,4 +79,5 @@ expect_confirmations 1 "$(cat "$work/uninstall.log")" 'docker uninstall'
 wait_status 200 "http://127.0.0.1:$port/" 180
 expect_status 404 "http://127.0.0.1:$port/captcha-settings/"
 cmp -s "$compose" "$work/compose.before" || { diff "$compose" "$work/compose.before"; fail 'the Compose file was not given back as it was'; }
-pass 'extension removed; Compose file as before; official service running'
+[ ! -e "$HOME/.local/bin/electerm-captcha" ] || fail 'management command left behind after uninstall'
+pass 'extension removed; Compose file as before; official service running; command removed'

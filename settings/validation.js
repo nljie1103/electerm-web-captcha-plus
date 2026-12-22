@@ -30,6 +30,10 @@ const rules = {
   MFA_MODE: parseMfaMode,
   ENABLE_EMAIL_2FA: flag('Invalid flag'),
   ENABLE_TOTP: flag('Invalid flag'),
+  TIANAI_IDLE_SLEEP: flag('Invalid flag'),
+  CAPTCHA_HEALTH_MONITOR: flag('Invalid flag'),
+  CAPTCHA_AUTO_RECOVERY: flag('Invalid flag'),
+  CAPTCHA_FAILOVER: flag('Invalid flag'),
   SMTP_PORT: port,
   TENCENT_REGION: (value) => {
     if (!['cn', 'intl'].includes(value)) throw new TypeError('Invalid Tencent region')

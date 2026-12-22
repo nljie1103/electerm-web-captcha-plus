@@ -9,6 +9,7 @@ import { emailFields, providerFields, providerProgress, requiresTotpConfirmation
 import { ConsoleContext } from './console/context.js'
 import { saveBlockMessages, saveBlockReason } from './console/save-rules.js'
 import AuditSection from './console/sections/audit.jsx'
+import AvailabilitySection from './console/sections/availability.jsx'
 import CaptchaSection from './console/sections/captcha.jsx'
 import DeploymentSection from './console/sections/deployment.jsx'
 import NetworkSection from './console/sections/network.jsx'
@@ -674,6 +675,7 @@ export default function SecuritySettings({ lang }) {
 
                 <NetworkSection />
                 <CaptchaSection />
+                <AvailabilitySection />
                 <SecondFactorSection />
                 <DeploymentSection />
                 <AuditSection />

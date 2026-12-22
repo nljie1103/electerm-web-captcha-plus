@@ -224,7 +224,7 @@ def assess(dep, domain, choose=None):
             'This deployment is already authorized for another route; revoke it first',
         )
         domain = existing['domain']
-    found_domain, source, nginx, config, _layout = nginx_route.detect_route(
+    found_domain, source, nginx, config, _layout, real_ip = nginx_route.detect_route(
         env, port, domain, choose
     )
     verify_origin(found_domain, env)
@@ -237,6 +237,7 @@ def assess(dep, domain, choose=None):
         'nginx': str(nginx),
         'config': str(config),
         'source': source,
+        'real_ip': real_ip,
         'existing': existing,
     }
 

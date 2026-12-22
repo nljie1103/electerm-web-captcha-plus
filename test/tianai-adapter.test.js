@@ -41,6 +41,8 @@ test('Tianai denies malformed data, external image URLs and provider errors', as
   const broken = createTianai(env, async () => {
     throw new Error('offline')
   })
-  assert.equal(await broken.verify('SLIDER_fixture', {}), false)
+  // An outage is not a rejection: the engine must be able to tell them apart.
+  await assert.rejects(broken.verify('SLIDER_fixture', {}), { name: 'ProviderUnavailable', code: 'network' })
+  await assert.rejects(createTianai(env, async () => new Response('x', { status: 502 })).verify('SLIDER_fixture', {}), { name: 'ProviderUnavailable', code: 'http-502' })
   assert.equal(await createTianai(env, async () => json({ ok: 'true' })).verify('SLIDER_fixture', {}), false)
 })

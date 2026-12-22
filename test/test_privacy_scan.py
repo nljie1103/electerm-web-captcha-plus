@@ -81,6 +81,12 @@ class Addresses(unittest.TestCase):
         for ok in ('127.0.0.1', '192.0.2.10', '198.51.100.0/24', '203.0.113.5', '0.0.0.0'):
             self.assertEqual(rules('ip ' + ok, 'a.py'), [], ok)
 
+    def test_listed_network_literals_but_not_addresses_inside_them(self):
+        self.assertEqual(rules('set_real_ip_from 173.245.48.0/20;', 'a.conf'), [])
+        self.assertEqual(rules("'10.0.0.0/8',", 'a.py'), [])
+        self.assertTrue(rules('upstream 173.245.' + '48.7;', 'a.conf'))
+        self.assertTrue(rules('peer 10.' + '0.0.0/9', 'a.py'))
+
     def test_versions_and_numbers_are_not_addresses(self):
         for line in (
             'jdk-21.0.13.1%2B2',
@@ -121,12 +127,63 @@ class HostNames(unittest.TestCase):
         self.assertEqual(rules('value = obj.store' + '.top', 'a.js'), [])
 
 
+class DeploymentPaths(unittest.TestCase):
+    def test_panel_project_directories_must_be_placeholders(self):
+        base = '/www/server/panel/data/compose/'
+        for name in ('<project>', 'example-project', '$project', '${PROJECT}', '*'):
+            self.assertEqual(
+                rules('--compose-file ' + base + name + '/docker-compose.yaml', 'a.md'), [], name
+            )
+        found = rules('--compose-file ' + base + 'my' + 'site/docker-compose.yaml', 'a.md')
+        self.assertTrue(any('deployment path' in f for f in found))
+        self.assertTrue(rules('cd /opt/1panel/apps/openresty/' + 'shop' + 'front', 'a.sh'))
+
+
+class Layers(unittest.TestCase):
+    def test_public_layer_never_reads_a_key(self):
+        env = {**os.environ, 'PRIVACY_SCAN_KEY': 'not-hex'}
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), '--public', '--text', str(SCRIPT)],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        # A key in the environment is ignored (an invalid one would exit).
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for option in ('--require-private', '--key-check', '--add-private'):
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), '--public', option], capture_output=True, text=True
+            )
+            self.assertNotEqual(result.returncode, 0, option)
+
+    def test_only_trusted_workflow_jobs_receive_the_key(self):
+        workflows = ROOT / '.github' / 'workflows'
+        for path in workflows.glob('*.yml'):
+            text = path.read_text()
+            self.assertNotIn('pull_request_target', text, path.name)
+            self.assertNotIn('workflow_run', text, path.name)
+        ci = (workflows / 'ci.yml').read_text()
+        jobs = ci.split('\n  privacy-maintainer:\n')
+        self.assertEqual(len(jobs), 2)
+        self.assertNotIn('secrets.', jobs[0])
+        maintainer = jobs[1].split('\n\n  ', 1)[0]
+        self.assertIn(
+            'github.event.pull_request.head.repo.full_name == github.repository', maintainer
+        )
+        self.assertIn('--require-private', maintainer)
+        self.assertNotIn('secrets.', jobs[1].split('\n\n  ', 1)[1])
+        release = (workflows / 'release.yml').read_text()
+        self.assertIn('--require-private', release)
+
+
 class Credentials(unittest.TestCase):
     def test_key_material_and_tokens(self):
         for line in (
             '-----BEGIN ' + 'OPENSSH PRIVATE KEY-----',
             'token=' + 'ghp_' + 'A' * 36,
             'AKIA' + 'B' * 16,
+            'eyJ' + 'a' * 12 + '.eyJ' + 'b' * 12 + '.' + 'c' * 12,
+            'https://hooks.' + 'slack.com/services/' + 'T0' * 12,
         ):
             self.assertTrue(any('credential' in f for f in rules(line, 'a.txt')), line)
         self.assertEqual(rules("SECRET = 'fixture-secret-not-real'", 'a.py'), [])

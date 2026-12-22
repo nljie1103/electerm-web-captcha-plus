@@ -7,7 +7,7 @@
 Add CAPTCHA, multi-factor authentication and access controls
 to a self-hosted Electerm Web without replacing its terminal or patching its authentication source.
 
-[![Version](https://img.shields.io/badge/version-v0.9.1-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.9.1)
+[![Version](https://img.shields.io/badge/version-v0.10.0-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.10.0)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -24,13 +24,14 @@ to a self-hosted Electerm Web without replacing its terminal or patching its aut
 | Feature | Description |
 |:---|:---|
 | CAPTCHA | Local character CAPTCHA, ALTCHA, embedded Tianai and commercial providers; all selected checks must pass |
+| Availability | Background health monitoring, automatic Tianai recovery and idle sleep; optional per-slot fallback character CAPTCHA (off by default; every other slot still required) |
 | MFA | Email OTP, TOTP, all/either mode and single-use recovery codes |
 | Access controls | Trusted IP sources, one-click Nginx repair (source and Docker), allowlist, temporary IP bans and global login pause |
 | Security console | Bilingual UI, unified saving, independent tests and reauthenticated hidden-field viewing |
 | Persistence | Encrypted credentials, audit, configuration rollback and TOTP replay protection |
 | Online updates | Stable release checks, optional host updater (a restricted root host agent on Docker hosts) and terminal fallback |
 | Lasting protection | Stays registered by default: in the deployment's own Compose file for Docker (survives panel rebuilds and image updates), checked before every start on source hosts; a host that would not enforce it does not start, never password-only |
-| Installer | Interactive menu: install, upgrade, components, reverse proxy repair, maintenance and uninstall for source hosts and standard official Docker Compose |
+| Installer | Interactive menu: install, upgrade, components, reverse proxy repair, maintenance and uninstall for source hosts and standard official Docker Compose; afterwards the `electerm-captcha` management command |
 
 The extension uses the official login extension API. It does not implement multi-user accounts or replace the terminal.
 
@@ -70,7 +71,7 @@ Stable versions are published through GitHub Releases. Before every release, Git
 After reviewing and trusting the [bootstrap script](bootstrap.sh), paste this single command in your server terminal (curl required):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.9.1/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.10.0/bootstrap.sh | bash
 ```
 
 The script fetches a pinned version and opens the installer menu. It first detects compatible source hosts and official Compose projects read-only (a unique match is selected directly) and shows the deployment, version, service state and components. Every change first shows one complete plan and asks **once**; nothing changes before you confirm.
@@ -82,6 +83,8 @@ The script fetches a pinned version and opens the installer menu. It first detec
 | 3 Reverse proxy repair | status, console repair authorization (expiring, single use), terminal repair, revoke |
 | 4 Maintenance & diagnostics | health check, logs, backups and rollback, authentication security check, language |
 | 5 Uninstall | type `UNINSTALL` to confirm |
+
+After installation, run `electerm-captcha` at any time to open the same menu, and `electerm-captcha help` for `status`, `doctor`, `logs`, `update`, `repair` and more; read-only commands work offline and without Electerm Web running. See [the management command](docs/install.md#the-electerm-captcha-management-command).
 
 Docker hosts administered as root (such as BT/aaPanel): online update and proxy repair run in a restricted root host agent; the container never gets the Docker socket. See the [installation guide](docs/install.md#docker-hosts-administered-as-root-btaapanel).
 

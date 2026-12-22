@@ -1,4 +1,5 @@
 import { isIP } from 'node:net'
+import { probeError, probeHttp, probeSignal } from './errors.js'
 
 const action = 'login'
 const validKey = key => typeof key === 'string' && key.length >= 10 && key.length <= 256 && !/[^A-Za-z0-9_-]/.test(key)
@@ -15,6 +16,25 @@ export function createTurnstile(env, request = globalThis.fetch) {
     || /^[123]x0{10,}/.test(sitekey) || /^[123]x0{10,}/.test(secret)) throw new TypeError('Invalid Turnstile configuration')
   return Object.freeze({
     publicConfig: Object.freeze({ provider: 'turnstile', sitekey, action }),
+    // Health: siteverify with a token that cannot be valid. A reachable,
+    // correctly configured service answers invalid-input-response.
+    async probe({ signal } = {}) {
+      try {
+        const response = await request('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+          method: 'POST',
+          body: new URLSearchParams({ secret, response: 'health-probe-invalid' }),
+          redirect: 'error',
+          signal: probeSignal(signal)
+        })
+        const http = probeHttp(response)
+        if (http) return http
+        if (!response.ok) return { result: 'inconclusive', code: 'http-' + response.status }
+        const errors = (await response.json())?.['error-codes'] || []
+        if (errors.includes('invalid-input-secret') || errors.includes('missing-input-secret')) return { result: 'config', code: 'secret' }
+        if (errors.includes('internal-error')) return { result: 'unavailable', code: 'internal-error' }
+        return errors.includes('invalid-input-response') ? { result: 'ok' } : { result: 'inconclusive', code: 'unexpected-answer' }
+      } catch (e) { return probeError(e) }
+    },
     async verify(proof, peerIp, challengeId, diagnose = () => {}) {
       const reject = (category, reason) => {
         // Fixed categories only. Never log a token, secret, raw response or IP.

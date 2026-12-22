@@ -26,12 +26,12 @@ console (settings/native.js) ▶ appExtend ─▶ settings/routes.js
 | Extension entry | `index.js` | Implements the host's `login` (`challenge`, `beforePassword`, `verify`, `clientFile`), `settings` and `appExtend` contracts; owns the active policy and swaps it atomically after a save. |
 | Host compatibility | `host-compat.js`, `scripts/manager/host_compat.py` | What the extension relies on in Electerm Web beyond its extension contract: the session cookie the management API binds to and the files that identify a compatible host. `test/host-compat.test.js` checks each item against every pinned host. |
 | Login engine | `login/` | `engine.js` composes `captcha.js` (one-time CAPTCHA challenges and receipts, per-client issuance limits) and `second-factor.js` (email OTP, TOTP with replay protection, recovery codes); `legacy-captcha.js` renders the local image and slider challenges and `smtp.js` sends mail. All state is in process memory. |
-| Providers | `captcha/` | One adapter per CAPTCHA type (`image`, `altcha`, `tianai`, `tencent`, `geetest`, `turnstile`, `hcaptcha`, `recaptcha`), each verifying on the server. |
+| Providers | `captcha/` | One adapter per CAPTCHA type (`image`, `altcha`, `tianai`, `tencent`, `geetest`, `turnstile`, `hcaptcha`, `recaptcha`), each verifying on the server. `health.js` and `health-probes.js` monitor their availability; `character-js.js` is the pure JavaScript fallback renderer; `errors.js` separates an unavailable provider from a rejected answer. |
 | Settings server | `settings/routes.js`, `settings/routes/`, `schema.js`, `validation.js`, `field-status.js`, `managed-settings.js`, `store.js`, `login-guard.js`, `ip-whitelist.js`, `updates.js`, `update-queue.js` | Authenticated management API under `/captcha-settings` (one module per route group sharing `routes/context.js`), the settings schema and its validation, what the console may learn about each field, the encrypted settings store, login guard (IP ban, global pause), trusted IP source and whitelist, release checks and the update request queue. |
 | Console UI | `settings/native-security.jsx`, `settings/console/`, `settings/*.jsx`, `settings/*.css` | React and Ant Design security console, built by esbuild into `settings/native.js`. `native-security.jsx` owns the draft, the shared password and every API request; each section (`console/sections/`) renders from `ConsoleContext`, and `console/save-rules.js` decides when a draft may be saved. Vendor SDK tests run in a separate sandboxed page (`isolated-test`). |
 | Login UI | `form.jsx`, `ui/` | Login form components, bundled into `form.js` and served through the host's `clientFile`. |
-| Tianai runtime | `runtime/`, `services/tianai/`, `assets/tianai/` | Starts the checksum-verified bundled JAR on loopback with an ephemeral port and a per-process token, stops it when idle; the SDK is served from fixed local assets. |
-| Installer | `bootstrap.sh`, `scripts/quick_install.py`, `scripts/install.py`, `scripts/manager/`, `scripts/manage-host.js` | One-command install, upgrade, status and uninstall for source hosts and official Docker Compose deployments, with staging, backups and rollback. `install.py` is the command line and runs every action in one order: read-only inspection (`manager/preflight.py` and the `assess` functions of `provision_updater` and `proxy_repair/terminal_setup`), one execution plan and one confirmation (`manager/consent.py`), execution, and a result list (`manager/report.py`). Code that performs a planned operation asks `consent.approved()` with the facts it is about to act on; an operation outside the accepted plan is not performed, and facts that differ from it stop the run. `quick_install.py` only finds the deployment and hands over to `install.py`. `manager/` also holds the shared host management (`common`, `host_env`, `host_compat`, `deploy`, `systemd`, `source_install`, `docker_install`) that provisioning, the update agent and proxy repair use. |
+| Tianai runtime | `runtime/`, `services/tianai/`, `assets/tianai/` | Starts the checksum-verified bundled JAR on loopback with an ephemeral port and a per-process token; one shared, budgeted start with warm-up, idle sleep that waits for outstanding challenges, crash recovery and keep-alive (see below). The SDK is served from fixed local assets. |
+| Installer | `bootstrap.sh`, `scripts/quick_install.py`, `scripts/install.py`, `scripts/manager/`, `scripts/manage-host.js` | One-command install, upgrade, status and uninstall for source hosts and official Docker Compose deployments, with staging, backups and rollback. `install.py` is the command line and runs every action in one order: read-only inspection (`manager/preflight.py` and the `assess` functions of `provision_updater` and `proxy_repair/terminal_setup`), one execution plan and one confirmation (`manager/consent.py`), execution, and a result list (`manager/report.py`). Code that performs a planned operation asks `consent.approved()` with the facts it is about to act on; an operation outside the accepted plan is not performed, and facts that differ from it stop the run. `quick_install.py` only finds the deployment and hands over to `install.py`. `manage_cli.py` is the persistent `electerm-captcha` command (launcher and records in `manager/command.py`); it reuses the menu (`tui.py`) and `install.py`, and runs installs and upgrades from an installed copy through an exact release downloaded by `manager/release.py`. `manager/` also holds the shared host management (`common`, `host_env`, `host_compat`, `deploy`, `systemd`, `source_install`, `docker_install`) that provisioning, the update agent and proxy repair use. |
 | Host jobs | `scripts/update-agent.py`, `scripts/provision_updater.py`, `scripts/job_errors.py` | The opt-in update agent (a systemd service running as the deployment user) processes online updates and proxy repairs requested from the console. |
 | Proxy repair | `scripts/proxy_repair/`, `scripts/proxy-root.py`, `scripts/proxy_config.py`, `scripts/proxy_web.py` | Detects the Nginx site in front of the host, authorizes and runs the root helper, and edits the host `.env`. `proxy_repair/` holds the deployment-user side: `root_helper` (installed helper files, digests, calls), `repair_plan`, `nginx_route` (the HTTPS site and the running Nginx master), `sudo_rule`, `terminal_setup` (assessing and applying authorization, repair and migration), `web_job` (web repair job, journal, recovery, revoke) and `env_file`. `proxy-root.py` with `proxy_config.py` is the root helper itself; both sides identify the Nginx master the same way (`proxy_config.select_master`: the unit's main process, or for a unit without one the only root master in its control group; when the BT/aaPanel panel restarted Nginx outside the unit, `proxy_config.panel_master` identifies that master by its binary's identity, namespaces, compiled configuration and ownership). `proxy_web.py` only keeps the names that update agents of v0.7.5 and earlier import after an online update. |
 | Tooling | `tools/`, `.github/` | Lint tooling (`tools/lint/`) and test-only packages (`tools/test/`) with their own lockfiles, kept out of host installations. Release consistency, license and required-check verification, CI, CodeQL, the release workflow and the disposable integration harness. Historical Electerm Web Plus synchronization tools are archived in `tools/legacy/` and are never run against the tree. |
@@ -56,6 +56,60 @@ console (settings/native.js) ▶ appExtend ─▶ settings/routes.js
    atomically; outstanding challenges, receipts and pending second steps from
    the old policy become invalid. Existing host sessions are not revoked,
    because the host owns them (see [host-extension-api.md](host-extension-api.md)).
+
+## Availability and fallback
+
+`captcha/health.js` keeps one state per enabled provider (UNKNOWN, HEALTHY,
+SLEEPING, STARTING, DEGRADED, UNAVAILABLE, RECOVERING, CONFIG_ERROR) and per
+fallback renderer (`renderer:native`, `renderer:js`).
+
+- Only the monitor's probes change a state. Probes run on a timer (at most
+  two at a time, each with a timeout); a login request may only ask for an
+  earlier probe (`signal`, at least 10 s apart per provider). Wrong answers,
+  rejected tokens, refreshes and request fields never reach the monitor.
+- A probe result is ok, sleeping, starting, unavailable, config,
+  rate-limited or inconclusive. Unavailable while this process is overloaded
+  (event-loop p99 above 250 ms, load average above three times the CPUs,
+  issuance near its global budget) counts as inconclusive.
+- `failures` consecutive conclusive failures, then bounded recovery (Tianai
+  restarts, `attempts` per `cooldown` window), then UNAVAILABLE. An outage
+  stays confirmed through RECOVERING until `successes` consecutive healthy
+  probes (hysteresis).
+- Commercial providers are probed only when failover is authorized, at most
+  every 5 minutes; Tencent and GeeTest have no health signal and stay UNKNOWN.
+
+`login/captcha.js` decides failover per requirement when it issues a
+challenge, from `health.failoverActive(provider)` alone (monitored, authorized,
+confirmed). A replaced requirement keeps its key and gets its own character
+challenge (answer, ID, deadline) from the first healthy renderer, native then
+pure JavaScript; none means the challenge is refused (fail closed). The
+server records which method serves each key (`entry.effective`), and
+verification uses only that record. A provider that cannot answer during
+verification yields 503 `captcha-unavailable`, never a rejected answer.
+
+## The managed Tianai runtime
+
+`runtime/managed-tianai.js` is a small state machine: sleeping, starting,
+running, stopping, error, disabled. `ensure()` shares one start between all
+callers; a start is budgeted (5 per 10 minutes), backs off for 3 s after a
+failure, and is ready only after the process reports its port, passes
+`/health` and generated one challenge of each configured type, all within a
+45 s budget. The Java path is found once (with a 20 s `java -version`
+timeout) and the JAR checksum is verified asynchronously. With idle sleep on,
+the process stops after the idle time, but never while a call is running or a
+challenge it issued may still be verified (Java keeps challenges for 120 s).
+With sleep off, an unexpected exit is restarted with growing delays. A
+challenge whose process exited is reported as `state-lost` (unavailable), not
+as a wrong answer. `probe()` never wakes the service.
+
+## The management command
+
+`scripts/manage_cli.py` is the persistent `electerm-captcha` command; its
+launcher and deployment records are managed by `manager/command.py`. It
+reuses the menu (`tui.py`) and `install.py`; run from an installed copy,
+installs and upgrades go through an exact release downloaded by
+`manager/release.py`. Read-only commands change nothing; changes keep the
+installer's one plan and confirmation.
 
 ## Data
 
