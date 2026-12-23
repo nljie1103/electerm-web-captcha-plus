@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createLoginMfa } from '../login/engine.js'
+import { functionalLimits } from './limits-env.js'
 
 const req = body => ({ body, socket: { remoteAddress: '192.0.2.10' }, headers: { origin: 'https://example.test' } })
 const generate = async (mfa) => {
@@ -21,7 +22,7 @@ test('all eight providers are verified before login; only complete batch issues 
       return true
     }
   }]))
-  const mfa = createLoginMfa({ ENABLE_AUTH: '1', CAPTCHA_TYPE: 'image,altcha,tianai,tencent,geetest,turnstile,hcaptcha,recaptcha' }, {
+  const mfa = createLoginMfa({ ...functionalLimits, ENABLE_AUTH: '1', CAPTCHA_TYPE: 'image,altcha,tianai,tencent,geetest,turnstile,hcaptcha,recaptcha' }, {
     characterFactory: async () => ({ answer: 'ABCD2', publicData: { type: 'image' } }),
     altchaProvider: { generate: async () => ({}), verify: async () => {
       calls.push('altcha')
@@ -59,7 +60,7 @@ test('all eight providers are verified before login; only complete batch issues 
 
 test('wrong Tianai proof fails immediately and invalidates batch without granting receipt', async () => {
   let calls = 0
-  const mfa = createLoginMfa({ ENABLE_AUTH: '1', CAPTCHA_TYPE: 'tianai' }, {
+  const mfa = createLoginMfa({ ...functionalLimits, ENABLE_AUTH: '1', CAPTCHA_TYPE: 'tianai' }, {
     tianaiProvider: { generate: async () => ({ id: 'fixture', data: {} }), verify: async () => {
       calls++
       return false
@@ -77,7 +78,7 @@ test('parallel submissions and unrecognized parts cannot issue extra receipts; o
   const gate = new Promise((resolve) => {
     release = resolve
   })
-  const mfa = createLoginMfa({ ENABLE_AUTH: '1', CAPTCHA_TYPE: 'altcha' }, {
+  const mfa = createLoginMfa({ ...functionalLimits, ENABLE_AUTH: '1', CAPTCHA_TYPE: 'altcha' }, {
     altchaProvider: { generate: async () => ({}), verify: async () => {
       await gate
       return true
@@ -99,7 +100,7 @@ test('parallel submissions and unrecognized parts cannot issue extra receipts; o
 
 test('cloud-only waiting widgets do not consume the two-minute verification window until first proof', async () => {
   let checked = 0
-  const mfa = createLoginMfa({ ENABLE_AUTH: '1', CAPTCHA_TYPE: 'recaptcha' }, {
+  const mfa = createLoginMfa({ ...functionalLimits, ENABLE_AUTH: '1', CAPTCHA_TYPE: 'recaptcha' }, {
     cloudProvider: { publicConfig: { sitekey: 'fixture' }, verify: async () => {
       checked++
       return true
@@ -145,7 +146,7 @@ test('mixed cloud and local CAPTCHA retains the real local challenge expiry', as
   const now = originalNow()
   Date.now = () => now
   try {
-    const mfa = createLoginMfa({ ENABLE_AUTH: '1', CAPTCHA_TYPE: 'image,recaptcha' }, {
+    const mfa = createLoginMfa({ ...functionalLimits, ENABLE_AUTH: '1', CAPTCHA_TYPE: 'image,recaptcha' }, {
       characterFactory: async () => ({ answer: 'ABCD2', publicData: { type: 'image' } }),
       cloudProviders: { recaptcha: { publicConfig: {}, verify: async () => true } }
     })
@@ -165,7 +166,7 @@ test('mixed cloud and local CAPTCHA retains the real local challenge expiry', as
 test('browser combination preserves verified parts across an independent failure and retry', async () => {
   let renders = 0
   const calls = []
-  const mfa = createLoginMfa({ ENABLE_AUTH: '1', CAPTCHA_TYPE: 'hcaptcha,image,recaptcha' }, {
+  const mfa = createLoginMfa({ ...functionalLimits, ENABLE_AUTH: '1', CAPTCHA_TYPE: 'hcaptcha,image,recaptcha' }, {
     characterFactory: async () => {
       renders++
       return { answer: 'ABCD2', publicData: { type: 'image', image: 'fixture-' + renders } }
@@ -215,7 +216,7 @@ test('browser combination preserves verified parts across an independent failure
 })
 
 test('automatic Turnstile success and local expiry do not expire other waiting widgets', async () => {
-  const mfa = createLoginMfa({ ENABLE_AUTH: '1', CAPTCHA_TYPE: 'turnstile,image,recaptcha' }, {
+  const mfa = createLoginMfa({ ...functionalLimits, ENABLE_AUTH: '1', CAPTCHA_TYPE: 'turnstile,image,recaptcha' }, {
     characterFactory: async () => ({ answer: 'ABCD2', publicData: { type: 'image' } }),
     cloudProviders: {
       turnstile: { publicConfig: {}, verify: async () => true },
@@ -270,7 +271,7 @@ test('automatic Turnstile success and local expiry do not expire other waiting w
 
 test('Tianai all-required waiting parts start independently after long idle', async () => {
   const generated = []
-  const mfa = createLoginMfa({ ENABLE_AUTH: '1', CAPTCHA_TYPE: 'tianai,recaptcha', TIANAI_TYPE: 'SLIDER,ROTATE', TIANAI_MODE: 'all' }, {
+  const mfa = createLoginMfa({ ...functionalLimits, ENABLE_AUTH: '1', CAPTCHA_TYPE: 'tianai,recaptcha', TIANAI_TYPE: 'SLIDER,ROTATE', TIANAI_MODE: 'all' }, {
     tianaiProvider: { generate: async (subtype) => {
       generated.push(subtype)
       return { id: subtype, data: { type: subtype } }
@@ -307,7 +308,7 @@ test('Tianai all-required waiting parts start independently after long idle', as
 
 test('refresh discards ALTCHA, Tianai and commercial verification receipts and partial progress', async () => {
   for (const type of ['altcha', 'tianai', 'recaptcha', 'recaptcha,altcha']) {
-    const mfa = createLoginMfa({ ENABLE_AUTH: '1', CAPTCHA_TYPE: type }, {
+    const mfa = createLoginMfa({ ...functionalLimits, ENABLE_AUTH: '1', CAPTCHA_TYPE: type }, {
       altchaProvider: { generate: async () => ({}), verify: async () => true },
       tianaiProvider: { generate: async () => ({ id: 'fixture', data: { type: 'SLIDER' } }), verify: async () => true },
       cloudProviders: { recaptcha: { publicConfig: {}, verify: async () => true } }
@@ -345,7 +346,7 @@ test('cloud providers receive the verified client address, not the proxy peer', 
   // Behind a trusted proxy the TCP peer is the proxy; clientKey resolves the
   // visitor the proxy vouched for.
   const verified = new Map([['127.0.0.1', '203.0.113.24']])
-  const mfa = createLoginMfa({ ENABLE_AUTH: '1', CAPTCHA_TYPE: 'turnstile,hcaptcha' }, {
+  const mfa = createLoginMfa({ ...functionalLimits, ENABLE_AUTH: '1', CAPTCHA_TYPE: 'turnstile,hcaptcha' }, {
     cloudProviders: cloud,
     clientKey: r => verified.get(r.socket.remoteAddress) || r.socket.remoteAddress
   })

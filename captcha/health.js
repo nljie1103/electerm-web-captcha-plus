@@ -53,17 +53,26 @@ export function createOverloadDetector() {
     if (now - last.at < 1000) return last.value
     const p99 = delay.percentile(99) / 1e6
     delay.reset()
-    last = { at: now, value: p99 > 250 || loadavg()[0] > Math.max(1, cpus().length) * 3 }
+    last = { at: now, p99, value: p99 > 250 || loadavg()[0] > Math.max(1, cpus().length) * 3 }
     return last.value
-  }, { stop: () => delay.disable() })
+  }, {
+    stop: () => delay.disable(),
+    // The event loop's p99 delay (ms) over about the last second.
+    delayMs() {
+      if (Date.now() - last.at >= 1000) this()
+      return last.p99 || 0
+    }
+  })
 }
 
 /**
  * providers(): [{ id, probe({ timeoutMs, signal }) -> { result, code }, recover?(), commercial? }]
  * policy(): healthPolicy of the active settings. audit(event, detail): bounded audit sink.
  * pressure(): true while login issuance is saturated (treated as overload).
+ * admit(): the probes' own protected budget (limits/engine.js health()); a
+ * release function, or null to skip this probe until a later tick.
  */
-export function createHealthMonitor({ providers, policy, audit = () => {}, overloaded = () => false, pressure = () => false, now = Date.now, timers = { setInterval, clearInterval } } = {}) {
+export function createHealthMonitor({ providers, policy, audit = () => {}, overloaded = () => false, pressure = () => false, admit = () => () => {}, now = Date.now, timers = { setInterval, clearInterval } } = {}) {
   const status = new Map()
   const noted = new Map()
   let running = 0
@@ -140,7 +149,7 @@ export function createHealthMonitor({ providers, policy, audit = () => {}, overl
     if (s.failures < p.failures && s.state !== 'UNAVAILABLE') return move(id, s, 'DEGRADED', code)
     return 'confirm'
   }
-  async function check(provider, p) {
+  async function check(provider, p, release) {
     const s = entry(provider.id)
     s.inflight = true
     running++
@@ -166,6 +175,7 @@ export function createHealthMonitor({ providers, policy, audit = () => {}, overl
         if (!(await recover(provider.id, s, provider, p))) move(provider.id, s, 'UNAVAILABLE', outcome.code)
       }
     } finally {
+      release()
       s.inflight = false
       running--
       const interval = provider.commercial ? Math.max(p.intervalMs, 300_000) : p.intervalMs
@@ -196,7 +206,10 @@ export function createHealthMonitor({ providers, policy, audit = () => {}, overl
         continue
       }
       if (s.inflight || s.nextAt > now() || running >= maxConcurrent) continue
-      jobs.push(check(provider, p))
+      // A probe refused by its budget is not a provider failure: it waits.
+      const release = admit()
+      if (!release) continue
+      jobs.push(check(provider, p, release))
     }
     return Promise.all(jobs)
   }

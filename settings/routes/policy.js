@@ -3,6 +3,7 @@
 import QRCode from 'qrcode'
 import { Secret } from 'otpauth'
 import { enabled, route } from './context.js'
+import { limitWarnings } from '../../limits/policy.js'
 import { logFailure } from '../../failure-log.js'
 import { createTotp } from '../../login/totp.js'
 import { smtpFailure } from '../../login/smtp.js'
@@ -15,6 +16,11 @@ export function mountPolicy(app, ctx) {
   // only (no keys, tokens, answers or addresses).
   app.get(route + '/api/health', ...protect, (req, res) => {
     res.json(runtime.health?.() || { policy: null, providers: {}, tianai: null })
+  })
+  // Rate limiting and resource protection: limits, use, concurrency and
+  // rejection counts with fixed reasons; never an address or a session.
+  app.get(route + '/api/limits', ...protect, (req, res) => {
+    res.json(runtime.limits?.() || null)
   })
   app.get(route + '/api', ...protect, (req, res) => {
     let store
@@ -55,7 +61,7 @@ export function mountPolicy(app, ctx) {
     try {
       store = open()
       const { before, effective } = candidate(store, req.body)
-      res.json({ valid: true, emailConfirmation: needsEmailEnrollment(before, effective), totpConfirmation: enabled(effective.ENABLE_TOTP) && (!enabled(before.ENABLE_TOTP) || before.TOTP_SECRET !== effective.TOTP_SECRET) })
+      res.json({ valid: true, limitWarnings: limitWarnings(effective), emailConfirmation: needsEmailEnrollment(before, effective), totpConfirmation: enabled(effective.ENABLE_TOTP) && (!enabled(before.ENABLE_TOTP) || before.TOTP_SECRET !== effective.TOTP_SECRET) })
     } catch (e) { failed(res, e) } finally {
       store?.close()
     }

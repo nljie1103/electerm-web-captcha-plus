@@ -10,7 +10,10 @@ export function loginServiceError(code) {
   const messages = {
     'email-unavailable': 'emailUnavailable',
     'audit-unavailable': 'auditUnavailable',
-    'extension-unavailable': 'extensionUnavailable'
+    'extension-unavailable': 'extensionUnavailable',
+    // The rate limiting engine's bounded queue is full or the server is
+    // overloaded (limits/outcomes.js).
+    'server-busy': 'serverBusy'
   }
   return Object.hasOwn(messages, code) ? messages[code] : 'serviceUnavailable'
 }

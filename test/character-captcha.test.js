@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { generateCharacterCaptcha, verifyCharacterCaptcha } from '../captcha/character.js'
 import { createLoginMfa } from '../login/engine.js'
+import { functionalLimits } from './limits-env.js'
 
 test('character CAPTCHA uses real pinned PNG renderer and only exposes image data', async () => {
   for (let i = 0; i < 20; i++) {
@@ -21,7 +22,7 @@ test('character CAPTCHA uses real pinned PNG renderer and only exposes image dat
 })
 
 test('character CAPTCHA challenges expire, bind peer and origin, and are consumed on any attempt', async () => {
-  const mfa = createLoginMfa({ ENABLE_AUTH: '1', CAPTCHA_TYPE: 'image' }, {
+  const mfa = createLoginMfa({ ...functionalLimits, ENABLE_AUTH: '1', CAPTCHA_TYPE: 'image' }, {
     characterFactory: async () => ({ answer: 'ABCD2', publicData: { type: 'image', image: 'fixture' } })
   })
   const req = (body = {}, ip = '127.0.0.1', origin = 'http://localhost') => ({ body, socket: { remoteAddress: ip }, headers: { origin } })
@@ -47,7 +48,7 @@ test('character CAPTCHA challenges expire, bind peer and origin, and are consume
 
 test('character and ALTCHA must both pass; image validation runs before expensive verification', async () => {
   let calls = 0
-  const mfa = createLoginMfa({ ENABLE_AUTH: '1', CAPTCHA_TYPE: 'altcha,image' }, {
+  const mfa = createLoginMfa({ ...functionalLimits, ENABLE_AUTH: '1', CAPTCHA_TYPE: 'altcha,image' }, {
     characterFactory: async () => ({ answer: 'ABCD2', publicData: { type: 'image', image: 'fixture' } }),
     altchaProvider: { generate: async () => ({ signature: 'fixture' }), verify: async (c, p) => {
       calls++

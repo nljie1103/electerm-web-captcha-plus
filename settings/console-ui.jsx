@@ -5,6 +5,7 @@ const paths = {
   overview: <><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></>,
   captcha: <><path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z" /><path d="m9 12 2 2 4-4" /></>,
   mfa: <><rect x="5" y="10" width="14" height="11" rx="2" /><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 4v3" /></>,
+  limits: <><path d="M4 18a8 8 0 1 1 16 0" /><path d="m12 18 4-6" /><path d="M8 18h.01M16 18h.01" /></>,
   network: <><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a15 15 0 0 1 0 18 15 15 0 0 1 0-18Z" /></>,
   audit: <><rect x="5" y="3" width="14" height="18" rx="2" /><path d="M9 8h6M9 12h6M9 16h4" /></>,
   arrow: <><path d="M5 12h14m-6-6 6 6-6 6" /></>,
@@ -23,6 +24,7 @@ export const sections = [
   ['captcha', 'CAPTCHA', '人机验证', 'Configure and test verification providers', '配置并测试验证码平台'],
   ['mfa', 'Two-factor authentication', '二次验证', 'Manage email, authenticator and recovery codes', '管理邮箱、身份验证器与恢复码'],
   ['network', 'Access protection', '访问防护', 'Manage trusted IP addresses and login limits', '管理可信 IP 与登录失败限制'],
+  ['limits', 'Rate Limiting & Resource Protection', '限流与资源保护', 'Limit request rates and protect server resources', '限制请求频率，保护服务器资源'],
   ['audit', 'Audit & recovery', '审计与恢复', 'Review security events and restore previous settings', '查看安全事件与恢复历史配置'],
   ['deployment', 'Deployment', '部署环境', 'Inspect host settings and runtime status', '查看主机配置与运行状态'],
   ['update', 'Online update', '在线更新', 'Check official extension releases', '检查扩展正式版本']
@@ -48,7 +50,8 @@ export function Overview({ data, t, navigate }) {
           [t('Email verification', '邮箱验证'), policy.ENABLE_EMAIL_2FA === '1'],
           [t('Authenticator (TOTP)', '身份验证器（TOTP）'), policy.ENABLE_TOTP === '1'],
           [t('IP temporary ban', '单 IP 临时封禁'), policy.ENABLE_LOGIN_IP_BAN === '1'],
-          [t('Global login pause', '全局暂停登录'), policy.ENABLE_LOGIN_GLOBAL_PAUSE === '1']
+          [t('Global login pause', '全局暂停登录'), policy.ENABLE_LOGIN_GLOBAL_PAUSE === '1'],
+          [t('Rate limiting', '限流'), policy.RATE_LIMIT_ENABLED !== '0']
         ].map(([label, on]) => <div className="console-policy-row" key={label}><span>{label}</span><span className={'console-status ' + (on ? 'on' : '')}>{on ? t('Enabled', '已启用') : t('Off', '未启用')}</span></div>)}
         <div className="console-policy-row"><span>{t('Unused recovery codes', '未使用恢复码')}</span><strong>{data.recoveryCount}</strong></div>
       </section>

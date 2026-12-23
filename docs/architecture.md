@@ -13,6 +13,7 @@ boundaries, the main flows, where data lives and the privilege model.
 Browser                    Electerm Web host (Node.js)              Server
 ───────                    ───────────────────────────              ──────
 login form (form.js) ───▶  login hooks ──▶ index.js ─▶ login/engine.js
+                                                     ├─ limits/*         (admission before any work)
                                                      ├─ captcha/*        ─▶ vendor APIs
                                                      └─ runtime/*        ─▶ Tianai JAR (loopback)
 console (settings/native.js) ▶ appExtend ─▶ settings/routes.js
@@ -26,6 +27,7 @@ console (settings/native.js) ▶ appExtend ─▶ settings/routes.js
 | Extension entry | `index.js` | Implements the host's `login` (`challenge`, `beforePassword`, `verify`, `clientFile`), `settings` and `appExtend` contracts; owns the active policy and swaps it atomically after a save. |
 | Host compatibility | `host-compat.js`, `scripts/manager/host_compat.py` | What the extension relies on in Electerm Web beyond its extension contract: the session cookie the management API binds to and the files that identify a compatible host. `test/host-compat.test.js` checks each item against every pinned host. |
 | Login engine | `login/` | `engine.js` composes `captcha.js` (one-time CAPTCHA challenges and receipts, per-client issuance limits) and `second-factor.js` (email OTP, TOTP with replay protection, recovery codes); `legacy-captcha.js` renders the local image and slider challenges and `smtp.js` sends mail. All state is in process memory. |
+| Rate limiting | `limits/` | One protection engine (`engine.js`, created once per process in `index.js`) used by every protected path: CAPTCHA issuance, regeneration and verification, sign-in, MFA, recovery codes, email and health probes. `catalog.js` lists every limit with its default, range and the mandatory ceilings that stay on when rate limiting is switched off; `window.js` holds bounded sliding windows, `gate.js` concurrency with bounded FIFO queues, `identity.js` the client, IPv6-prefix and session keys, `policy.js` validation, `outcomes.js` the 429 and 503 answers, `stats.js` aggregate counters and `status-file.js` the file read by `electerm-captcha limits`. See [rate-limiting.md](rate-limiting.md). |
 | Providers | `captcha/` | One adapter per CAPTCHA type (`image`, `altcha`, `tianai`, `tencent`, `geetest`, `turnstile`, `hcaptcha`, `recaptcha`), each verifying on the server. `health.js` and `health-probes.js` monitor their availability; `character-js.js` is the pure JavaScript fallback renderer; `errors.js` separates an unavailable provider from a rejected answer. |
 | Settings server | `settings/routes.js`, `settings/routes/`, `schema.js`, `validation.js`, `field-status.js`, `managed-settings.js`, `store.js`, `login-guard.js`, `ip-whitelist.js`, `updates.js`, `update-queue.js` | Authenticated management API under `/captcha-settings` (one module per route group sharing `routes/context.js`), the settings schema and its validation, what the console may learn about each field, the encrypted settings store, login guard (IP ban, global pause), trusted IP source and whitelist, release checks and the update request queue. |
 | Console UI | `settings/native-security.jsx`, `settings/console/`, `settings/*.jsx`, `settings/*.css` | React and Ant Design security console, built by esbuild into `settings/native.js`. `native-security.jsx` owns the draft, the shared password and every API request; each section (`console/sections/`) renders from `ConsoleContext`, and `console/save-rules.js` decides when a draft may be saved. Vendor SDK tests run in a separate sandboxed page (`isolated-test`). |
@@ -42,7 +44,9 @@ console (settings/native.js) ▶ appExtend ─▶ settings/routes.js
    part is generated on the server and bound to the browser cookie and the
    TCP peer; a verified part yields a one-time receipt.
 2. `beforePassword` applies the login guard (temporary IP ban, global pause),
-   then requires every configured part to have a valid, unused receipt. Only
+   and the sign-in rate limits (per client, global, concurrency and the
+   per-account backoff; a refusal answers 429 with `Retry-After`), then
+   requires every configured part to have a valid, unused receipt. Only
    then does the host check the password. A request refused at that point
    counts toward its address's ban but not toward the global pause, which an
    allowlisted address is not held by (docs/install.md, Login protection).
@@ -120,14 +124,17 @@ launcher and deployment records are managed by `manager/command.py`. It
 reuses the menu (`tui.py`) and `install.py`; run from an installed copy,
 installs and upgrades go through an exact release downloaded by
 `manager/release.py`. Read-only commands change nothing; changes keep the
-installer's one plan and confirmation.
+installer's one plan and confirmation. `electerm-captcha limits` reads the
+status file the protection engine writes (`limits-status.json` in the
+settings directory, mode 0600, no client addresses).
 
 ## Data
 
 | Data | Location | Protection |
 |:---|:---|:---|
 | Policy, encrypted credentials, audit log, recovery-code digests, used TOTP steps | `settings.sqlite` in the settings directory (default `DB_PATH/captcha-plus`) | Directory 0700; secret fields AES-256-GCM with `settings.key`; never returned by ordinary API calls |
-| Challenges, receipts, rate limits | Process memory | Expire; a restart invalidates them |
+| Challenges, receipts, rate-limit counters | Process memory, bounded (8192 tracked clients, 4096 sessions) | Expire; a restart clears them (docs/rate-limiting.md) |
+| Rate-limit status (`limits-status.json`) | Settings directory | 0600; counts and limits only, never an address |
 | Server failure log (`failure-log.js`) | The host process's standard error (systemd journal or container log) | One line per area and fixed code with the error's class and system code (`EACCES`, `ECONNREFUSED`), never its message or any value; repeats within a minute are counted, not printed |
 | Update and repair requests and status | `online-update/` in the settings directory | Private files exchanged with the update agent; the agent never executes paths or commands from them |
 | Repair plan | Root-owned plan file written once with administrator consent | Read only by the root helper |
@@ -234,5 +241,7 @@ mocked system calls, a real Chromium with stubbed vendor SDKs, the real Java
 Tianai service, and real systemd, sudo, Nginx and Docker scenarios in
 disposable containers. One of them, `login-limiter`, records how the official
 host's own login backoff behaves behind Nginx (a known limitation, not a
-behaviour of this extension). See [AGENTS.md](../AGENTS.md) for the release
+behaviour of this extension) and checks the extension's own per-client
+sign-in limit there. `test/limits.test.js` covers the engine (tests D44–D52,
+including 1000 simultaneous identities). See [AGENTS.md](../AGENTS.md) for the release
 gate.

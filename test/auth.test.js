@@ -11,6 +11,7 @@ import { makeCaptcha } from '../login/legacy-captcha.js'
 import { TOTP, Secret } from 'otpauth'
 import { host } from './host.js'
 import { createExtension } from '../index.js'
+import { functionalLimits } from './limits-env.js'
 
 const requireHost = createRequire(join(host, 'package.json'))
 const express = requireHost('express')
@@ -18,7 +19,7 @@ const expressWs = requireHost('express-ws')
 const WebSocket = requireHost('ws')
 const { createBrowserAuth } = await import(pathToFileURL(join(host, 'src/app/lib/browser-auth.js')))
 
-const env = { ENABLE_AUTH: '1', HOST: '127.0.0.1', PORT: '5577', SERVER_PASS: '1', PUBLIC_ORIGIN: 'https://terminal.example' }
+const env = { ...functionalLimits, ENABLE_AUTH: '1', HOST: '127.0.0.1', PORT: '5577', SERVER_PASS: '1', PUBLIC_ORIGIN: 'https://terminal.example' }
 
 async function fixture(t, options, overrides) {
   const app = express()

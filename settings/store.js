@@ -9,7 +9,7 @@ const recoveryDigest = (secret, code) => createHash('sha256').update(JSON.string
 const validRecoveryCode = code => typeof code === 'string' && code.length === 32 && !/[^a-f0-9]/.test(code)
 
 const healthEvent = /^captcha-(?:provider-unavailable|provider-restored|provider-config-error|recovery-attempt|recovery-failed|failover-active|fallback-js-active|fallback-failed):(?:tianai|image|slider|altcha|turnstile|hcaptcha|recaptcha|tencent|geetest|renderer:native|renderer:js)$/
-const auditEvents = new Set(['captcha-failover-enabled', 'captcha-failover-disabled', 'settings-save', 'settings-restore', 'recovery-generate', 'recovery-use', 'login-success', 'login-whitelist-success', 'login-failure', 'login-ip-ban', 'login-global-pause', 'logout', 'smtp-test-start', 'smtp-test-success', 'smtp-test-failure', 'provider-secret-reveal', 'deployment-field-reveal', 'credential-field-reveal', 'email-enrollment-send', 'email-enrollment-verified'])
+const auditEvents = new Set(['captcha-failover-enabled', 'captcha-failover-disabled', 'settings-save', 'settings-restore', 'recovery-generate', 'recovery-use', 'login-success', 'login-whitelist-success', 'login-failure', 'login-ip-ban', 'login-global-pause', 'logout', 'smtp-test-start', 'smtp-test-success', 'smtp-test-failure', 'provider-secret-reveal', 'deployment-field-reveal', 'credential-field-reveal', 'email-enrollment-send', 'email-enrollment-verified', 'rate-limit-engaged', 'resource-overload'])
 const maxAuditEntries = 10000
 const aad = Buffer.from('electerm-web-captcha-plus/security-settings/v1')
 function privatePath(path, directory = false) {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createRecaptcha } from '../captcha/recaptcha.js'
 import { createLoginMfa } from '../login/engine.js'
 import { parseCaptchaTypes } from '../captcha/types.js'
+import { functionalLimits } from './limits-env.js'
 
 const config = {
   RECAPTCHA_PROJECT_ID: 'fixture-project',
@@ -56,13 +57,13 @@ test('reCAPTCHA startup validation and new combined policy', () => {
   for (const patch of [{ RECAPTCHA_PROJECT_ID: '../x' }, { RECAPTCHA_HOSTNAME: 'https://login.example.com' }, { RECAPTCHA_MIN_SCORE: '0' }, { RECAPTCHA_API_KEY: '' }, { RECAPTCHA_SITE_KEY: '6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI' }]) {
     assert.throws(() => createRecaptcha({ ...config, ...patch }), /Invalid reCAPTCHA/)
   }
-  assert.throws(() => createLoginMfa({ ENABLE_AUTH: '1', CAPTCHA_TYPE: 'recaptcha' }), /Invalid reCAPTCHA/)
+  assert.throws(() => createLoginMfa({ ...functionalLimits, ENABLE_AUTH: '1', CAPTCHA_TYPE: 'recaptcha' }), /Invalid reCAPTCHA/)
   assert.deepEqual(parseCaptchaTypes('image,altcha,tianai,tencent,geetest,turnstile,hcaptcha,recaptcha'), ['image', 'altcha', 'tianai', 'tencent', 'geetest', 'turnstile', 'hcaptcha', 'recaptcha'])
 })
 
 test('reCAPTCHA challenge is bound to login and consumed once', async () => {
   const provider = createRecaptcha(config, async () => response(valid))
-  const mfa = createLoginMfa({ ENABLE_AUTH: '1', CAPTCHA_TYPE: 'recaptcha' }, { cloudProvider: provider })
+  const mfa = createLoginMfa({ ...functionalLimits, ENABLE_AUTH: '1', CAPTCHA_TYPE: 'recaptcha' }, { cloudProvider: provider })
   const req = body => ({ body, socket: { remoteAddress: '127.0.0.1' }, headers: { origin: 'http://localhost' } })
   const generate = async () => {
     let challenge

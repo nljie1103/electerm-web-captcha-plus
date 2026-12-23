@@ -189,9 +189,14 @@ limits:
   Simplified Chinese:
   - Subject `vX.Y.Z 中文变更摘要`: the version first with nothing before it,
     one space, then a concise and accurate Chinese summary of the release,
-    for example `v0.11.0 天爱环境评估与运行时安全加固`. No prefix word such as
-    `更新`, `修复`, `Fix` or `Release`, no version at the end, no English
-    title, no generic subject.
+    for example `v0.11.0 天爱环境评估与运行时安全加固`,
+    `v0.13.0 更新仓库结构与代码清理` or `v0.13.0 修复安全漏洞与逻辑缺陷`. The
+    summary may itself start with `更新` or `修复`. Never put the version at
+    the end (the form `更新 xxx vX.Y.Z` or `修复 xxx vX.Y.Z` is not allowed for
+    any new commit), nothing before the version, no English prefix such as
+    `Fix` or `Release`, no English title, no generic subject. This
+    version-first format is mandatory for every future commit (owner's rule,
+    2026-12-23).
   - Body: a blank line, then a short Chinese body (at most eight lines)
     containing the line `完整说明见 .github/releases/vX.Y.Z.md。`; the details
     belong in the release notes.

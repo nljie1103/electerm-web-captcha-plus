@@ -37,7 +37,10 @@ export function createForm(host) {
             return 'tooManyAttempts'
           }
           if (r.status === 401) return detail?.error === 'mfa-expired' ? 'mfaExpired' : body.challengeId ? 'incorrectMfa' : 'incorrectPassword'
-          if (r.status === 503) return loginServiceError(detail?.error)
+          if (r.status === 503) {
+            if (detail?.error === 'server-busy') retryAfter.current = Math.max(1, Math.min(3600, Number(r.headers.get('Retry-After')) || 5))
+            return loginServiceError(detail?.error)
+          }
           return 'loginFailed'
         }
         pendingPassword.current = ''
@@ -101,9 +104,10 @@ export function createForm(host) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ browser: true, refresh: true })
         })
-        if (response.status === 429) {
-          setRetryAt(Date.now() + Math.max(1, Math.min(60, Number(response.headers.get('Retry-After')) || 60)) * 1000)
-          setCaptchaError('captchaRateLimited')
+        const busy = response.status === 503 && (await response.clone().json().catch(() => null))?.error === 'server-busy'
+        if (response.status === 429 || busy) {
+          setRetryAt(Date.now() + Math.max(1, Math.min(3600, Number(response.headers.get('Retry-After')) || 60)) * 1000)
+          setCaptchaError(busy ? 'serverBusy' : 'captchaRateLimited')
           setCaptchaLoadFailed(true)
           return
         }

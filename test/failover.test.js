@@ -8,6 +8,8 @@ import { healthProviders, rendererSelfTest } from '../captcha/health-probes.js'
 import { generateCharacterCaptchaJs } from '../captcha/character-js.js'
 import { ProviderUnavailable } from '../captcha/errors.js'
 import { createLoginMfa } from '../login/engine.js'
+import { functionalLimits } from './limits-env.js'
+import { createProtection } from '../limits/engine.js'
 
 const browser = 'b'.repeat(64)
 const req = (body = {}, ip = '127.0.0.1', origin = 'http://localhost') => ({ body, socket: { remoteAddress: ip }, headers: { origin } })
@@ -47,7 +49,7 @@ function renderers() {
 
 function setup({ types = 'tianai,turnstile,recaptcha,image', failover = true, env: extra = {}, probes = {}, tianaiProvider } = {}) {
   let clock = 1_000_000
-  const env = { ENABLE_AUTH: '1', CAPTCHA_TYPE: types, CAPTCHA_FAILOVER: failover ? '1' : '0', CAPTCHA_FAILURE_THRESHOLD: '3', CAPTCHA_RECOVERY_THRESHOLD: '3', ...extra }
+  const env = { ...functionalLimits, ENABLE_AUTH: '1', CAPTCHA_TYPE: types, CAPTCHA_FAILOVER: failover ? '1' : '0', CAPTCHA_FAILURE_THRESHOLD: '3', CAPTCHA_RECOVERY_THRESHOLD: '3', ...extra }
   const results = { 'tianai': { result: 'ok' }, 'turnstile': { result: 'ok' }, 'recaptcha': { result: 'ok' }, 'image': { result: 'ok' }, 'renderer:native': { result: 'ok' }, 'renderer:js': { result: 'ok' }, ...probes }
   const audits = []
   const providers = () => healthProviders(env, { failover: healthPolicy(env).failover, tianai: { probe: async () => results.tianai } }).map(p => ({ ...p, probe: p.probe && (async () => results[p.id] || { result: 'ok' }) }))
@@ -319,6 +321,39 @@ test('local overload makes probe failures inconclusive', async () => {
     clock += 60_000
   }
   assert.equal(pressured.failoverActive('tianai'), false)
+})
+
+test('D52 rate limiting never confirms an outage: refused probes are skipped, saturation is inconclusive', async () => {
+  let probes = 0
+  const probe = async () => {
+    probes++
+    return { result: 'unavailable', code: 'timeout' }
+  }
+  const providers = () => [{ id: 'tianai', probe }]
+  let clock = 0
+  // A health budget that is refused (its own budget or the event loop):
+  // the probe does not run, so nothing counts toward an outage.
+  const refused = createHealthMonitor({ providers, policy: () => healthPolicy({ CAPTCHA_FAILOVER: '1' }), now: () => clock, admit: () => null })
+  for (let i = 0; i < 6; i++) {
+    await refused.tick()
+    clock += 60_000
+  }
+  assert.equal(probes, 0)
+  assert.equal(refused.failoverActive('tianai'), false)
+  // Saturated issuance in the engine makes probe failures inconclusive.
+  let t = 0
+  const protection = createProtection({ env: { RL_GLOBAL_ISSUE_PER_SECOND: '1', RL_GLOBAL_ISSUE_PER_MINUTE: '1' }, clock: () => t })
+  ;(await protection.issue({ ip: '203.0.113.1' })).release()
+  assert.equal((await protection.issue({ ip: '203.0.113.2' })).ok, false)
+  const saturated = createHealthMonitor({ providers, policy: () => healthPolicy({ CAPTCHA_FAILOVER: '1' }), now: () => clock, pressure: () => protection.pressure(), admit: () => protection.health() })
+  for (let i = 0; i < 6; i++) {
+    await saturated.tick()
+    clock += 60_000
+    t += 5_000
+  }
+  assert.ok(probes > 0)
+  assert.equal(saturated.failoverActive('tianai'), false)
+  assert.notEqual(saturated.state('tianai'), 'UNAVAILABLE')
 })
 
 test('bounded recovery before an outage is confirmed; attempts reset after the cooldown', async () => {

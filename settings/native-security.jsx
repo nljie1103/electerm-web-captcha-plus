@@ -11,6 +11,7 @@ import { saveBlockMessages, saveBlockReason } from './console/save-rules.js'
 import AuditSection from './console/sections/audit.jsx'
 import AvailabilitySection from './console/sections/availability.jsx'
 import CaptchaSection from './console/sections/captcha.jsx'
+import LimitsSection from './console/sections/limits.jsx'
 import DeploymentSection from './console/sections/deployment.jsx'
 import NetworkSection from './console/sections/network.jsx'
 import SecondFactorSection from './console/sections/second-factor.jsx'
@@ -430,13 +431,15 @@ export default function SecuritySettings({ lang }) {
               ? t('Too many authentication attempts. Try again in one minute.', '验证次数过多，请一分钟后重试。')
               : detail?.error === 'invalid-ip-whitelist'
                 ? t('Invalid IP whitelist or missing trusted IP source. Check the addresses and server configuration.', 'IP 白名单地址或网段不合法，或服务器未配置可信 IP 来源，请检查后重试。')
-                : detail?.error === 'tianai-not-configured'
-                  ? t('Tianai runtime unavailable. Check the built-in runtime or external service.', '天爱运行环境不可用，请检查内置组件或外部服务。')
-                  : detail?.error === 'tianai-not-supported-here'
-                    ? t('Built-in Tianai is not supported in this location (see Tianai runtime below). Choose another CAPTCHA, or move Electerm Web outside the BaoTa-managed directory.', '内置天爱不支持当前位置（见下方“天爱运行时”）。请选择其他验证码，或将 Electerm Web 移到宝塔管理目录之外。')
-                    : ['email-proof-required', 'email-confirmation-required'].includes(detail?.error)
-                        ? t('Email verification is required or invalid. Check the code or resend. Restore cannot activate unverified email.', '邮箱验证码错误、过期或配置已改变，请重新发码验证。恢复旧版不能直接启用未经验证的邮箱。')
-                        : detail?.error === 'totp-confirmation-required' ? t('Authenticator confirmation required. Check the six-digit code.', '需要验证身份验证器，请检查六位动态码。') : messages[response.status] || t('Save failed.', '保存失败。')
+                : detail?.error === 'invalid-rate-limit'
+                  ? t('Invalid rate limit: ', '限流设置不合法：') + (detail.field || '') + t('. Check its range and that per-second limits do not exceed per-minute limits.', '。请检查取值范围，且每秒限制不得大于每分钟限制。')
+                  : detail?.error === 'tianai-not-configured'
+                    ? t('Tianai runtime unavailable. Check the built-in runtime or external service.', '天爱运行环境不可用，请检查内置组件或外部服务。')
+                    : detail?.error === 'tianai-not-supported-here'
+                      ? t('Built-in Tianai is not supported in this location (see Tianai runtime below). Choose another CAPTCHA, or move Electerm Web outside the BaoTa-managed directory.', '内置天爱不支持当前位置（见下方“天爱运行时”）。请选择其他验证码，或将 Electerm Web 移到宝塔管理目录之外。')
+                      : ['email-proof-required', 'email-confirmation-required'].includes(detail?.error)
+                          ? t('Email verification is required or invalid. Check the code or resend. Restore cannot activate unverified email.', '邮箱验证码错误、过期或配置已改变，请重新发码验证。恢复旧版不能直接启用未经验证的邮箱。')
+                          : detail?.error === 'totp-confirmation-required' ? t('Authenticator confirmation required. Check the six-digit code.', '需要验证身份验证器，请检查六位动态码。') : messages[response.status] || t('Save failed.', '保存失败。')
         })
         return
       }
@@ -676,6 +679,7 @@ export default function SecuritySettings({ lang }) {
                 {activeSection === 'overview' && <><Overview data={data} t={t} navigate={navigate} /><Alert className="console-guidance" type="info" showIcon message={t('Changes apply to the next login immediately.', '保存后立即生效，下次登录采用新验证策略。')} description={t('Sensitive changes require the administrator password. New email and authenticator bindings require proof. Keep host recovery access.', '敏感操作需要当前管理员密码，新增邮箱及身份验证器绑定须验证。请保留主机恢复权限。')} /></>}
 
                 <NetworkSection />
+                <LimitsSection />
                 <CaptchaSection />
                 <AvailabilitySection />
                 <SecondFactorSection />

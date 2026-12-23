@@ -285,8 +285,16 @@ def subject_problems(tag, message):
             ' the version first, nothing before it, then a space and the summary'
         ]
     summary = match.group(1)
-    if re.match(r'(?:更新|修复|新增|发布)\s|(?:fix|update|release|feat|chore)\b', summary, re.I):
-        errors.append(f'release commit subject {subject!r}: no prefix word before the summary')
+    # Chinese summaries may start with 更新 or 修复 (`v0.13.0 更新仓库结构`);
+    # English release words and a second version number may not.
+    if re.match(r'(?:fix|update|release|feat|chore)\b', summary, re.I):
+        errors.append(
+            f'release commit subject {subject!r}: no English prefix word before the summary'
+        )
+    if re.search(r'\bv?\d+\.\d+\.\d+\b', summary):
+        errors.append(
+            f'release commit subject {subject!r}: the version goes first only, never again at the end'
+        )
     errors += chinese_problems('release commit subject', summary)
     words = WORD.findall(re.sub(r'`[^`]*`', ' ', summary))
     if len([w for w in words if len(w) > 1 and w == w.lower()]) >= 2:

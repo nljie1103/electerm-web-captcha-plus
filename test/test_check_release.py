@@ -33,6 +33,10 @@ class Subject(unittest.TestCase):
         self.ok('v1.2.3 天爱环境评估与运行时安全加固' + POINTER)
         self.ok('v1.2.3 修复天爱不支持位置的设置保存' + POINTER)
         self.ok('v1.2.3 Docker Compose 部署的多域名修复' + POINTER)
+        # The owner's examples: 更新 or 修复 may open the Chinese summary.
+        self.ok('v1.2.3 更新仓库结构与代码清理' + POINTER)
+        self.ok('v1.2.3 修复安全漏洞与逻辑缺陷' + POINTER)
+        self.ok('v1.2.3 更新性能优化与质量治理' + POINTER)
         self.ok(
             'v1.2.3 天爱与 `npm run setup`' + POINTER + '\n- `PLUS_DEPLOYMENT_DIR` 的判定更严格。\n'
         )
@@ -41,8 +45,9 @@ class Subject(unittest.TestCase):
         self.bad('更新 统一限流与资源保护 v1.2.3' + POINTER)  # version at the end
         self.bad('修复 统一限流 v1.2.3' + POINTER)
         self.bad('Release v1.2.3 统一限流' + POINTER)
-        self.bad('v1.2.3 修复 统一限流' + POINTER)  # a prefix word after the version
-        self.bad('v1.2.3 更新 统一限流' + POINTER)
+        self.bad('v1.2.3 Fix 统一限流' + POINTER)  # an English prefix word
+        self.bad('v1.2.3 更新统一限流 v1.2.3' + POINTER)  # the version again at the end
+        self.bad('v1.2.3 修复 统一限流 1.2.3' + POINTER)
         self.bad('v1.2.4 统一限流' + POINTER)  # another version
         self.bad('v1.2.3' + POINTER)  # no summary
         self.bad('v1.2.3  统一限流' + POINTER)

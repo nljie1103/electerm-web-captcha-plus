@@ -64,3 +64,11 @@ test('a new TOTP secret also needs its enrollment QR code', () => {
   assert.equal(saveBlockReason({ ...draft, enrollmentUri: 'otpauth://totp/x' }), '')
   assert.equal(saveBlockReason({ ...ready, whitelistEnabled: true, whitelistEntries: ['192.0.2.1'] }), '')
 })
+
+test('D47 an invalid or contradictory rate limit blocks saving, as on the server', () => {
+  assert.equal(saveBlockReason({ ...ready, policy: { RL_IP_ISSUE_PER_SECOND: '1e3' } }), 'rate-limit-invalid')
+  assert.equal(saveBlockReason({ ...ready, policy: { RL_IP_ISSUE_PER_SECOND: '9', RL_IP_ISSUE_PER_MINUTE: '3' } }), 'rate-limit-invalid')
+  assert.equal(saveBlockReason({ ...ready, policy: { RL_GLOBAL_ISSUE_PER_MINUTE: '0' } }), 'rate-limit-invalid')
+  assert.equal(saveBlockReason({ ...ready, policy: { RL_IP_ISSUE_PER_SECOND: '0', RL_IP_ISSUE_PER_MINUTE: '0' } }), '')
+  assert.equal(saveBlockMessages['rate-limit-invalid'].length, 2)
+})

@@ -13,6 +13,7 @@ import { openSecurityStore } from '../settings/store.js'
 import { configuredFieldValue } from '../settings/field-status.js'
 import { deploymentFields } from '../settings/schema.js'
 import { host } from './host.js'
+import { functionalLimits } from './limits-env.js'
 
 const requireHost = createRequire(join(host, 'package.json'))
 const express = requireHost('express')
@@ -26,7 +27,7 @@ async function temporary(t) {
   return path
 }
 async function fixture(t, dir, options = {}, overrides = {}) {
-  const env = { ENABLE_AUTH: '1', SERVER_PASS: password, HOST: '127.0.0.1', PUBLIC_ORIGIN: origin, CAPTCHA_TYPE: 'none', CAPTCHA_SETTINGS_DIR: dir, ...overrides }
+  const env = { ...functionalLimits, ENABLE_AUTH: '1', SERVER_PASS: password, HOST: '127.0.0.1', PUBLIC_ORIGIN: origin, CAPTCHA_TYPE: 'none', CAPTCHA_SETTINGS_DIR: dir, ...overrides }
   const ext = createExtension(env, options)
   const auth = createBrowserAuth(env, '', { loginExtension: ext.login })
   const app = express()

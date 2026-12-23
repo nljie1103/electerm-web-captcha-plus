@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { commercialFields, deploymentFields, emailFields, loginGuardDefaults, managedFields, secretFields, settingDefaults } from '../settings/schema.js'
 import { validateLoginGuardField, validateSettings } from '../settings/validation.js'
 import { emailFields as emailLabels, providerFields } from '../ui/security-form-fields.js'
+import { limitDefaults, limitFieldNames } from '../limits/catalog.js'
 
 // The field lists that were hard-coded in several modules before v0.7.3.
 // The schema must keep producing exactly these sets.
@@ -58,7 +59,9 @@ const legacyManaged = [
   'RECAPTCHA_SITE_KEY',
   'RECAPTCHA_API_KEY',
   'RECAPTCHA_HOSTNAME',
-  'RECAPTCHA_MIN_SCORE'
+  'RECAPTCHA_MIN_SCORE',
+  // v0.12.0: rate limiting and resource protection (limits/catalog.js).
+  ...limitFieldNames
 ]
 const legacySecrets = ['SMTP_PASS', 'TOTP_SECRET', 'TENCENT_SECRET_KEY', 'TENCENT_SECRET_ID', 'TENCENT_APP_SECRET', 'GEETEST_KEY', 'TURNSTILE_SECRET_KEY', 'HCAPTCHA_SECRET_KEY', 'RECAPTCHA_API_KEY']
 const legacyDefaults = {
@@ -92,7 +95,8 @@ const legacyDefaults = {
   SMTP_PORT: '587',
   ENABLE_TOTP: '0',
   MFA_MODE: 'all',
-  RECAPTCHA_MIN_SCORE: '0.5'
+  RECAPTCHA_MIN_SCORE: '0.5',
+  ...limitDefaults
 }
 const sorted = list => [...list].sort()
 

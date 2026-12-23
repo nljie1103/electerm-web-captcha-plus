@@ -7,7 +7,7 @@
 Add CAPTCHA, multi-factor authentication and access controls
 to a self-hosted Electerm Web without replacing its terminal or patching its authentication source.
 
-[![Version](https://img.shields.io/badge/version-v0.11.1-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.11.1)
+[![Version](https://img.shields.io/badge/version-v0.12.0-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.12.0)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -27,6 +27,7 @@ to a self-hosted Electerm Web without replacing its terminal or patching its aut
 | Availability | Background health monitoring, automatic Tianai recovery and idle sleep; optional per-slot fallback character CAPTCHA (off by default; every other slot still required) |
 | MFA | Email OTP, TOTP, all/either mode and single-use recovery codes |
 | Access controls | Trusted IP sources, one-click Nginx repair (source and Docker), allowlist, temporary IP bans and global login pause |
+| Rate limiting & resource protection | Per-second and per-minute limits per IP, IPv6 prefix, session, account and globally, concurrency with bounded queues, per-provider resource budgets, mandatory ceilings that cannot be switched off, live console status ([guide](docs/rate-limiting.md)) |
 | Security console | Bilingual UI, unified saving, independent tests and reauthenticated hidden-field viewing |
 | Persistence | Encrypted credentials, audit, configuration rollback and TOTP replay protection |
 | Online updates | Stable release checks, optional host updater (a restricted root host agent on Docker hosts) and terminal fallback |
@@ -73,7 +74,7 @@ Stable versions are published through GitHub Releases. Before every release, Git
 After reviewing and trusting the [bootstrap script](bootstrap.sh), paste this single command in your server terminal (curl required):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.11.1/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.12.0/bootstrap.sh | bash
 ```
 
 The script fetches a pinned version and opens the installer menu. It first detects compatible source hosts and official Compose projects read-only (a unique match is selected directly) and shows the deployment, version, service state and components. Every change first shows one complete plan and asks **once**; nothing changes before you confirm.
@@ -145,7 +146,7 @@ The default settings directory is `DB_PATH/captcha-plus`. A custom `CAPTCHA_SETT
 
 - Ordinary configuration responses omit secret values. Reauthenticated individual viewing is audited without values; display expires after 30 seconds, section changes or window blur. The clipboard is not automatically cleared.
 - Commercial CAPTCHA tests load vendor SDKs in an isolated sandbox without same-origin access; editing and saving continue without a reload. Verification is server-side; never use test keys for production protection.
-- Behind a reverse proxy without a trusted IP source, all visitors share the proxy address's CAPTCHA issuance allowance (8 a minute); after IP repair each real visitor address is counted separately.
+- Behind a reverse proxy without a trusted IP source, all visitors share the proxy address's per-IP allowances (for example CAPTCHA issuance, adjustable under Rate Limiting & Resource Protection); after IP repair each real visitor address is counted separately.
 - Behind a reverse proxy, the official host's own login backoff counts every visitor as the proxy address, allowlisted administrators included; the extension cannot change that through the extension API. See the [known limitation](docs/install.md#known-limitation-the-hosts-login-backoff-behind-a-proxy) for what helps.
 - Multi-instance deployment is not certified. Session revocation and continuous whitelist session IP validation would need host support; see [possible host capabilities](docs/host-extension-api.md).
 - In a lockout, restrict external access and restore a known-good complete backup rather than deleting the key or database.
@@ -165,6 +166,7 @@ The default settings directory is `DB_PATH/captcha-plus`. A custom `CAPTCHA_SETT
 ```text
 ├── index.js          # Official extension entry
 ├── login/            # Login engine: CAPTCHA challenges and second factor
+├── limits/           # Rate limiting and resource protection engine
 ├── captcha/          # Provider adapters
 ├── settings/         # Console, routes and storage
 ├── runtime/          # Embedded Tianai runtime
@@ -198,7 +200,7 @@ Browser tests require Chromium and OpenSSL; commercial APIs use synthetic respon
 
 ## 🗺️ Roadmap
 
-v0.12.0 adds unified rate limiting (per-IP, global, concurrency and resource limits, configured per provider in one console section) next to the existing login-failure protections. See the [roadmap](docs/roadmap.md).
+Unified rate limiting and resource protection shipped in v0.12.0; see [rate limiting](docs/rate-limiting.md). Further plans are on the [roadmap](docs/roadmap.md).
 
 ---
 

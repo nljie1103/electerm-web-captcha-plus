@@ -10,6 +10,7 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 浏览器                      Electerm Web 宿主（Node.js）              服务器
 ──────                      ────────────────────────────              ──────
 登录表单 (form.js) ──────▶  登录钩子 ──▶ index.js ─▶ login/engine.js
+                                                   ├─ limits/*         （先准入，再执行任何工作）
                                                    ├─ captcha/*        ─▶ 厂商接口
                                                    └─ runtime/*        ─▶ 天爱 JAR（回环地址）
 控制台 (settings/native.js) ▶ appExtend ─▶ settings/routes.js
@@ -23,6 +24,7 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 | 扩展入口 | `index.js` | 实现宿主的 `login`（`challenge`、`beforePassword`、`verify`、`clientFile`）、`settings` 与 `appExtend` 接口；持有当前策略，保存后原子替换。 |
 | 宿主兼容 | `host-compat.js`、`scripts/manager/host_compat.py` | 扩展在扩展接口之外依赖 Electerm Web 的内容：管理接口绑定的会话 Cookie，以及识别兼容宿主的文件。`test/host-compat.test.js` 在每个固定宿主版本上逐项核对。 |
 | 登录引擎 | `login/` | `engine.js` 组合 `captcha.js`（一次性验证码挑战与回执、按客户端的签发限流）与 `second-factor.js`（邮箱 OTP、带防重放的 TOTP、恢复码）；`legacy-captcha.js` 生成本地字符与滑块验证码，`smtp.js` 负责发信。状态只保存在进程内存。 |
+| 限流 | `limits/` | 每个进程一个保护引擎（`engine.js`，由 `index.js` 创建），所有受保护路径共用：验证码签发、刷新与校验、登录、二次验证、恢复码、邮件与健康探测。`catalog.js` 列出每项限制的默认值、范围以及关闭限流后仍生效的强制上限；`window.js` 为有界滑动窗口，`gate.js` 为并发控制与有界先进先出队列，`identity.js` 生成客户端、IPv6 前缀与会话标识，`policy.js` 负责校验，`outcomes.js` 生成 429 与 503 响应，`stats.js` 为聚合计数，`status-file.js` 写入 `electerm-captcha limits` 读取的状态文件。见 [rate-limiting.zh-CN.md](rate-limiting.zh-CN.md)。 |
 | 验证码适配 | `captcha/` | 每种验证码一个适配器（`image`、`altcha`、`tianai`、`tencent`、`geetest`、`turnstile`、`hcaptcha`、`recaptcha`），全部由服务端核验。 |
 | 设置服务 | `settings/routes.js`、`settings/routes/`、`schema.js`、`validation.js`、`field-status.js`、`managed-settings.js`、`store.js`、`login-guard.js`、`ip-whitelist.js`、`updates.js`、`update-queue.js` | `/captcha-settings` 下需认证的管理接口（每组路由一个模块，共用 `routes/context.js`）、配置模式与校验、控制台可获知的字段状态、加密配置存储、登录防护（IP 封禁、全局暂停）、可信 IP 来源与白名单、版本检查及更新请求队列。 |
 | 控制台界面 | `settings/native-security.jsx`、`settings/console/`、`settings/*.jsx`、`settings/*.css` | React 与 Ant Design 安全控制台，由 esbuild 构建为 `settings/native.js`。`native-security.jsx` 持有草稿、共用密码与全部接口请求；各栏目（`console/sections/`）通过 `ConsoleContext` 渲染，`console/save-rules.js` 判断草稿能否保存。厂商 SDK 测试在独立沙箱页面（`isolated-test`）中运行。 |
@@ -36,7 +38,7 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 ## 登录流程
 
 1. 登录表单向 `challenge` 请求已配置的各验证码部分。每部分在服务端生成，并绑定浏览器 Cookie 与 TCP 对端；通过验证后获得一次性回执。
-2. `beforePassword` 先执行登录防护（临时 IP 封禁、全局暂停），再要求每个已配置部分都有有效且未使用的回执，之后宿主才校验密码。在这一步被拒绝的请求计入该地址的封禁，但不计入全局暂停；白名单地址不受全局暂停影响（见 docs/install.zh-CN.md 的“登录保护”）。宿主自带的退避按 TCP 对端统计所有拒绝（见该文档的已知限制）。
+2. `beforePassword` 先执行登录防护（临时 IP 封禁、全局暂停）与登录限流（按客户端、全局、并发及按账号退避；被拒绝时返回 429 与 `Retry-After`），再要求每个已配置部分都有有效且未使用的回执，之后宿主才校验密码。在这一步被拒绝的请求计入该地址的封禁，但不计入全局暂停；白名单地址不受全局暂停影响（见 docs/install.zh-CN.md 的“登录保护”）。宿主自带的退避按 TCP 对端统计所有拒绝（见该文档的已知限制）。
 3. 密码正确后执行 `verify`。启用邮箱 OTP 或 TOTP 时开始第二步，只有第二步通过宿主才签发会话。白名单地址跳过验证码与二次验证，但不跳过密码。
 4. 保存配置时先完整准备新策略再原子替换；旧策略下未完成的挑战、回执及第二步全部失效。已有宿主会话不会被撤销，因为会话归宿主管理（见 [host-extension-api.md](host-extension-api.md)）。
 
@@ -57,14 +59,15 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 
 ## 管理命令
 
-`scripts/manage_cli.py` 是持久的 `electerm-captcha` 命令，启动器与部署记录由 `manager/command.py` 管理。它复用菜单（`tui.py`）与 `install.py`；从已安装副本运行时，安装与升级通过 `manager/release.py` 下载的精确正式版本执行。只读命令不做任何更改，变更沿用安装器的计划与一次确认。
+`scripts/manage_cli.py` 是持久的 `electerm-captcha` 命令，启动器与部署记录由 `manager/command.py` 管理。它复用菜单（`tui.py`）与 `install.py`；从已安装副本运行时，安装与升级通过 `manager/release.py` 下载的精确正式版本执行。只读命令不做任何更改，变更沿用安装器的计划与一次确认。`electerm-captcha limits` 读取保护引擎写入的状态文件（设置目录中的 `limits-status.json`，权限 0600，不含客户端地址）。
 
 ## 数据
 
 | 数据 | 位置 | 保护方式 |
 |:---|:---|:---|
 | 策略、加密凭据、审计日志、恢复码摘要、已用 TOTP 步长 | 配置目录（默认 `DB_PATH/captcha-plus`）中的 `settings.sqlite` | 目录权限 0700；密钥字段以 `settings.key` 进行 AES-256-GCM 加密；常规接口不返回 |
-| 挑战、回执、限流 | 进程内存 | 自动过期，重启即失效 |
+| 挑战、回执、限流计数 | 进程内存，有上限（8192 个客户端、4096 个会话） | 自动过期，重启即清空（见 docs/rate-limiting.zh-CN.md） |
+| 限流状态（`limits-status.json`） | 设置目录 | 0600；只含计数与限制，不含任何地址 |
 | 服务端失败日志（`failure-log.js`） | 宿主进程的标准错误输出（systemd 日志或容器日志） | 每行只含模块、固定代码以及错误类型和系统代码（如 `EACCES`、`ECONNREFUSED`），不含错误消息或任何值；一分钟内的重复只计数、不逐条输出 |
 | 更新与修复请求及状态 | 配置目录中的 `online-update/` | 与更新服务交换的私有文件；更新服务不执行其中的任何路径或命令 |
 | 修复计划 | 经管理员同意一次性写入的 root 所有计划文件 | 只由 root 修复器读取 |
@@ -108,4 +111,4 @@ CAPTCHA Plus 默认保持注册：宿主自身的更新、重新构建、容器�
 
 ## 测试
 
-每个版本都须通过两个阶段：开发机上的本地测试，以及 GitHub Actions 的全部必需检查（`tools/ci/required-checks.txt`）。覆盖两个支持宿主上的单元与回归测试、模拟系统调用的安装器测试、使用模拟厂商 SDK 的真实 Chromium、真实天爱 Java 服务，以及一次性容器中的真实 systemd、sudo、Nginx 与 Docker 场景。其中 `login-limiter` 记录官方宿主自带登录退避在 Nginx 之后的行为（已知限制，并非本扩展的行为）。发布门禁见 [AGENTS.md](../AGENTS.md)。
+每个版本都须通过两个阶段：开发机上的本地测试，以及 GitHub Actions 的全部必需检查（`tools/ci/required-checks.txt`）。覆盖两个支持宿主上的单元与回归测试、模拟系统调用的安装器测试、使用模拟厂商 SDK 的真实 Chromium、真实天爱 Java 服务，以及一次性容器中的真实 systemd、sudo、Nginx 与 Docker 场景。其中 `login-limiter` 记录官方宿主自带登录退避在 Nginx 之后的行为（已知限制，并非本扩展的行为），并检查本扩展在该环境下按客户端的登录限制。`test/limits.test.js` 覆盖限流引擎（测试 D44–D52，包括 1000 个同时出现的身份）。发布门禁见 [AGENTS.md](../AGENTS.md)。

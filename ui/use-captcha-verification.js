@@ -109,6 +109,18 @@ export default function useCaptchaVerification(challenge, answers, setAnswers, o
           instance.partErrors = { ...instance.partErrors, [key]: code }
         }
         if ([422, 409, 429, 503].includes(response.status) && challenge.type === 'multiple' && !instance.disposed) {
+          // A rate limit or a busy server: wait as long as Retry-After says
+          // before the part can be tried again.
+          const limited = response.status === 429 || (response.status === 503 && (await response.clone().json().catch(() => null))?.error === 'server-busy')
+          if (limited) {
+            const deadline = instance.retryAt = Date.now() + Math.max(1, Math.min(3600, Number(response.headers.get('Retry-After')) || 5)) * 1000
+            clearTimeout(instance.retryTimer)
+            instance.retryTimer = setTimeout(() => {
+              if (instance.disposed || instance.retryAt !== deadline) return
+              instance.retryAt = 0
+              setProgress({ ...instance })
+            }, deadline - Date.now())
+          }
           instance.pending = null
           instance.failedParts = [...new Set([...instance.failedParts, key])]
           clearTimeout(instance.partTimers[key])

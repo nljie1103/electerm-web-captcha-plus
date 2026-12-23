@@ -98,6 +98,9 @@ export function createRouteContext(requireSession, bootstrap, runtime, options) 
     if (error.code === 'previous') return err(res, 409, 'no-previous')
     if (error.code === 'tianai-not-supported-here') return err(res, 422, 'tianai-not-supported-here')
     if (error.name === 'ProviderUnavailable' && error.provider === 'tianai') return err(res, 400, 'tianai-not-configured')
+    // A rate limit out of range or contradicting another: the field is named
+    // so the console can mark it; the value is never echoed.
+    if (error.code === 'rate-limit-invalid') return res.status(400).json({ error: 'invalid-rate-limit', field: error.field })
     if (error instanceof TypeError || error instanceof RangeError) return err(res, 400, 'invalid-configuration')
     // Provider/config constructors can throw plain Error; never send secrets in messages.
     return err(res, 400, 'invalid-or-unavailable-configuration')

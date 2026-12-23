@@ -13,6 +13,9 @@
 #   captcha   with CAPTCHA Plus, a login rejected at the CAPTCHA stage counts
 #             toward that budget, and an allowlisted administrator verified
 #             through the proxy is held by it like everyone else
+#   limits    CAPTCHA Plus's own per-client sign-in limit (v0.12.0) answers
+#             429 with Retry-After for the real client behind the proxy,
+#             while another client is not affected
 # Clients are told apart by their source address on the loopback network
 # (127.0.0.2 attacker, 127.0.0.3 user, 127.0.0.4 allowlisted administrator).
 set -euo pipefail
@@ -113,9 +116,44 @@ pass 'CAPTCHA required; the allowlisted address signs in with the password alone
 
 step 'CAPTCHA Plus: CAPTCHA-stage rejections fill the host budget'
 restart_host
-for _ in 1 2 3 4 5; do expect 401 127.0.0.2 proxied "$password" 'right password, no CAPTCHA'; done
+# 0.6 s apart: CAPTCHA Plus allows 2 sign-in attempts a second per client
+# (RL_IP_LOGIN_PER_SECOND), checked in the next step.
+for _ in 1 2 3 4 5; do expect 401 127.0.0.2 proxied "$password" 'right password, no CAPTCHA'; sleep 0.6; done
 expect 429 127.0.0.4 proxied "$password" 'allowlisted administrator'
 pass 'five CAPTCHA-stage rejections hold the allowlisted administrator'
 restart_host
 expect 200 127.0.0.4 proxied "$password" 'after a restart'
 pass 'restarting the service lets the administrator in again'
+
+step 'CAPTCHA Plus: its own per-client sign-in limit behind the proxy'
+restart_host
+# Three attempts from one client at the same moment (the default limit is two
+# a second and two at a time per client): CAPTCHA Plus refuses at least one
+# itself, with 429, Retry-After and its own error, before the password. Four
+# failures in all stay below the host's own backoff of five.
+body=$(node -e 'console.log(JSON.stringify({password: process.argv[1]}))' "$password")
+burst=$(mktemp -d)
+for i in 1 2 3; do
+  curl -s -o "$burst/$i.body" -D "$burst/$i.head" --max-time 10 --noproxy '*' --interface 127.0.0.2 \
+    --resolve "$domain:443:127.0.0.1" -H "Origin: https://$domain" -H 'Content-Type: application/json' \
+    --data "$body" "https://$domain/api/login" &
+done
+wait
+limited=0
+for i in 1 2 3; do
+  status=$(awk 'NR==1{print $2}' "$burst/$i.head")
+  retry=$(awk 'tolower($1)=="retry-after:"{gsub(/\r/,"",$2); print $2}' "$burst/$i.head")
+  case $status in
+    401) ;;
+    429)
+      grep -q '"error":"rate-limited"' "$burst/$i.body" || fail "attempt $i: 429 without the extension's error: $(head -c 200 "$burst/$i.body")"
+      [ "${retry:-0}" -ge 1 ] || fail "attempt $i: 429 without Retry-After"
+      limited=$((limited + 1)) ;;
+    *) fail "attempt $i: unexpected status $status" ;;
+  esac
+done
+rm -rf "$burst"
+[ "$limited" -ge 1 ] || fail 'three simultaneous attempts from one client were all admitted'
+expect 401 127.0.0.3 proxied "$password" 'another client in the same second'
+pass "the real client is limited with Retry-After ($limited of 3 refused); another client is not"
+restart_host

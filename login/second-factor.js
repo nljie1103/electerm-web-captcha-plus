@@ -7,6 +7,7 @@ import { bound, clean, equal, flag, maxEntries, minute, token } from './shared.j
 import { logFailure } from '../failure-log.js'
 import { createMailer, smtpOptions } from './smtp.js'
 import { createTotp } from './totp.js'
+import { createProtection } from '../limits/engine.js'
 
 export function parseSecondFactorPolicy(env) {
   const email = flag(env.ENABLE_EMAIL_2FA)
@@ -16,7 +17,10 @@ export function parseSecondFactorPolicy(env) {
   return { email, totp, mfaMode, alternativeMfa }
 }
 
-export function createSecondFactor(env, { email, totp, alternativeMfa }, { sendEmail, consumeRecoveryCode, consumeTotpStep, securityState = {} } = {}) {
+export function createSecondFactor(env, { email, totp, alternativeMfa }, { sendEmail, consumeRecoveryCode, consumeTotpStep, securityState = {}, clientKey = req => req.socket.remoteAddress } = {}) {
+  // One engine per process (limits/engine.js), shared with the CAPTCHA.
+  const limits = securityState.protection ??= createProtection({ env })
+  const limitedBy = (res, refused, extra = {}) => res.set('Retry-After', String(refused.retryAfter)).status(refused.status).json({ error: refused.error, ...extra })
   const authenticator = totp ? createTotp(env.TOTP_SECRET) : null
   let mail = sendEmail
   if (email) {
@@ -48,6 +52,8 @@ export function createSecondFactor(env, { email, totp, alternativeMfa }, { sendE
     if (!bound(entry, req, now) || !entry.ready) return res.sendStatus(401)
     if (entry.emailSent) return pendingResponse(id, entry, res)
     if (entry.sending || now - securityState.lastMail < minute) return res.set('Retry-After', '60').sendStatus(429)
+    const allowed = limits.email({ ip: clientKey(req) })
+    if (!allowed.ok) return limitedBy(res, allowed)
     entry.sending = true
     securityState.lastMail = now
     const code = String(randomInt(1000000)).padStart(6, '0')
@@ -69,6 +75,10 @@ export function createSecondFactor(env, { email, totp, alternativeMfa }, { sendE
     if (pending.size >= maxEntries || (email && !alternativeMfa && now - securityState.lastMail < minute)) {
       res.set('Retry-After', '60').status(429).json({ error: 'mfa-rate-limited', captchaConsumed: true })
       return
+    }
+    if (email && !alternativeMfa) {
+      const allowed = limits.email({ ip: clientKey(req) })
+      if (!allowed.ok) return limitedBy(res, allowed, { captchaConsumed: true })
     }
     const id = token()
     const code = email && !alternativeMfa ? String(randomInt(1000000)).padStart(6, '0') : null
@@ -97,10 +107,20 @@ export function createSecondFactor(env, { email, totp, alternativeMfa }, { sendE
     const entry = pending.get(req.body?.challengeId)
     return !!(bound(entry, req, now) && entry.ready)
   }
-  function verify(req, now) {
+  // Every code check is admitted by the engine first (per client, global,
+  // and a stricter global budget for recovery codes); a refusal answers 429
+  // and spends none of the challenge's attempts.
+  function verify(req, now, res) {
     const id = req.body?.challengeId
     const entry = pending.get(id)
     if (!bound(entry, req, now) || !entry.ready) return false
+    const code = req.body?.totpCode
+    const recovery = totp && typeof code === 'string' && code.length === 32
+    const allowed = limits.mfa({ ip: clientKey(req), recovery })
+    if (!allowed.ok) {
+      if (res && !res.headersSent) limitedBy(res, allowed)
+      return false
+    }
     if (now >= securityState.verificationWindow) {
       securityState.verificationWindow = now + minute
       securityState.verificationFailures = 0

@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { createLoginMfa } from './login/engine.js'
 import { readManagedSettings } from './settings/managed-settings.js'
@@ -16,12 +15,16 @@ import { healthProviders } from './captcha/health-probes.js'
 import { createTianai } from './captcha/tianai.js'
 import { tianaiTypes } from './captcha/tianai-policy.js'
 import { logFailure } from './failure-log.js'
+import { createProtection } from './limits/engine.js'
+import { createSessionKeys } from './limits/identity.js'
+import { limitPolicy } from './limits/policy.js'
+import { startLimitStatus } from './limits/status-file.js'
 
 const cookie = 'electerm_captcha_extension'
-const browserKey = (req) => {
-  const value = (req.headers.cookie || '').split(';').map(x => x.trim()).find(x => x.startsWith(cookie + '='))?.slice(cookie.length + 1)
-  return /^[a-f0-9]{64}$/.test(value || '') ? value : undefined
-}
+// The browser session: a value this process issued (limits/identity.js), so
+// a client cannot pick its own per-session counters. Anything else counts
+// as no session; the browser is then issued a fresh one.
+const cookieValue = req => (req.headers.cookie || '').split(';').map(x => x.trim()).find(x => x.startsWith(cookie + '='))?.slice(cookie.length + 1)
 const assetRoot = fileURLToPath(new URL('./assets/tianai/tac/', import.meta.url))
 const healthAuditProviders = new Set(['tianai', 'image', 'slider', 'altcha', 'turnstile', 'hcaptcha', 'recaptcha', 'tencent', 'geetest', 'renderer:native', 'renderer:js'])
 // The managed runtime's settings for a policy (settings/schema.js defaults).
@@ -46,6 +49,11 @@ export function createExtension(env = process.env, options) {
   options = { ...options, ...(local ? { tianaiProvider: local } : {}) }
   const managed = readManagedSettings(bootstrap, options)
   const securityState = options?.securityState || {}
+  const sessions = securityState.sessionKeys ??= createSessionKeys()
+  const browserKey = (req) => {
+    const value = cookieValue(req)
+    return sessions.valid(value) ? value : undefined
+  }
   // An external Tianai service is probed through its own adapter, rebuilt
   // when the subtypes change.
   let externalAdapter = null
@@ -61,6 +69,13 @@ export function createExtension(env = process.env, options) {
   // One monitor for the process: it outlives policy changes and reads the
   // active policy on every tick (current is set below, before it starts).
   const overload = createOverloadDetector()
+  // The rate limiting and resource protection engine: one per process, its
+  // counters kept across policy changes (docs/rate-limiting.md).
+  const protection = securityState.protection ??= createProtection({
+    env: managed.env,
+    loopDelay: () => overload.delayMs(),
+    audit: event => audit(event)
+  })
   const health = createHealthMonitor({
     policy: () => healthPolicy(current.env),
     providers: () => healthProviders(current.env, { tianai: local || (options.tianaiProvider?.probe ? options.tianaiProvider : null) || externalTianai(current.env), failover: healthPolicy(current.env).failover }),
@@ -72,7 +87,9 @@ export function createExtension(env = process.env, options) {
     },
     overloaded: overload,
     // Issuance near its global budget: probe failures may be self-inflicted.
-    pressure: () => (securityState.generationBudget?.length || 0) >= 48
+    pressure: () => protection.pressure(),
+    // Probes have their own budget; user traffic never spends it.
+    admit: () => protection.health()
   })
   const ipSource = createIpSource(bootstrap)
   // Verified visitor address for per-client limits; behind an unrepaired
@@ -88,6 +105,7 @@ export function createExtension(env = process.env, options) {
   const guard = createLoginGuard(managed.env, { audit })
   const prepare = (effective, revision) => {
     loginGuardPolicy(effective)
+    limitPolicy(effective)
     const consumeRecoveryCode = revision === null
       ? options?.consumeRecoveryCode
       : (code, secret) => {
@@ -120,6 +138,7 @@ export function createExtension(env = process.env, options) {
   }
   local?.configure(tianaiRuntimeSettings(current.env))
   health.start()
+  if (managedMode) startLimitStatus(bootstrap.CAPTCHA_SETTINGS_DIR, () => protection.snapshot())
   const base = (bootstrap.BASE_PATH || '').replace(/\/$/, '')
   // Java lookup for the console: at most once a minute (it starts a JVM).
   let javaCheck = { at: 0, value: false }
@@ -158,8 +177,10 @@ export function createExtension(env = process.env, options) {
       return { mode: 'embedded', available: !['protected_environment', 'unknown'].includes(status.support.state) && javaAvailable(), running: local.running(), ...status }
     },
     health: () => ({ policy: healthPolicy(current.env), providers: health.snapshot(), tianai: local ? local.status() : null }),
+    limits: () => protection.snapshot(),
     activate: (next) => {
       guard.configure(next.env)
+      protection.configure(next.env)
       current = next
       local?.configure(tianaiRuntimeSettings(next.env))
     }
@@ -193,7 +214,7 @@ export function createExtension(env = process.env, options) {
               }
               if (req.body?.retryPart !== undefined) return mfa.challenge(req, res, key)
               if (req.body?.browser === true && !['none', ''].includes(env.CAPTCHA_TYPE || 'none')) {
-                const fresh = key || randomBytes(32).toString('hex')
+                const fresh = key || sessions.issue()
                 res.cookie(cookie, fresh, { httpOnly: true, sameSite: 'strict', secure: req.headers.origin?.startsWith('https://') === true, path: base || '/', maxAge: 30 * 60 * 1000 })
                 return mfa.challenge(req, res, fresh)
               }
@@ -202,17 +223,29 @@ export function createExtension(env = process.env, options) {
             async beforePassword(req, signal) {
               const policy = current
               const res = req.res
-              const attempt = guard.admit(req, ipSource.resolve(req), { allowlisted: !!policy.whitelist.matches(req) })
+              const allowlisted = !!policy.whitelist.matches(req)
+              const attempt = guard.admit(req, ipSource.resolve(req), { allowlisted })
               if (attempt.retry) {
+                protection.noteRejection('login', attempt.reason === 'ip-login-banned' ? 'ip-ban' : 'login-backoff')
                 res.set('Retry-After', String(attempt.retry)).status(429).json({ error: attempt.reason })
                 return false
               }
+              // Per-client, global and concurrency limits and the account's
+              // bounded backoff, before any CAPTCHA or password work.
+              const admitted = protection.login({ ip: clientKey(req), allowlisted })
+              if (!admitted.ok) {
+                attempt.finish(false)
+                res.set('Retry-After', String(admitted.retryAfter)).status(admitted.status).json({ error: admitted.error })
+                return false
+              }
               let completed = false
+              let pastCaptcha = true
               const finish = () => {
                 if (completed) return
                 completed = true
                 const failed = res.writableFinished && res.statusCode === 401
                 attempt.finish(failed)
+                admitted.finish({ failed, counted: pastCaptcha, succeeded: res.writableFinished && res.statusCode === 200 })
                 try {
                   if (failed) audit('login-failure')
                   else if (res.writableFinished && res.statusCode === 200 && res.getHeader('Set-Cookie')) audit(requestPolicy.get(req)?.bypass ? 'login-whitelist-success' : 'login-success')
@@ -227,9 +260,17 @@ export function createExtension(env = process.env, options) {
               const ready = req.body?.challengeId !== undefined
                 ? mfa.hasPending(req, Date.now())
                 : await mfa.verifyCaptcha(req, Date.now(), browserKey(req))
+              if (ready?.limited) {
+                pastCaptcha = false
+                res.set('Retry-After', String(ready.limited.retryAfter)).status(ready.limited.status).json({ error: ready.limited.error })
+                return false
+              }
               if (req.body?.challengeId !== undefined && !ready) {
                 res.status(401).json({ error: 'mfa-expired' })
-              } else if (!ready) attempt.captchaRejected()
+              } else if (!ready) {
+                pastCaptcha = false
+                attempt.captchaRejected()
+              }
               return ready === true && current === policy && !signal?.aborted
             },
             verify(req, res, signal) {
@@ -238,7 +279,7 @@ export function createExtension(env = process.env, options) {
               if (bypass) return !!policy.whitelist.matches(req)
               const { mfa } = policy
               if (req.body?.mfaAction !== undefined) return mfa.sendAlternativeEmail(req, res, Date.now())
-              if (req.body?.challengeId !== undefined) return mfa.verify(req, Date.now())
+              if (req.body?.challengeId !== undefined) return mfa.verify(req, Date.now(), res)
               if (mfa.email || mfa.totp) return mfa.start(req, res, Date.now())
               return true
             }

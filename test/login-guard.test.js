@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { createLoginGuard } from '../settings/login-guard.js'
 import { createExtension } from '../index.js'
+import { functionalLimits } from './limits-env.js'
 
 const ban = { ENABLE_LOGIN_IP_BAN: '1', LOGIN_IP_FAILURE_LIMIT: '3', LOGIN_IP_WINDOW_SECONDS: '300', LOGIN_IP_BAN_SECONDS: '900' }
 const pause = { ENABLE_LOGIN_GLOBAL_PAUSE: '1', LOGIN_GLOBAL_FAILURE_LIMIT: '5', LOGIN_GLOBAL_WINDOW_SECONDS: '60', LOGIN_GLOBAL_PAUSE_SECONDS: '60' }
@@ -88,6 +89,7 @@ test('attempts in flight are reserved against the limits', () => {
 // Through the extension: the allowlist is matched on the verified client IP
 // only, and the CAPTCHA stage is told apart from later failures.
 const env = {
+  ...functionalLimits,
   ...pause,
   ...ban,
   ENABLE_AUTH: '1',
@@ -150,4 +152,25 @@ test('extension: an allowlisted administrator signs in during a pause; forged he
   assert.equal(await signIn(login, '203.0.113.9'), 429, 'everyone else is paused')
   assert.equal(await signIn(login, '192.0.2.7'), 200, 'the allowlisted address is not')
   assert.equal(await signIn(login, '203.0.113.9', { headers: { 'x-forwarded-for': '192.0.2.7' } }), 429, 'a forged forwarding header is not allowlisted')
+})
+
+test('D51 extension: sign-in limits per client and the account backoff answer 429 with Retry-After', async () => {
+  const { createProtection } = await import('../limits/engine.js')
+  let now = 1_000_000
+  const settings = { ENABLE_AUTH: '1', SERVER_PASS: 'x', CAPTCHA_TYPE: 'none', PLUS_LOGIN_IP_SOURCE: 'direct', ENABLE_LOGIN_IP_BAN: '1', LOGIN_IP_FAILURE_LIMIT: '20', ENABLE_LOGIN_GLOBAL_PAUSE: '0' }
+  const protection = createProtection({ env: settings, clock: () => now })
+  const { login } = createExtension(settings, { securityState: { protection } })
+  assert.equal(await signIn(login, '198.51.100.1', { passwordWrong: true }), 401)
+  assert.equal(await signIn(login, '198.51.100.1', { passwordWrong: true }), 401)
+  assert.equal(await signIn(login, '198.51.100.1'), 429, 'two attempts a second per client')
+  assert.equal(await signIn(login, '198.51.100.2', { passwordWrong: true }), 401, 'another client is not held')
+  now += 1000
+  // Five counted failures (three above, two here) arm the account backoff
+  // for every client.
+  for (let i = 3; i <= 4; i++) assert.equal(await signIn(login, '198.51.100.' + i, { passwordWrong: true }), 401)
+  assert.equal(await signIn(login, '203.0.113.9'), 429, 'the right password waits for the backoff')
+  assert.ok(protection.snapshot().account.backoff >= 1)
+  now += 2000
+  assert.equal(await signIn(login, '203.0.113.9'), 200)
+  assert.equal(protection.snapshot().account.backoff, 0, 'a success clears it')
 })

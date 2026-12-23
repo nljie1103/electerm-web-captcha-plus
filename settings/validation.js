@@ -3,6 +3,7 @@ import { parseCaptchaTypes } from '../captcha/types.js'
 import { parseMfaMode, parseTianaiMode, parseTianaiTypes } from '../captcha/tianai-policy.js'
 import { parseWhitelist } from './ip-whitelist.js'
 import { securityFields } from './schema.js'
+import { validateLimitField } from '../limits/policy.js'
 
 const flag = message => (value) => {
   if (!['0', '1'].includes(value)) throw new TypeError(message)
@@ -20,8 +21,13 @@ const rules = {
   ENABLE_LOGIN_IP_BAN: flag('Invalid login protection flag'),
   ENABLE_LOGIN_GLOBAL_PAUSE: flag('Invalid login protection flag'),
   ...Object.fromEntries(Object.keys(securityFields)
-    .filter(key => securityFields[key].range)
+    .filter(key => securityFields[key].range && securityFields[key].group === 'guard')
     .map(key => [key, value => loginGuardLimit(key, value)])),
+  // Rate limits: whole numbers in range; contradictions between fields are
+  // checked on the complete policy (limits/policy.js) when it is prepared.
+  ...Object.fromEntries(Object.keys(securityFields)
+    .filter(key => securityFields[key].group === 'limits')
+    .map(key => [key, value => validateLimitField(key, value)])),
   ENABLE_IP_WHITELIST: flag('Invalid flag'),
   IP_WHITELIST: parseWhitelist,
   CAPTCHA_TYPE: parseCaptchaTypes,

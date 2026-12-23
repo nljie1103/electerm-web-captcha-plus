@@ -5,8 +5,8 @@ The installer writes a launcher that runs this file from an installed copy of
 the extension (scripts/manager/command.py). Without arguments it opens the
 interactive menu (scripts/tui.py); the subcommands below reuse the menu and
 install.py, so every change keeps install.py's single plan and confirmation.
-Read-only commands (help, version, status, doctor, logs, config without
-arguments) change nothing. Nothing is installed when the command starts.
+Read-only commands (help, version, status, doctor, limits, logs, config
+without arguments) change nothing. Nothing is installed when the command starts.
 """
 
 import argparse
@@ -21,7 +21,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import quick_install as detect  # noqa: E402
 import tui  # noqa: E402
-from manager import command, common, release  # noqa: E402
+from manager import command, common, limits_status, release  # noqa: E402
 from manager.redaction import redact  # noqa: E402
 
 COMMANDS = (
@@ -30,6 +30,7 @@ COMMANDS = (
     'version',
     'status',
     'doctor',
+    'limits',
     'repair',
     'restart',
     'logs',
@@ -47,6 +48,7 @@ HELP = {
   version           显示命令与已安装扩展的版本
   status            部署、扩展版本、服务状态与组件（只读）
   doctor            健康检查、环境与认证安全检查（只读）
+  limits [status]   限流与资源保护状态：限制、用量与拒绝统计（只读）
   logs [来源]       查看日志：service（默认）、installer、agent；-n 行数，-f 持续跟踪
   config            显示配置；config language zh|en 设置语言
   update [版本]     升级到最新（或指定）正式版本（显示计划并确认）
@@ -70,6 +72,7 @@ update 与 repair 需要访问 GitHub 下载正式版本；其他命令可离线
   version           versions of the command and of each installed extension
   status            deployments, extension versions, service state, components (read-only)
   doctor            health check, environment and authentication security check (read-only)
+  limits [status]   rate limiting and resource protection: limits, use and rejections (read-only)
   logs [source]     show logs: service (default), installer, agent; -n lines, -f follow
   config            show the configuration; config language zh|en sets the language
   update [version]  upgrade to the latest (or the given) release (plan and confirmation)
@@ -263,6 +266,37 @@ def cmd_doctor(ui, items, options):
     menu.target = target
     menu.diagnostics()
     return 0 if code == 0 else 1
+
+
+def cmd_limits(ui, items, options):
+    if options.arg not in (None, 'status'):
+        ui.error(ui.t('用法：limits [status]', 'Usage: limits [status]'))
+        return 2
+    item = pick(ui, items, options.deployment, False)
+    if item is None:
+        return 1
+    ui.title(ui.t('限流与资源保护', 'Rate limiting & resource protection'))
+    try:
+        status = limits_status.read(target_of(item))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        status = None
+    if not isinstance(status, dict):
+        ui.warn(
+            ui.t(
+                '没有状态文件：服务未运行、尚未写入（每 30 秒一次）或未启用管理模式。',
+                'No status file: the service is not running, has not written it yet (every 30 seconds), or is not in managed mode.',
+            )
+        )
+        return 1
+    limits_status.render(ui, status)
+    ui.write(
+        '  '
+        + ui.t(
+            '限制请在后台“限流与资源保护”页面修改。',
+            'Change the limits on the console page Rate Limiting & Resource Protection.',
+        )
+    )
+    return 0
 
 
 def cmd_logs(ui, items, options):

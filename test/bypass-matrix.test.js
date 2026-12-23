@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
 import { host } from './host.js'
 import { createExtension } from '../index.js'
+import { functionalLimits } from './limits-env.js'
 
 const requireHost = createRequire(join(host, 'package.json'))
 const express = requireHost('express')
@@ -18,7 +19,7 @@ const WebSocket = requireHost('ws')
 const { createBrowserAuth } = await import(pathToFileURL(join(host, 'src/app/lib/browser-auth.js')))
 
 const origin = 'https://terminal.example'
-const base = { ENABLE_AUTH: '1', HOST: '127.0.0.1', SERVER_PASS: 'fixture-password', PUBLIC_ORIGIN: origin }
+const base = { ...functionalLimits, ENABLE_AUTH: '1', HOST: '127.0.0.1', SERVER_PASS: 'fixture-password', PUBLIC_ORIGIN: origin }
 
 async function fixture(t, settings, options = {}) {
   const app = express()

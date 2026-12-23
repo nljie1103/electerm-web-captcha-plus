@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 import install  # noqa: E402
 import manage_cli  # noqa: E402
 import tui  # noqa: E402
-from manager import command, common, release, report  # noqa: E402
+from manager import command, common, limits_status, release, report  # noqa: E402
 
 
 class Home(unittest.TestCase):
@@ -231,6 +231,7 @@ class Commands(Home):
         for name in (
             'status',
             'doctor',
+            'limits',
             'repair',
             'restart',
             'logs',
@@ -242,6 +243,49 @@ class Commands(Home):
         code, text, _ = self.cli('--lang', 'zh', 'help')
         self.assertIn('用法：electerm-captcha', text)
         self.assertEqual(runs, [])
+
+    def test_limits_reads_the_status_file_only(self):
+        status = {
+            'version': 1,
+            'writtenAt': '2026-12-23T10:00:00.000Z',
+            'enabled': True,
+            'utilization': {'issue': {'lastMinute': 3, 'perMinute': 60}},
+            'tracked': {'clients': 2, 'capacity': {'clients': 8192}},
+            'stats': {'rejected': {'ip': {'lastMinute': 1, 'lastHour': 4, 'last24h': 9}}},
+        }
+        with patch.object(limits_status, 'read', lambda target: status), patch.object(
+            release, 'latest_tag', side_effect=AssertionError('network')
+        ):
+            code, text, runs = self.cli('limits', '--lang', 'en')
+        self.assertEqual(code, 0, text)
+        self.assertEqual(runs, [])
+        self.assertIn('Rate limiting: on', text)
+        self.assertIn('per-IP limit: 1 / 4 / 9', text)
+        self.assertIn('Issuance: 3/60', text)
+        with patch.object(limits_status, 'read', lambda target: None):
+            code, text, _ = self.cli('limits', 'status', '--lang', 'en')
+        self.assertEqual(code, 1)
+        self.assertIn('No status file', text)
+        code, text, _ = self.cli('limits', 'reset', '--lang', 'en')
+        self.assertEqual(code, 2)
+
+    def test_limits_status_of_a_source_deployment(self):
+        host = self.root / 'host'
+        settings = host / 'data' / 'captcha-plus'
+        settings.mkdir(parents=True)
+        (host / '.env').write_text('DB_PATH=data\n')
+        (settings / limits_status.FILE).write_text(json.dumps({'enabled': False}))
+        with patch.object(
+            common,
+            'run',
+            lambda *a, capture=False: json.dumps({'DB_PATH': 'data'}),
+        ):
+            got = limits_status.read(tui.Target('source', host))
+        self.assertEqual(got, {'enabled': False})
+        self.assertIsNone(limits_status.age({'writtenAt': 'x'}))
+        self.assertEqual(
+            limits_status.age({'writtenAt': '2026-12-23T10:00:00Z'}, now=1798020060.0), 60
+        )
 
     def test_unknown_command(self):
         code, text, _ = self.cli('frobnicate', '--lang', 'en')

@@ -3,8 +3,10 @@
 // numeric range, whether it is secret and which group or provider it belongs
 // to. Every other list of fields is derived from these declarations.
 //
-// Pure data without imports: the server and the browser bundles both use it.
-// Server-side validation is in validation.js.
+// Pure data: the server and the browser bundles both use it. Its one import,
+// limits/catalog.js, is pure data too. Server-side validation is in
+// validation.js.
+import { limitFields } from '../limits/catalog.js'
 
 const field = (defaultValue, options = {}) => Object.freeze({ default: defaultValue, secret: false, ...options })
 const secret = (options = {}) => field(undefined, { ...options, secret: true })
@@ -70,7 +72,14 @@ export const securityFields = Object.freeze({
   RECAPTCHA_SITE_KEY: field(undefined, { provider: 'recaptcha' }),
   RECAPTCHA_API_KEY: secret({ provider: 'recaptcha' }),
   RECAPTCHA_HOSTNAME: field(undefined, { provider: 'recaptcha' }),
-  RECAPTCHA_MIN_SCORE: field('0.5', { provider: 'recaptcha' })
+  RECAPTCHA_MIN_SCORE: field('0.5', { provider: 'recaptcha' }),
+  // Rate limiting and resource protection (limits/catalog.js).
+  ...Object.fromEntries(Object.entries(limitFields).map(([key, spec]) => [key, field(spec.default, {
+    group: 'limits',
+    level: spec.level,
+    ...(spec.range ? { range: spec.range } : {}),
+    ...(spec.zero ? { zero: spec.zero } : {})
+  })]))
 })
 
 const keysWhere = test => Object.freeze(Object.keys(securityFields).filter(key => test(securityFields[key])))
@@ -88,6 +97,7 @@ export const loginGuardDefaults = Object.freeze(Object.fromEntries(
 export const emailFields = keysWhere(spec => spec.group === 'email')
 export const availabilityFields = keysWhere(spec => spec.group === 'availability')
 export const tianaiRuntimeFields = keysWhere(spec => spec.group === 'tianai')
+export const rateLimitFields = keysWhere(spec => spec.group === 'limits')
 
 // Credentials per commercial provider, in declaration order.
 export const commercialFields = Object.freeze(Object.fromEntries(
