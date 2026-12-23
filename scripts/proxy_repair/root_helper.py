@@ -32,12 +32,14 @@ RELEASED_HELPERS = {
         '8f296bdb229b2bec8d9148a63764db90163d4020008906cf4070033fba46e212': 2,  # v0.7.0-v0.7.9
         '706bc634aade2e278a4e9aef4c3ab9212db6f60eeab23d5d218a9b622ab4c4bb': 2,  # v0.8.0
         'befa6ffdb649b47a84c37468de9dbb1db1f10f1bc12e542e8e1d9249c8742ef8': 2,  # v0.8.1-v0.9.1
+        'd8c964bdc420b67a55571dd3b6b89f5d71a82f69164c9ca4e6d03823573c4ca8': 2,  # v0.10.0
     },
     'proxy_config.py': {
         'bf7a1eb30bc8fa40b1332ed9c1864538a2da66c50601c5ac32c4e68c90cc594e': 1,  # v0.6.6, v0.6.7
         '34d53a16f7c13a8d0256e420bb3ce95e265265978e5ca02fd8d4a6e917458cf3': 2,  # v0.7.0-v0.7.9
         '9fcaae00ee371dbc0e3408ccb0eddabd1fd96a492b86fc651c5cba348fc1e9af': 2,  # v0.8.0
         '84675c780ececdf51471e62fc7190202b85ad0b950591c31b6364551906be8c8': 2,  # v0.8.1-v0.9.1
+        '441507540d46bdfb6b685041bb3f3a29268ca4369c4036d302e7645a64ac8f68': 2,  # v0.10.0-v0.11.0
     },
 }
 USABLE = ('current', 'compatible')

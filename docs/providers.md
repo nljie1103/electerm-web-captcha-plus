@@ -16,6 +16,8 @@ Prepare the actual HTTPS hostname and an authenticated Electerm Web installation
 
 Local image, legacy slider and ALTCHA require no vendor account. See the [Tianai companion service](../services/tianai/README.md) for self-hosted Tianai.
 
+The commercial providers above and the local providers work wherever CAPTCHA Plus is installed. The built-in Tianai provider does not: it is not supported inside directory trees that BaoTa (BT Panel) resets permissions on, and stays disabled there. See [where CAPTCHA Plus and Tianai are supported](compatibility.md).
+
 ## Cloudflare Turnstile
 
 1. Sign in to Cloudflare and open Turnstile. Create a widget and give it a recognizable name.

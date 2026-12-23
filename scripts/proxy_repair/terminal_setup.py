@@ -119,25 +119,27 @@ def assess(args, settings, domain=None, web=True, choose=None):
             'layout': legacy['layout'],
             'token': env[proxy_config.KEYS[2]],
         }
+    # Every HTTPS site in front of this deployment, in one plan: a domain
+    # is never chosen as if it were a deployment of its own.
     try:
-        domain, source, nginx, config, layout, real_ip = nginx_route.detect_route(
-            env, port, domain, choose
-        )
-    except nginx_route.RepairSkipped:
-        return {**base, 'kind': 'skipped', 'reason': 'no site selected'}
+        found = nginx_route.detect_sites(env, port, domain)
     except (common.InstallError, ValueError) as exc:
         if explicit:
             raise
         return {**base, 'kind': 'unavailable', 'reason': str(exc)}
+    first = found['sites'][0]
     return {
         **base,
         'kind': 'authorize',
-        'domain': domain,
-        'source': source,
-        'real_ip': real_ip,
-        'nginx': nginx,
-        'config': config,
-        'layout': layout,
+        'domain': first['domain'],
+        'domains': [s['domain'] for s in found['sites']],
+        'sites': [[s['domain'], str(s['config'])] for s in found['sites']],
+        'skipped': found['skipped'],
+        'source': found['source'],
+        'real_ip': first['real_ip'],
+        'nginx': found['nginx'],
+        'config': first['config'],
+        'layout': found['layout'],
     }
 
 
@@ -172,6 +174,7 @@ def facts(found):
     return {
         'kind': found['kind'],
         'domain': found.get('domain'),
+        'domains': found.get('domains') or ([found['domain']] if found.get('domain') else []),
         'config': str(found.get('config') or ''),
         'nginx': str(found.get('nginx') or ''),
         'port': found['port'],
@@ -186,7 +189,13 @@ def describe(found, plan):
     kind, web = found['kind'], found['web']
     name = '后台一键 IP 修复 / Web IP repair' if web else 'IP 修复 / IP repair'
     origin = f' ({found["source"]})' if found.get('source') else ''
-    route = f'{found.get("domain")}{origin} → 127.0.0.1:{found["port"]} · {found["unit"]}' + (
+    shown = ', '.join(found.get('domains') or [str(found.get('domain'))])
+    for skipped, reason in found.get('skipped') or ():
+        plan.note(
+            'caution',
+            f'{skipped}: 不在本计划中，保持不变 / not in this plan, left unchanged: {reason}',
+        )
+    route = f'{shown}{origin} → 127.0.0.1:{found["port"]} · {found["unit"]}' + (
         f' · {found["config"]} ({found["layout"]})' if found.get('config') else ''
     )
     if 'real_ip' in found:
@@ -265,6 +274,10 @@ def apply(found):
         'config': str(found['config']),
         'identity': helper.parent.name,
     }
+    if found.get('sites') and not legacy:
+        # All sites of the deployment; the user's plan names their domains.
+        private['sites'] = found['sites']
+        plan['domains'] = [s[0] for s in found['sites']]
     sudo_rule.install_authorization(helper, private, user, web)
     if legacy:
         try:

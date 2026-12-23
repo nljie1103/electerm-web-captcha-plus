@@ -355,6 +355,135 @@ def registration(info, home):
     return 'partial'
 
 
+CONFIG_LABEL = 'com.docker.compose.project.config_files'
+WORKDIR_LABEL = 'com.docker.compose.project.working_dir'
+ENVIRONMENT = 'environment.json'
+
+
+def _real(path):
+    try:
+        return str(Path(path).resolve(strict=True))
+    except (OSError, RuntimeError):
+        return os.path.abspath(str(path))
+
+
+def compose_identity(info):
+    """The Compose project, files and working directory the container was
+    created from, as its labels record them (Docker keeps no other record)."""
+    labels = (info.get('Config') or {}).get('Labels') or {}
+    files = [f for f in (labels.get(CONFIG_LABEL) or '').split(',') if f]
+    return {
+        'project': labels.get('com.docker.compose.project'),
+        'service': labels.get('com.docker.compose.service'),
+        'configFiles': files,
+        'workingDir': labels.get(WORKDIR_LABEL) or None,
+    }
+
+
+def ownership(info, compose):
+    """'own' when the container was created from this Compose file, 'foreign'
+    when from another one (a copy elsewhere, a stale or a second deployment of
+    the same project name), 'unknown' when its labels name no file."""
+    files = compose_identity(info)['configFiles']
+    if not files:
+        return 'unknown'
+    mine = _real(compose)
+    return 'own' if any(_real(f) == mine for f in files) else 'foreign'
+
+
+def bind_mounts(info):
+    return sorted(
+        (
+            {'source': m.get('Source'), 'destination': m.get('Destination')}
+            for m in info.get('Mounts') or []
+            if m.get('Type') == 'bind'
+        ),
+        key=lambda m: m['destination'] or '',
+    )
+
+
+def environment_record(compose, home, info, conflict=None, now=None):
+    """host/environment.json: what the container needs to decide whether
+    Tianai may run (runtime/environment.js reads it), written by the host
+    agent or the installer for one container (its id), never trusted for a
+    container it was not written for."""
+    from . import environment
+
+    record = environment.assess(Path(compose).parent)
+    record.update(
+        {
+            'version': 1,
+            'checkedAt': int((now if now is not None else time.time()) * 1000),
+            'compose': str(compose),
+            'home': str(home),
+            'container': (info or {}).get('Id'),
+            'identity': compose_identity(info) if info else None,
+            'ownership': ownership(info, compose) if info else None,
+            'mounts': bind_mounts(info) if info else [],
+            'registration': registration(info, home) if info else 'missing',
+        }
+    )
+    if conflict:
+        record['conflict'] = conflict
+    return record
+
+
+# An unchanged record is still rewritten this often, so its checkedAt shows
+# that the host agent is alive (the console reports a stale record).
+ENVIRONMENT_HEARTBEAT_MS = 15 * 60 * 1000
+
+
+def write_environment(compose, home, info, gid=None, conflict=None, now=None):
+    """Write host/environment.json when it changed (its timestamp aside) or
+    its heartbeat is due. Returns (record, written)."""
+    record = environment_record(compose, home, info, conflict, now)
+    path = host_dir(home) / ENVIRONMENT
+    try:
+        previous = json.loads(read_host_file(path) or 'null')
+    except (common.InstallError, OSError, ValueError):
+        previous = None
+    if isinstance(previous, dict):
+        checked = previous.pop('checkedAt', None)
+        fresh = (
+            isinstance(checked, int)
+            and 0 <= record['checkedAt'] - checked < ENVIRONMENT_HEARTBEAT_MS
+        )
+        if fresh and previous == {k: v for k, v in record.items() if k != 'checkedAt'}:
+            return record, False
+    if gid is None:
+        gid = host_dir(home).lstat().st_gid
+    write_host_file(home, ENVIRONMENT, json.dumps(record, indent=2) + '\n', gid)
+    return record, True
+
+
+def verify_created(info, compose, home):
+    """Refuse a container that was not created from this Compose file or that
+    lacks a CAPTCHA Plus mount, naming what Docker actually used."""
+    identity = compose_identity(info)
+    common.require(
+        ownership(info, compose) == 'own',
+        '容器不是由 '
+        + str(compose)
+        + ' 创建的 / The container was created from '
+        + (', '.join(identity['configFiles']) or 'an unknown Compose file')
+        + ', not from '
+        + str(compose)
+        + '. Another Compose project or a copy of this deployment manages the same container; '
+        'remove the one that is no longer used.',
+    )
+    state = registration(info, home)
+    common.require(
+        state == 'extension',
+        '容器缺少 CAPTCHA Plus 挂载 / The container lacks CAPTCHA Plus mounts ('
+        + state
+        + '). Docker mounted: '
+        + (
+            ', '.join(m['source'] + ' -> ' + m['destination'] for m in bind_mounts(info))
+            or 'nothing'
+        ),
+    )
+
+
 def published_port(info, container_port):
     """The single loopback host port published for the container's listener."""
     ports = ((info.get('NetworkSettings') or {}).get('Ports') or {}).get(

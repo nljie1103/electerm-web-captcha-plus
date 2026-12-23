@@ -21,23 +21,23 @@ class Subject(unittest.TestCase):
         self.assertTrue(check_release.subject_problems(TAG, message), message)
 
     def test_accepted(self):
-        self.ok('修复 天爱运行时权限异常与部署迁移 v1.2.3')
-        self.ok('更新 统一限流与资源保护 v1.2.3\n')
-        self.ok('更新 统一限流与资源保护 v1.2.3\n\n正文说明。\n')
+        self.ok('v1.2.3 天爱运行时权限异常与部署迁移')
+        self.ok('v1.2.3 统一限流与资源保护\n')
+        self.ok('v1.2.3 统一限流与资源保护\n\n完整说明见 .github/releases/v1.2.3.md。\n')
 
     def test_rejected(self):
-        self.bad('v1.2.3 统一限流与资源保护')  # the retired form, version first
-        self.bad('修复/更新 统一限流 v1.2.3')
-        self.bad('修复 统一限流 v1.2.4')  # another version
-        self.bad('修复 统一限流 v1.2.3 ')  # trailing text after the version
-        self.bad('修复 v1.2.3')  # no summary
-        self.bad('修复 fix things v1.2.3')  # no Chinese summary
-        self.bad('新增 统一限流 v1.2.3')  # neither verb
-        self.bad('修复  统一限流 v1.2.3x')
+        self.bad('更新 统一限流与资源保护 v1.2.3')  # the version at the end
+        self.bad('修复 统一限流 v1.2.3')
+        self.bad('v1.2.3 修复 统一限流')  # a prefix word after the version
+        self.bad('v1.2.4 统一限流')  # another version
+        self.bad('v1.2.3 统一限流 ')  # trailing space
+        self.bad('v1.2.3')  # no summary
+        self.bad('v1.2.3 fix things')  # no Chinese summary
+        self.bad('v1.2.3x 统一限流')
 
     def test_no_ai_trailers(self):
-        self.bad('更新 统一限流 v1.2.3\n\nCo-Authored-By: Someone <a@example.com>\n')
-        self.bad('更新 统一限流 v1.2.3\n\nco-authored-by: Someone <a@example.com>\n')
+        self.bad('v1.2.3 统一限流\n\nCo-Authored-By: Someone <a@example.com>\n')
+        self.bad('v1.2.3 统一限流\n\nco-authored-by: Someone <a@example.com>\n')
 
 
 def commit(verified=True, reason='valid', author=OWNER, committer=OWNER):

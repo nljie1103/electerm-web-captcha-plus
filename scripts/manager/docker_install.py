@@ -205,7 +205,20 @@ def docker_preflight(cmd, name, service, path, home):
         )
         common.require(
             files == [str(path)] or (override.is_file() and files == [str(path), str(override)]),
-            'Container uses other Compose files; preserve them and integrate manually.',
+            '容器由其他 Compose 文件创建 / The container of service '
+            + name
+            + ' was created from '
+            + (', '.join(f for f in files if f) or 'an unknown Compose file')
+            + ', not from '
+            + str(path)
+            + '. Docker keeps one container per Compose project and service. If this deployment '
+            'moved here, stop the host agent of the old one (systemctl disable --now '
+            'captcha-plus-agent-<id>.service), create the container from this file '
+            '(docker compose -f '
+            + str(path)
+            + ' up --no-start --force-recreate '
+            + name
+            + ') and run this again. Otherwise keep the other Compose files and integrate manually.',
         )
         prior = 'override' if len(files) == 2 else 'compose'
         prior_cmd = cmd + (['-f', str(override)] if prior == 'override' else [])
@@ -430,6 +443,11 @@ def docker_locked(args, path, cmd, name, service, home):
         common.run(*cmd, 'config', '--quiet')
         recreate(cmd, name)
         check_http(cmd, name, True)
+        # What Docker actually created: from this Compose file, with every
+        # CAPTCHA Plus mount (a stale or second Compose file is a failure).
+        info = docker_host.inspect(docker_host.container_id(cmd, name))
+        docker_host.verify_created(info, path, home)
+        docker_host.write_environment(path, home, info, gid)
         common.run(
             *cmd,
             'exec',

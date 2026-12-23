@@ -11,10 +11,12 @@
 import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { cpus, loadavg } from 'node:os'
 
-export const healthStates = Object.freeze(['DISABLED', 'UNKNOWN', 'HEALTHY', 'SLEEPING', 'STARTING', 'DEGRADED', 'UNAVAILABLE', 'RECOVERING', 'CONFIG_ERROR'])
+export const healthStates = Object.freeze(['DISABLED', 'UNKNOWN', 'HEALTHY', 'SLEEPING', 'STARTING', 'DEGRADED', 'UNAVAILABLE', 'RECOVERING', 'CONFIG_ERROR', 'RESTRICTED'])
 // Probe results: ok, sleeping, starting, unavailable, config, rate-limited,
+// restricted (the provider does not run in this environment, such as Tianai in
+// a BaoTa-managed tree: no failure count, no recovery attempts),
 // inconclusive (overload or an answer the monitor cannot interpret).
-const results = new Set(['ok', 'sleeping', 'starting', 'unavailable', 'config', 'rate-limited', 'inconclusive'])
+const results = new Set(['ok', 'sleeping', 'starting', 'unavailable', 'config', 'rate-limited', 'restricted', 'inconclusive'])
 const signalSpacing = 10_000
 const tickMs = 5_000
 const maxConcurrent = 2
@@ -85,6 +87,7 @@ export function createHealthMonitor({ providers, policy, audit = () => {}, overl
       if (state === 'HEALTHY') audit('captcha-provider-restored', { provider: id })
     }
     if (state === 'CONFIG_ERROR' && from !== 'CONFIG_ERROR') audit('captcha-provider-config-error', { provider: id, code })
+    if (state === 'RESTRICTED' && from !== 'RESTRICTED') audit('captcha-provider-restricted', { provider: id, code })
   }
   async function recover(id, s, provider, p) {
     const t = now()
@@ -125,6 +128,10 @@ export function createHealthMonitor({ providers, policy, audit = () => {}, overl
     if (result === 'config') {
       s.failures = 0
       return move(id, s, 'CONFIG_ERROR', code)
+    }
+    if (result === 'restricted') {
+      s.failures = 0
+      return move(id, s, 'RESTRICTED', code)
     }
     if (result === 'rate-limited') return move(id, s, s.state === 'UNAVAILABLE' ? 'UNAVAILABLE' : 'DEGRADED', code)
     if (result === 'inconclusive') return move(id, s, s.state === 'HEALTHY' ? 'DEGRADED' : s.state, code || 'inconclusive')
@@ -227,7 +234,7 @@ export function createHealthMonitor({ providers, policy, audit = () => {}, overl
     failoverActive(id) {
       const p = policy()
       const s = status.get(id)
-      return !!(p.monitor && p.failover && s && (s.state === 'UNAVAILABLE' || (s.state === 'RECOVERING' && s.confirmed)))
+      return !!(p.monitor && p.failover && s && (s.state === 'UNAVAILABLE' || s.state === 'RESTRICTED' || (s.state === 'RECOVERING' && s.confirmed)))
     },
     // The first healthy fallback renderer: the native character renderer,
     // then the pure JavaScript one. None: fail closed.
@@ -247,7 +254,7 @@ export function createHealthMonitor({ providers, policy, audit = () => {}, overl
         lastFailure: s.lastFailure || null,
         lastRecovery: s.lastRecovery || null,
         recoveryAttempts: s.attempts,
-        failover: !!(p.monitor && p.failover && (s.state === 'UNAVAILABLE' || (s.state === 'RECOVERING' && s.confirmed)))
+        failover: !!(p.monitor && p.failover && (s.state === 'UNAVAILABLE' || s.state === 'RESTRICTED' || (s.state === 'RECOVERING' && s.confirmed)))
       }]))
     }
   }

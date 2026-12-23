@@ -152,7 +152,7 @@ def source(args, plan):
         'preserve',
         "宿主程序、.env、数据目录与扩展的安全配置 / the host, its .env and data, and the extension's security settings",
     )
-    describe_tianai(plan, tianai_state(destination, args.tianai))
+    describe_tianai(plan, tianai_state(destination, args.tianai), destination)
     if unit and not predates_persistence(version):
         plan.note(
             'preserve' if guard == 'current' else 'install',
@@ -181,13 +181,44 @@ def source(args, plan):
     return host, destination, installed
 
 
-def describe_tianai(plan, state):
+def _existing(path):
+    """The nearest existing directory at or above path (a plan runs before
+    the deployment's directories exist)."""
+    path = Path(path)
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return path
+
+
+def describe_tianai(plan, state, destination=None):
+    if state != 'none' and destination is not None:
+        from . import environment
+
+        place = environment.assess(_existing(destination.parent))
+        if place['state'] != 'supported':
+            where = place['baota']['root'] if place['state'] == 'protected_environment' else None
+            plan.note(
+                'caution',
+                (
+                    '天爱：此位置不支持（宝塔管理目录 '
+                    + where
+                    + '），将跳过天爱；CAPTCHA Plus 照常安装 / '
+                    'Tianai is not supported in this location (inside ' + where + ', a directory '
+                    'tree BaoTa resets permissions on) and is skipped; CAPTCHA Plus installs as usual'
+                )
+                if where
+                else (
+                    '天爱：无法确认此位置，将跳过天爱；CAPTCHA Plus 照常安装 / Tianai: this location '
+                    'could not be verified, so Tianai is skipped; CAPTCHA Plus installs as usual'
+                ),
+            )
+            return
     if state == 'preserve':
         plan.note('preserve', '天爱 Java 运行时 / the existing Tianai Java runtime')
     elif state == 'install':
         plan.note(
             'install',
-            '天爱 Java 运行时（扩展私有，可用系统 Java 时直接使用） / Tianai Java runtime (private to the extension; a usable system Java is used as is)',
+            '天爱 Java 运行时（扩展私有，经校验的内置 Java 21） / Tianai Java runtime (private to the extension: the verified bundled Java 21)',
         )
 
 
@@ -249,7 +280,7 @@ def docker(args, plan):
         'preserve',
         "服务数据卷与 Compose 文件其余内容 / the service's data volume and the rest of the Compose file",
     )
-    describe_tianai(plan, tianai_state(destination, args.tianai))
+    describe_tianai(plan, tianai_state(destination, args.tianai), destination)
     plan.note('restart', f'{name}: 重建容器一次 / container recreated once')
     plan.note('safety', SAFETY)
     return path, name, installed

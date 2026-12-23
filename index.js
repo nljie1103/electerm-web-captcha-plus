@@ -7,6 +7,7 @@ import { openSecurityStore } from './settings/store.js'
 import { existsSync } from 'node:fs'
 import { findJava, jar } from './runtime/java.js'
 import { createManagedTianai } from './runtime/managed-tianai.js'
+import { currentEnvironment } from './runtime/environment.js'
 import { resolve } from 'node:path'
 import { createLoginGuard, loginGuardPolicy } from './settings/login-guard.js'
 import { createIpSource, createIpWhitelist } from './settings/ip-whitelist.js'
@@ -135,7 +136,15 @@ export function createExtension(env = process.env, options) {
     ipStatus: req => ({ source: ipSource.mode, ...ipSource.diagnose(req), currentIp: ipSource.resolve(req), matched: !!current.whitelist.matches(req) }),
     testEngine: effective => createLoginMfa(effective, { ...options, securityState: { usedProofs: securityState.usedProofs } }),
     tianaiMode: local ? 'managed' : 'external',
-    tianaiStatus: () => local ? { mode: 'embedded', available: javaAvailable(), running: local.running(), ...local.status() } : { mode: 'external', available: !!bootstrap.TIANAI_TOKEN || !!options.tianaiProvider },
+    // Where this deployment lives (canonical path, BaoTa result and, for
+    // Docker, the host's record of the container), for the console.
+    environment: () => local ? local.status().environment : currentEnvironment(),
+    tianaiStatus: () => {
+      if (!local) return { mode: 'external', available: !!bootstrap.TIANAI_TOKEN || !!options.tianaiProvider }
+      const status = local.status()
+      // No Java lookup where Tianai is not supported.
+      return { mode: 'embedded', available: !['protected_environment', 'unknown'].includes(status.support.state) && javaAvailable(), running: local.running(), ...status }
+    },
     health: () => ({ policy: healthPolicy(current.env), providers: health.snapshot(), tianai: local ? local.status() : null }),
     activate: (next) => {
       guard.configure(next.env)

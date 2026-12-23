@@ -1,14 +1,20 @@
 import { createHash } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
-import { mkdir, mkdtemp, readdir, rename, rm, readFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rename, rm, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { Readable, Transform } from 'node:stream'
 import { execFileSync } from 'node:child_process'
-import { findJava, runtimeDir, jar } from '../runtime/java.js'
+import { bundledJava, createRuntimeVerifier, diagnoseCommand, findJava, manifestOf, manifestPath, runtimeDir, jar } from '../runtime/java.js'
+// Idempotent: a bundled runtime that runs and matches its manifest is kept as
+// it is. Otherwise the pinned, checksummed Temurin archive is installed again
+// (the previous runtime is restored if the new one does not run). Nothing here
+// changes the mode of an existing file: a runtime whose permissions were
+// changed by another tool is replaced from the verified archive.
 const expected = (await readFile(new URL('../runtime/SHA256SUMS', import.meta.url), 'utf8')).split(/\s+/)[0]
 if (createHash('sha256').update(await readFile(jar)).digest('hex') !== expected) throw new Error('Tianai JAR integrity check failed')
-if (findJava()) {
+const bundledReady = async () => diagnoseCommand(bundledJava).ok && (await createRuntimeVerifier()()).ok
+if (await bundledReady()) {
   console.log('Tianai: Java runtime ready')
   process.exit(0)
 }
@@ -25,7 +31,13 @@ const checksums = {
   'x64_windows': 'e15ee1e54a5a3b38027a09cedfa87bc3348d7dd3ce50866dd3d9671d7fffc6c1'
 }
 const hash = checksums[arch + '_' + platform]
-if (!hash) throw new Error('Tianai: this platform requires an installed Java 21+ runtime')
+if (!hash) {
+  if (process.env.TIANAI_ALLOW_SYSTEM_JAVA === '1' && findJava()) {
+    console.log('Tianai: using the system Java runtime (TIANAI_ALLOW_SYSTEM_JAVA=1)')
+    process.exit(0)
+  }
+  throw new Error('Tianai: no bundled Java runtime for this platform; install Java 21+ and set TIANAI_ALLOW_SYSTEM_JAVA=1')
+}
 const ext = platform === 'windows' ? 'zip' : 'tar.gz'
 const name = 'OpenJDK21U-jre_' + arch + '_' + platform + '_hotspot_21.0.13.1_2.' + ext
 await mkdir(runtimeDir, { recursive: true, mode: 0o700 })
@@ -48,20 +60,32 @@ try {
   execFileSync('tar', ['-xf', archive, '-C', extracted], { timeout: 120000, stdio: 'inherit' })
   const dirs = (await readdir(extracted, { withFileTypes: true })).filter(d => d.isDirectory())
   if (dirs.length !== 1) throw new Error('Unexpected Java archive layout')
-  // Repair only the staged private JRE; leave system Java untouched.
+  const manifest = await manifestOf(join(extracted, dirs[0].name))
+  // Replace only the private JRE; leave system Java untouched.
   const old = join(runtimeDir, 'jre')
   const backup = join(temp, 'previous-jre')
+  const previousManifest = join(temp, 'previous-manifest.json')
   let moved = false
+  let movedManifest = false
   try {
     await rename(old, backup)
     moved = true
   } catch (error) { if (error.code !== 'ENOENT') throw error }
   try {
+    await rename(manifestPath, previousManifest)
+    movedManifest = true
+  } catch (error) { if (error.code !== 'ENOENT') throw error }
+  try {
     await rename(join(extracted, dirs[0].name), old)
-    if (!findJava()) throw new Error('Downloaded Java runtime is not runnable (check OS libraries)')
+    await writeFile(join(temp, 'manifest.json'), JSON.stringify(manifest) + '\n', { mode: 0o644 })
+    await rename(join(temp, 'manifest.json'), manifestPath)
+    if (!diagnoseCommand(bundledJava).ok) throw new Error('Downloaded Java runtime is not runnable (check OS libraries)')
+    if (!(await createRuntimeVerifier()()).ok) throw new Error('Installed Java runtime does not match its archive')
   } catch (error) {
     await rm(old, { recursive: true, force: true })
+    await rm(manifestPath, { force: true })
     if (moved) await rename(backup, old)
+    if (movedManifest) await rename(previousManifest, manifestPath)
     throw error
   }
   console.log('Tianai: verified private Java runtime installed')

@@ -1,5 +1,6 @@
 """Install-time web repair authorization: inference, confirmation, F20 (offline)."""
 
+import json
 import subprocess
 import sys
 import tempfile
@@ -95,14 +96,57 @@ class DetectRouteTests(unittest.TestCase):
         )
         self.assertEqual(result[:2], ('electerm.example', 'Nginx'))
 
-    def test_ambiguous_sites_ask_once(self):
-        asked = []
+    def sites(self, text, env=None, domain=None):
+        with patch.object(
+            nginx_route, 'nginx_binary', return_value=Path('/usr/sbin/nginx')
+        ), patch.object(common, 'run', return_value=text), patch.object(
+            proxy_config, 'root_owned'
+        ), patch.object(Path, 'lstat', return_value=SimpleNamespace(st_uid=0)):
+            return nginx_route.detect_sites(env or {}, 5577, domain)
+
+    def test_several_sites_of_one_deployment_are_one_plan_without_a_question(self):
         result = self.detect(
             dump(vhost('one.example'), vhost('two.example')),
-            choose=lambda hosts: asked.append(hosts) or 'two.example',
+            choose=lambda hosts: self.fail('a deployment is never chosen by domain'),
         )
-        self.assertEqual(asked, [['one.example', 'two.example']])
-        self.assertEqual(result[:2], ('two.example', 'selected'))
+        self.assertEqual(result[:2], ('one.example', 'Nginx'))
+        found = self.sites(dump(vhost('one.example'), vhost('two.example')))
+        self.assertEqual([s['domain'] for s in found['sites']], ['one.example', 'two.example'])
+        self.assertEqual(
+            [s['config'] for s in found['sites']],
+            [Path('/etc/nginx/sites-enabled/site0'), Path('/etc/nginx/sites-enabled/site1')],
+        )
+        self.assertEqual(found['skipped'], [])
+
+    def test_several_names_in_one_server_block(self):
+        found = self.sites(dump(vhost('one.example two.example')))
+        self.assertEqual(
+            [(s['domain'], s['config'].name) for s in found['sites']],
+            [('one.example', 'site0'), ('two.example', 'site0')],
+        )
+
+    def test_a_site_that_fails_the_checks_is_skipped_and_named(self):
+        unsafe = vhost('bad.example').replace(
+            'proxy_set_header Host $host;',
+            'proxy_set_header Host $host;\n        set_real_ip_from 0.0.0.0/0;\n        real_ip_header X-Forwarded-For;',
+        )
+        found = self.sites(dump(vhost('good.example'), unsafe))
+        self.assertEqual([s['domain'] for s in found['sites']], ['good.example'])
+        self.assertEqual([d for d, _ in found['skipped']], ['bad.example'])
+
+    def test_public_origin_keeps_the_other_hostnames_out_and_says_why(self):
+        found = self.sites(
+            dump(vhost('electerm.example'), vhost('other.example')),
+            {'PUBLIC_ORIGIN': 'https://electerm.example'},
+        )
+        self.assertEqual([s['domain'] for s in found['sites']], ['electerm.example'])
+        self.assertEqual([d for d, _ in found['skipped']], ['other.example'])
+        self.assertIn('PUBLIC_ORIGIN', found['skipped'][0][1])
+
+    def test_separate_deployments_are_never_merged_by_shared_names(self):
+        # Another backend port is another deployment: its sites are not ours.
+        found = self.sites(dump(vhost('one.example'), vhost('two.example', port=6677)))
+        self.assertEqual([s['domain'] for s in found['sites']], ['one.example'])
 
     def test_no_matching_site_is_reported(self):
         with self.assertRaisesRegex(common.InstallError, 'no HTTPS Nginx site'):
@@ -250,7 +294,19 @@ class ConfigureTests(unittest.TestCase):
             'live_env',
             return_value=(Path('/srv/electerm-web/.env'), '', self.env, 5577),
         ), patch.object(
-            nginx_route, 'detect_route', side_effect=detect or (lambda *a: route)
+            nginx_route,
+            'detect_sites',
+            side_effect=lambda *a: (
+                detect(*a)
+                if detect
+                else {
+                    'sites': [{'domain': route[0], 'config': route[3], 'real_ip': route[5]}],
+                    'source': route[1],
+                    'nginx': route[2],
+                    'layout': route[4],
+                    'skipped': [],
+                }
+            ),
         ), patch('builtins.open', tty), patch.object(
             common, 'run', side_effect=lambda *a, **k: installs.append(a) or ''
         ), patch.object(proxy_config, 'root_owned'), patch.object(
@@ -273,6 +329,45 @@ class ConfigureTests(unittest.TestCase):
             with self.subTest(answer=answer):
                 installs, _ = self.configure([answer])
                 self.assertEqual([call for call in installs if 'install' in call], [])
+
+    def test_a_source_deployment_behind_two_domains_gets_one_plan_for_both(self):
+        found = {
+            'kind': 'authorize',
+            'helper': Path('/usr/local/lib/captcha-plus-proxy/0123456789abcdef/helper'),
+            'planfile': Path('/nonexistent-settings/proxy-repair.json'),
+            'port': 5577,
+            'unit': 'electerm-web.service',
+            'web': True,
+            'explicit': False,
+            'stale': False,
+            'domain': 'a.example',
+            'domains': ['a.example', 'b.example'],
+            'sites': [
+                ['a.example', '/etc/nginx/sites-enabled/a'],
+                ['b.example', '/etc/nginx/sites-enabled/b'],
+            ],
+            'skipped': [],
+            'nginx': Path('/usr/sbin/nginx'),
+            'config': Path('/etc/nginx/sites-enabled/a'),
+            'layout': 'system',
+        }
+        private, written = [], []
+        with patch.object(
+            terminal_setup.sudo_rule,
+            'install_authorization',
+            lambda helper, plan, user, web: private.append(plan),
+        ), patch.object(
+            terminal_setup.env_file,
+            'atomic_env',
+            lambda path, text: written.append(json.loads(text)),
+        ):
+            self.assertTrue(terminal_setup.apply(found))
+        self.assertEqual(private[0]['sites'], found['sites'])
+        self.assertNotIn('domains', private[0])
+        self.assertEqual(written[0]['domains'], ['a.example', 'b.example'])
+        self.assertEqual(repair_plan.domains(written[0]), ['a.example', 'b.example'])
+        self.assertEqual(terminal_setup.facts(found)['domains'], ['a.example', 'b.example'])
+        self.assertEqual(repair_plan.domains({'domain': 'a.example'}), ['a.example'])
 
     def test_explicit_domain_declined_is_an_error(self):
         with self.assertRaisesRegex(common.InstallError, 'declined'):

@@ -1,6 +1,6 @@
-> Since v0.5.0, normal installation does not download Java. Install Java 21+ or explicitly run `npm run setup` before enabling Tianai. The checksum-verified bundled JAR starts when enabled or tested, on loopback with an ephemeral port, and exits with its parent. Since v0.5.2 it also stops after five minutes without provider activity and restarts on demand. External service instructions are optional.
+> The embedded Tianai provider runs on the bundled Java 21 runtime that the installer's `--tianai` option (or `npm run setup`) downloads and verifies; a system Java is used only with `TIANAI_ALLOW_SYSTEM_JAVA=1`. The checksum-verified bundled JAR starts on demand, on loopback with an ephemeral port, sleeps when idle and exits with its parent. It is not supported inside directory trees that BaoTa resets permissions on; see [where CAPTCHA Plus and Tianai are supported](../../docs/compatibility.md). External service instructions are optional.
 
-> v0.5.0 起普通安装不下载 Java；仅使用天爱时准备 Java 21+ 或主动执行 `npm run setup`。内置服务无需独立容器，v0.5.2 起五分钟无厂商操作即退出，下次自动启动，以下外部服务配置仅用于兼容旧部署。
+> 内置天爱使用安装器 `--tianai` 选项（或 `npm run setup`）下载并校验的内置 Java 21 运行时；仅在设置 `TIANAI_ALLOW_SYSTEM_JAVA=1` 时使用系统 Java。内置服务无需独立容器，按需启动、空闲休眠。在宝塔会重置权限的目录树内不受支持，详见[支持范围](../../docs/compatibility.zh-CN.md)。以下外部服务配置仅用于兼容旧部署。
 
 # 天爱验证码（官方 Java 1.5.6）
 

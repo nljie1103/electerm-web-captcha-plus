@@ -5,6 +5,7 @@ import json
 import os
 import pwd
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -643,6 +644,59 @@ def docker_agent_unit(dep):
     return Path('/etc/systemd/system') / docker_agent_name(dep.compose, dep.service)
 
 
+UNIT_ROOT = Path('/etc/systemd/system')
+
+
+def agent_units(root=None):
+    """(unit path, {compose, service, project, home}) of every installer-owned
+    host agent unit on this host."""
+    root = Path(root or UNIT_ROOT)
+    for unit in sorted(root.glob('captcha-plus-agent-*.service')):
+        try:
+            text = unit.read_text()
+        except OSError:
+            continue
+        if unit.is_symlink() or not text.startswith(AGENT_MARK + '\n'):
+            continue
+        line = next((x for x in text.splitlines() if x.startswith('ExecStart=')), '')
+        try:
+            args = shlex.split(line[len('ExecStart=') :])
+        except ValueError:
+            continue
+
+        def option(name, args=args):
+            if name not in args[:-1]:
+                return None
+            # quote() doubles % and $ for systemd.
+            return args[args.index(name) + 1].replace('%%', '%').replace('$$', '$')
+
+        yield (
+            unit,
+            {
+                'compose': option('--compose-file'),
+                'service': option('--service'),
+                'project': option('--project-name'),
+                'home': option('--docker-home'),
+            },
+        )
+
+
+def conflicting_agents(dep, root=None):
+    """Other host agents for the same Compose project and service: Docker
+    has one container for them, so two agents would act on the same one from
+    different Compose files."""
+    mine = docker_agent_name(dep.compose, dep.service)
+    return [
+        (unit, agent)
+        for unit, agent in agent_units(root)
+        if unit.name != mine and agent['project'] == dep.project and agent['service'] == dep.service
+    ]
+
+
+def unit_active(name):
+    return subprocess.run(['systemctl', 'is-active', '--quiet', name]).returncode == 0
+
+
 def owned_agent_unit(unit):
     common.require(
         not unit.is_symlink()
@@ -658,6 +712,25 @@ def provision_docker_agent(dep):
     common.require(shutil.which('systemctl'), 'systemd is required for the host agent')
     unit = docker_agent_unit(dep)
     name = unit.name
+    for other, agent in conflicting_agents(dep):
+        common.require(
+            not unit_active(other.name),
+            'Another host agent already manages Compose project '
+            + dep.project
+            + ' service '
+            + dep.service
+            + ' from '
+            + str(agent['compose'])
+            + ' ('
+            + other.name
+            + '). Docker keeps one container for them, so only one deployment may manage it: '
+            'uninstall the one that is no longer used (install.sh docker uninstall --compose-file '
+            + str(agent['compose'])
+            + '), or stop its agent (systemctl disable --now '
+            + other.name
+            + '), then run this again.',
+        )
+        print('Host agent: an inactive agent of the same project remains:', other.name, flush=True)
     content = render_docker_agent(dep)
     created = changed = False
     if unit.exists() or unit.is_symlink():

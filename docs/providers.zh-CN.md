@@ -26,6 +26,8 @@
 
 无需申请密钥的本地方案见[登录验证配置](../README.md)和[天爱部署指南](../services/tianai/README.md)。
 
+上述商业服务与本地方案在 CAPTCHA Plus 的任意安装位置均可使用。内置天爱则不然：在宝塔面板会重置权限的目录树内它不受支持并保持禁用。详见[CAPTCHA Plus 与天爱的支持范围](compatibility.zh-CN.md)。
+
 ---
 
 ## 🛡️ Cloudflare Turnstile

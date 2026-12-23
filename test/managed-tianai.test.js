@@ -7,6 +7,13 @@ import { PassThrough } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createManagedTianai, startBudget } from '../runtime/managed-tianai.js'
 
+// Wait for a state rather than a fixed time: a start awaits the environment
+// and integrity checks, which take longer on a loaded machine.
+async function until(service, state, ms = 2000) {
+  for (const end = Date.now() + ms; service.state() !== state && Date.now() < end;) await delay(10)
+  return service.state()
+}
+
 function fakeJava({ ready = true, readyDelay = 5, failHealth = false } = {}) {
   const spawned = []
   const challenges = new Map()
@@ -51,7 +58,7 @@ function fakeJava({ ready = true, readyDelay = 5, failHealth = false } = {}) {
     if (path === '/verify') return Response.json({ ok: challenges.get(body.id) === live && body.data?.left === 7 })
     return new Response('no', { status: 404 })
   }
-  return { spawned, generated, spawnProcess, request, java: () => '/usr/bin/java' }
+  return { spawned, generated, spawnProcess, request, java: () => '/usr/bin/java', environment: () => ({ state: 'supported' }), integrity: async () => ({ ok: true }) }
 }
 
 test('cold start waits for readiness and warms up every configured type; concurrent callers share it', async () => {
@@ -112,14 +119,13 @@ test('with sleep disabled the runtime stays up and restarts after a crash', asyn
   const java = fakeJava()
   const service = createManagedTianai({ ...java, idleMs: 30, restartDelays: [20] })
   service.configure({ sleep: false })
-  await delay(80)
-  assert.equal(service.state(), 'running')
+  assert.equal(await until(service, 'running'), 'running')
   await delay(200)
   assert.equal(service.state(), 'running', 'no idle sleep')
   java.spawned[0].crash()
-  await delay(150)
+  await delay(20)
+  assert.equal(await until(service, 'running'), 'running')
   assert.equal(java.spawned.length, 2)
-  assert.equal(service.state(), 'running')
   // Turning sleep back on lets it sleep again.
   service.configure({ sleep: true, idleMs: 30 })
   await delay(1200)
@@ -170,4 +176,60 @@ test('restart replaces the process for the health monitor\'s recovery', async ()
   assert.equal(java.spawned.length, 2)
   assert.equal(service.state(), 'running')
   service.stop()
+})
+
+test('a Java that cannot run is reported with its own reason, and recovers once it can', async () => {
+  const java = fakeJava()
+  let diagnosis = { ok: false, code: 'java-permission-denied', source: 'bundled' }
+  let clock = 0
+  const now = () => (clock += 10_000)
+  const service = createManagedTianai({ ...java, java: () => (diagnosis ? diagnosis : '/usr/bin/java'), now })
+  await assert.rejects(service.generate('SLIDER'), error => error.code === 'java-permission-denied')
+  assert.equal(service.status().lastError.code, 'java-permission-denied')
+  assert.deepEqual(service.status().java, { code: 'java-permission-denied', source: 'bundled', detail: undefined })
+  assert.equal(java.spawned.length, 0)
+  // The host agent restored the permissions: the next start runs Java.
+  diagnosis = null
+  const challenge = await service.generate('SLIDER')
+  assert.ok(challenge.id)
+  assert.equal(service.status().java, null)
+  service.stop()
+})
+
+test('Java\'s own error output is kept, bounded, when it exits during startup', async () => {
+  const java = fakeJava({ ready: false })
+  const service = createManagedTianai({ ...java, startupMs: 2000 })
+  const failed = service.generate('SLIDER')
+  failed.catch(() => {})
+  for (let i = 0; i < 200 && !java.spawned.length; i++) await delay(10)
+  java.spawned[0].stderr.write('Error: Could not find or load main class\n'.repeat(200))
+  await delay(20)
+  java.spawned[0].crash()
+  await assert.rejects(failed, error => error.code === 'startup-exit')
+  const { detail } = service.status().lastError
+  assert.match(detail, /Could not find or load main class/)
+  assert.ok(detail.length <= 300)
+  service.stop()
+})
+
+test('the status explains the runtime: Java version and source, last generation, why it stopped, recovery attempts', async () => {
+  const java = fakeJava()
+  const service = createManagedTianai({ ...java, java: () => ({ ok: true, command: '/usr/bin/java', source: 'bundled', version: 21 }), idleMs: 40, challengeTtl: 10 })
+  assert.equal(service.status().lastGenerated, null)
+  await service.generate('SLIDER')
+  let status = service.status()
+  assert.deepEqual(status.runtime, { source: 'bundled', version: 21, arch: process.arch })
+  assert.ok(status.lastGenerated >= status.lastReady)
+  await delay(1300)
+  assert.equal(service.state(), 'sleeping')
+  assert.equal(service.status().lastStop.reason, 'idle')
+  await service.generate('SLIDER')
+  java.spawned.at(-1).crash()
+  assert.equal(service.status().lastStop.reason, 'exited')
+  await service.restart()
+  status = service.status()
+  assert.equal(status.recoveries.attempts, 1)
+  assert.equal(status.recoveries.last.ok, true)
+  service.stop()
+  assert.equal(service.status().lastStop.reason, 'shutdown')
 })

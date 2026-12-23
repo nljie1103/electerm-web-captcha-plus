@@ -1,0 +1,23 @@
+{
+  "comment": "Directories that BaoTa (BT Panel) resets recursively: class/jobs.py files_set_mode() runs chown -R and chmod -R on each of them (mode 600 for most), and chmod -R go-w on the whole panel tree. Tianai is not supported inside them. Read by runtime/environment.js and scripts/manager/environment.py.",
+  "baota": {
+    "marker": "/www/server/panel/class/jobs.py",
+    "roots": [
+      "/www/server/panel",
+      "/www/backup",
+      "/www/enterprise_backup",
+      "/www/panel-static",
+      "/www/server/total",
+      "/www/server/speed/total",
+      "/www/server/cron",
+      "/www/server/stop",
+      "/www/server/redis",
+      "/www/server/phpmyadmin",
+      "/www/server/coll",
+      "/www/.Recycle_bin",
+      "/.Recycle_bin",
+      "/dev/shm/session_py3",
+      "/dev/shm/session_py2"
+    ]
+  }
+}

@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process'
 import { performance } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createManagedTianai } from '../runtime/managed-tianai.js'
+import { diagnoseJava } from '../runtime/java.js'
 
 const wrong = { bgImageWidth: 1, bgImageHeight: 1, startTime: 0, stopTime: 1, trackList: [] }
 const alive = (pid) => {
@@ -30,7 +31,10 @@ const spawnProcess = (...args) => {
   return proc
 }
 const timings = {}
-const service = createManagedTianai({ idleMs: 1000, challengeTtl: 2500, spawnProcess, restartDelays: [200] })
+// The bundled runtime when it is installed (tools/ci/runtime-setup.sh, which
+// also checks its integrity), otherwise this machine's Java 21+.
+const java = () => diagnoseJava({ env: { ...process.env, TIANAI_ALLOW_SYSTEM_JAVA: '1' } })
+const service = createManagedTianai({ idleMs: 1000, challengeTtl: 2500, spawnProcess, restartDelays: [200], java, environment: () => ({ state: 'supported' }) })
 const pids = () => spawned.map(p => p.pid)
 try {
   service.configure({ enabled: true, sleep: true, idleMs: 1000, types: ['SLIDER', 'ROTATE'] })

@@ -3,7 +3,13 @@
 It always guards the registration (persistence): the Compose file keeps the
 CAPTCHA Plus mounts, a container that runs without them is killed at once
 and recreated from it, and a container in which CAPTCHA Plus does not answer
-is stopped rather than left running with the host password alone. Container
+is stopped rather than left running with the host password alone. It only
+ever recreates a container that was created from its own registered Compose
+file (the container's Compose labels say which file): a container created
+from another file, such as a copy of the deployment in a new directory, is
+reported as a conflict and never replaced from this one. It also writes
+host/environment.json, which tells the container where the deployment
+really lives and whether the local Tianai provider may run there. Container
 start events of the service wake the guard immediately (StartWatcher); the
 periodic check remains the fallback.
 
@@ -443,6 +449,9 @@ def process(queue, dep, release, progress_status, caps):
 
 
 GUARD_SECONDS = 5
+# How often the environment record is refreshed when nothing else changed
+# (a new container, other mounts or Compose labels refresh it at once).
+ENVIRONMENT_SECONDS = 60
 # While an installer holds install.lock the guard cannot restore anything, but
 # it still ends a container that runs without any CAPTCHA Plus mount, and
 # looks again this often until the lock is free.
@@ -471,6 +480,8 @@ class Guard:
         # Killed while an installer held the lock: recreate from the
         # registered Compose file once the lock is free.
         self.pending = False
+        self.environment_key = None
+        self.environment_due = 0.0
 
     def say(self, key, text):
         """Log a condition once until it changes."""
@@ -524,6 +535,13 @@ class Guard:
                 'compose-edited', 'the CAPTCHA Plus lines in ' + str(dep.compose) + ' were edited'
             )
         info = dep.container()
+        if info and docker_host.ownership(info, dep.compose) == 'foreign':
+            self.pending = False
+            self.foreign(info)
+            return
+        # Report a later container from another Compose file again.
+        self.quiet = {k for k in self.quiet if not k.startswith('foreign:')}
+        self.publish_environment(info)
         if not info or not (info.get('State') or {}).get('Running'):
             if self.pending and compose == 'registered':
                 self.pending = False
@@ -574,6 +592,106 @@ class Guard:
             self.probe(info)
         except (common.InstallError, OSError, subprocess.SubprocessError, ValueError, TypeError):
             self.stop(info, 'CAPTCHA Plus does not answer in the container')
+
+    def conflicts(self):
+        """Other host agent units for this Compose project and service."""
+        try:
+            import provision_updater
+        except ImportError:  # pragma: no cover - shipped together
+            return []
+        with contextlib.suppress(OSError):
+            return [
+                {'unit': unit.name, 'compose': agent.get('compose')}
+                for unit, agent in provision_updater.conflicting_agents(self.dep)
+            ]
+        return []
+
+    def publish_environment(self, info, conflict=None):
+        """Refresh host/environment.json for this container (bounded: at once
+        when the container, its mounts or labels changed, else once a minute)."""
+        key = (
+            (info or {}).get('Id'),
+            ((info or {}).get('State') or {}).get('StartedAt'),
+            json.dumps(docker_host.bind_mounts(info) if info else []),
+            json.dumps(docker_host.compose_identity(info) if info else None),
+            json.dumps(conflict),
+        )
+        if key == self.environment_key and time.monotonic() < self.environment_due:
+            return
+        self.environment_key = key
+        self.environment_due = time.monotonic() + ENVIRONMENT_SECONDS
+        others = self.conflicts()
+        if others:
+            conflict = dict(conflict or {}, agents=others)
+            self.say(
+                'agents:' + json.dumps(others),
+                'another host agent manages the same Compose project and service: '
+                + ', '.join(o['unit'] + ' (' + str(o['compose']) + ')' for o in others),
+            )
+        try:
+            record, written = docker_host.write_environment(
+                self.dep.compose, self.dep.home, info, conflict=conflict
+            )
+        except (common.InstallError, OSError, ValueError) as exc:
+            self.say(
+                'environment:' + type(exc).__name__, 'environment record not written: ' + str(exc)
+            )
+            return
+        if written:
+            print(
+                'Persistence guard: environment',
+                record.get('state'),
+                record.get('canonical') or record.get('path'),
+                flush=True,
+            )
+
+    def foreign(self, info):
+        """The project's container was created from another Compose file.
+
+        Never recreate it from this one (that is how a relocated deployment
+        was pulled back to its old directory). A container that has no
+        CAPTCHA Plus mount at all still ends: it would serve sign-in with the
+        host password alone."""
+        identity = docker_host.compose_identity(info)
+        files = ', '.join(identity['configFiles']) or 'an unknown file'
+        conflict = {'kind': 'foreign-container', 'configFiles': identity['configFiles']}
+        self.publish_environment(info, conflict)
+        new = 'foreign:' + files not in self.quiet
+        self.say(
+            'foreign:' + files,
+            'the container of '
+            + str(self.dep.project)
+            + '/'
+            + str(self.dep.service)
+            + ' was created from '
+            + files
+            + ', not from '
+            + str(self.dep.compose)
+            + '; it is left alone. Remove the host agent of the deployment that is no longer used.',
+        )
+        running = (info.get('State') or {}).get('Running')
+        targets = {m.get('Destination') for m in info.get('Mounts') or []}
+        protected = targets & {t for _, t, _ in compose_registration.mounts(self.dep.home, False)}
+        if running and not protected:
+            self.verified = None
+            self.kill(info)
+            self.record(
+                'killed',
+                'a container created from '
+                + files
+                + ' ran without CAPTCHA Plus; it was not recreated from '
+                + str(self.dep.compose),
+            )
+        elif new:
+            # Already stopped (the start-event watcher ends such a container
+            # first): say once, in the status, why it stays stopped.
+            self.record(
+                'foreign',
+                'the container was created from '
+                + files
+                + '; it was not recreated from '
+                + str(self.dep.compose),
+            )
 
     def end_unprotected(self):
         """While an installer runs: end a container that has no CAPTCHA Plus

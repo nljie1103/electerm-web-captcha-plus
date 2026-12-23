@@ -133,6 +133,19 @@ def plan_update(plan, dep, enable):
         )
 
 
+def sites_text(found):
+    """The HTTPS sites one plan covers: all domains of the deployment."""
+    return ', '.join('https://' + d for d in found.get('domains') or [found['domain']])
+
+
+def skipped_note(plan, found):
+    for domain, reason in found.get('skipped') or ():
+        plan.note(
+            'caution',
+            f'https://{domain} 不在本计划中，保持不变 / not in this plan, left unchanged: {reason}',
+        )
+
+
 def run_authorize(args):
     require_root('docker authorize-repair')
     dep, _ = docker_host.deployment(args)
@@ -142,19 +155,22 @@ def run_authorize(args):
     found = docker_job.assess(dep, args.domain, choose=terminal_chooser)
     plan = consent.Plan('授权计划 / Execution plan: authorize console proxy repair (Docker)')
     describe_deployment(plan, dep)
+    skipped_note(plan, found)
     plan.note(
         'detected',
-        f'Nginx: https://{found["domain"]} → 127.0.0.1:{found["port"]} ({found["source"]}) · '
+        f'Nginx: {sites_text(found)} → 127.0.0.1:{found["port"]} ({found["source"]}) · '
         f'容器网关 / container gateway {found["gateway"]} ({found["network"]}) · '
         + nginx_route.real_ip_text(found.get('real_ip')),
     )
-    facts = {k: found[k] for k in ('domain', 'port', 'gateway', 'network', 'helper', 'config')}
+    facts = {
+        k: found[k] for k in ('domain', 'domains', 'port', 'gateway', 'network', 'helper', 'config')
+    }
     plan.need(
         'docker-repair-grant',
         facts,
         'grant',
-        f'后台一键修复 {found["domain"]}：{hours} 小时内有效、仅可使用一次；不包含软件更新权限 / '
-        f'one console repair for {found["domain"]}, valid {hours} h, single use; it grants no software updates',
+        f'后台一键修复 {sites_text(found)}：{hours} 小时内有效、仅可使用一次；不包含软件更新权限 / '
+        f'one console repair for {sites_text(found)}, valid {hours} h, single use; it grants no software updates',
     )
     plan.note(
         'reuse' if found['existing'] else 'install',
@@ -209,14 +225,17 @@ def run_repair(args):
     found = docker_job.assess(dep, args.domain, choose=terminal_chooser)
     plan = consent.Plan('IP 修复计划 / Execution plan: repair IP from the terminal (Docker)')
     describe_deployment(plan, dep)
-    facts = {k: found[k] for k in ('domain', 'port', 'gateway', 'network', 'helper', 'config')}
+    skipped_note(plan, found)
+    facts = {
+        k: found[k] for k in ('domain', 'domains', 'port', 'gateway', 'network', 'helper', 'config')
+    }
     plan.need(
         'docker-repair-run',
         facts,
         'restart',
-        f'为 {found["domain"]} 加入 Nginx 私有证明、写入代理信任（网关 {found["gateway"]} + 令牌）并重启 {dep.service}，'
+        f'为 {sites_text(found)} 加入 Nginx 私有证明、写入代理信任（网关 {found["gateway"]} + 令牌）并重启 {dep.service}，'
         '再验证 HTTPS 链路；任一步失败即回滚 / '
-        f'add the private proof to Nginx for {found["domain"]}, set proxy trust (gateway {found["gateway"]} plus token), '
+        f'add the private proof to Nginx for {sites_text(found)}, set proxy trust (gateway {found["gateway"]} plus token), '
         f'restart {dep.service} and verify the HTTPS route; any failure rolls everything back',
     )
     if not found['existing']:
@@ -232,7 +251,7 @@ def run_repair(args):
         raise common.InstallError(
             'Proxy repair failed and was rolled back (' + str(code or exc) + ')'
         ) from exc
-    report.record('done', 'IP 修复 / IP repair', found['domain'])
+    report.record('done', 'IP 修复 / IP repair', sites_text(found))
     print('Proxy repair complete. Refresh Access protection and confirm the displayed IP.')
     return True
 

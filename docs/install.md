@@ -3,7 +3,7 @@
 For a built Electerm Web with the official login extension API. Linux/macOS with Bash, Python 3, Git and tar are required. Source mode requires Node.js 24+ and npm; Docker mode uses Node inside the official image and requires Docker Engine, a compatible Compose v2+ CLI and Docker permissions. The installer does not install OS packages or elevate the build process. Managing systemd services may request sudo authorization.
 
 ```bash
-git clone --branch v0.10.0 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
+git clone --branch v0.11.0 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
 cd electerm-web-captcha-plus
 ```
 
@@ -34,7 +34,7 @@ Advanced options leave a capability out: omit `--online-update` (no online updat
 Back up existing host data and keys first. Review and trust [bootstrap.sh](../bootstrap.sh). Run in an interactive terminal with curl, Git, Python 3, Bash and tar:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.10.0/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.11.0/bootstrap.sh | bash
 ```
 
 This opens the installer menu. It first detects deployments read-only (one is selected directly; with several you choose; with none you enter a path or create a new Docker deployment), then shows the deployment, the installed version, the service state and the optional components:
@@ -52,7 +52,7 @@ The menu shows one language at a time (chosen on first use and saved; `--lang zh
 Explicit arguments run the same single-plan flow. Without a terminal, add `--yes` to accept the plan, after backup:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.10.0/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml --yes
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.11.0/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml --yes
 ```
 
 ## Existing source host
@@ -75,7 +75,7 @@ The default installation directory is electerm-web-captcha-plus-installed beside
 
 ```bash
 ./install.sh source status --host /opt/electerm-web
-./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.10.0
+./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.11.0
 ./install.sh source uninstall --host /opt/electerm-web --stopped
 ```
 
@@ -125,7 +125,7 @@ The generated `config.js` checks the image before loading CAPTCHA Plus: an Elect
 
 ```bash
 ./install.sh docker status --compose-file /opt/electerm/docker-compose.yml
-./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.10.0
+./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.11.0
 ./install.sh docker uninstall --compose-file /opt/electerm/docker-compose.yml
 ```
 
@@ -136,7 +136,7 @@ Add --tianai if required. Uninstall restores the Compose file and the base servi
 Most Docker hosts, including BT/aaPanel's Docker Compose (`/www/server/panel/data/compose/<name>/docker-compose.yaml`), are administered as root, and the official image runs as root inside the container. Run the installer as root there; it then sets up the optional host components as a root **host agent**:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.10.0/bootstrap.sh | bash -s -- docker upgrade --compose-file /www/server/panel/data/compose/<project>/docker-compose.yaml --online-update
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.11.0/bootstrap.sh | bash -s -- docker upgrade --compose-file /www/server/panel/data/compose/<project>/docker-compose.yaml --online-update
 ```
 
 **Persistence guard.** On these hosts the agent always runs, whatever else is enabled, and keeps CAPTCHA Plus registered: when the CAPTCHA Plus lines are missing from the Compose file (for example the panel saved its own copy) it puts them back (verified as above); when the container runs without the CAPTCHA Plus mounts (for example the panel recreated it from another copy of the file) it recreates it from the registered file; and when CAPTCHA Plus does not answer inside a newly started container, it **stops the container** rather than leave sign-in protected by the host password alone. It never touches a container while an installer runs. `docker status` shows its last action; uninstall stops it before removing the registration.
@@ -165,7 +165,7 @@ bash -s -- docker repair-ip --compose-file … --domain electerm.example.com
 bash -s -- docker revoke-repair --compose-file …
 ```
 
-(Prefix each with `curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.10.0/bootstrap.sh |`.) A repair adds the private proof to the site through the fixed root helper (Nginx tested before reload), writes the matching trust to `host/proxy-trust.env` (root-owned, mounted read-only and read by the generated `config.js`; a value set in the Compose file always wins), restarts the container, and requires the real HTTPS route to prove the client address end to end; any failure rolls everything back. The console prints the exact `docker authorize-repair` command for its own deployment.
+(Prefix each with `curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.11.0/bootstrap.sh |`.) A repair adds the private proof to the site through the fixed root helper (Nginx tested before reload), writes the matching trust to `host/proxy-trust.env` (root-owned, mounted read-only and read by the generated `config.js`; a value set in the Compose file always wins), restarts the container, and requires the real HTTPS route to prove the client address end to end; any failure rolls everything back. The console prints the exact `docker authorize-repair` command for its own deployment.
 
 **Console states.** Access protection shows one of: *Not configured* (no trusted IP source and nothing needs one), *Configuration required* (a local proxy or Docker gateway is in front, or the whitelist needs a source), *Configured, not verified for this connection* (for example the request bypassed Nginx), *Degraded* (the proxy no longer sends its proof, for example after the site was regenerated), *Verified*, *Repair failed (rolled back)*.
 
@@ -220,7 +220,7 @@ Docker deployments use their own commands (see [Docker hosts administered as roo
 
 If you upgraded online or skipped authorization, provision it once on the host (substitute your hostname):
 
-    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.10.0/bootstrap.sh | bash -s -- source authorize-repair --domain login.example.com
+    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.11.0/bootstrap.sh | bash -s -- source authorize-repair --domain login.example.com
 
 The host worker shares the exclusive update queue. The browser can submit only a fixed repair action; the domain, Nginx binary and site are pinned in a root-owned helper and plan. Authorization permits only the helper's five exact operations (check, status, apply, rollback, commit), not general sudo commands. Before Nginx parses anything as root, the helper verifies that every file and directory the running configuration loads (includes, modules and Lua code) is root-owned and not writable by group or others, and afterwards that `nginx -T` loaded exactly those files; otherwise it changes nothing and the console shows the reason. Inline Lua blocks, embedded Perl and wildcard include directories cannot be verified this way and need manual repair. A restart may interrupt the session; sign in again for the result. If the host worker stops in the middle of a repair (crash, reboot or power loss), it undoes that repair when it starts again: the site and .env are restored only if they still hold exactly what the repair wrote, and the console reports the recovery. Web updates never replace the privileged helper.
 
@@ -228,14 +228,14 @@ The host worker shares the exclusive update queue. The browser can submit only a
 
 **Removing web repair.** Uninstalling with the designated systemd service, or running
 
-    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.10.0/bootstrap.sh | bash -s -- source revoke-repair
+    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.11.0/bootstrap.sh | bash -s -- source revoke-repair
 
 removes the passwordless rule first, then, with your own sudo, restores the Nginx site, deletes the private include, helper, plan and backups, and removes the proxy keys from .env if they still hold the authorized values. A site edited since the repair is left unchanged for manual recovery. A later install asks for authorization again.
 
 To run a repair from the host terminal instead of the console, use:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.10.0/bootstrap.sh | bash -s -- source repair-ip
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.11.0/bootstrap.sh | bash -s -- source repair-ip
 ```
 
 It runs the same job as Repair now, through the same root helper, with your own sudo, after showing its plan and asking once. On a host without a helper it first installs one for the inferred site (in the same plan) but grants no passwordless rule, so the console's Repair now stays unavailable until authorize-repair. Add `--domain login.example.com` only when several sites match.
@@ -308,7 +308,11 @@ The built-in Tianai service is a Java process started by the extension. Console:
 
 - **Idle sleep** (on by default) and the idle time before it (5, 10, 15, 30, 60 or 120 minutes; 15 by default). Issued challenges that may still be verified keep the service running, so sleep never fails a visitor who is solving one.
 - With sleep off the service stays running and is restarted after an unexpected exit (with growing delays).
-- Status: running, sleeping, starting, stopping, error or disabled; last activity, last start, last ready, last error, outstanding challenges and memory.
+- Status: running, sleeping, starting, stopping, error, restricted (not supported in this environment) or disabled; its support state and reason; last activity, last start, last ready, last error, outstanding challenges and memory.
+
+**Where Tianai is supported.** Installing CAPTCHA Plus is supported in any directory; Tianai is not supported inside the directory trees BaoTa (BT Panel) resets permissions on, such as `/www/server/panel/data/compose/<project>`, and stays disabled there even while Java still runs. Deploy outside those trees, for example under `/www/docker/<project>`. The installer then skips the Tianai runtime with a note and the installation succeeds; elsewhere a failed Tianai setup or self-test is a warning, never an installation failure. See [where CAPTCHA Plus and Tianai are supported](compatibility.md), including how to move a deployment and troubleshooting.
+
+**Which Java runs.** Only the bundled runtime that `--tianai` (or `npm run setup`) downloads: a pinned Temurin 21 archive verified by its SHA-256, recorded file by file in `.runtime/jre.manifest.json`. Before each start the runtime is checked against that record (missing or changed files, an executable without its execute bit) and the Tianai JAR against `runtime/SHA256SUMS`; a failed check keeps Tianai off with its reason, and the installer's next update replaces the runtime from the verified archive. Nothing changes file modes at runtime. A system Java (`JAVA_HOME` or `java` on `PATH`) is used only with `TIANAI_ALLOW_SYSTEM_JAVA=1`.
 
 On wake-up the first visitor sees "Starting the verification service" and the request succeeds once the service is ready. Concurrent requests share one start, so no duplicate or orphan Java processes are created; starts are limited (5 in 10 minutes) with a short backoff after a failure, and health probes never wake a sleeping service. Ready means: the port is reported, the health check passes and one challenge of each configured type was generated (warm-up), within a 45-second budget.
 
@@ -327,7 +331,7 @@ The installer never changes firewall or CDN settings; these are for the administ
 
 ## The remaining persistence window (Docker)
 
-When a panel or someone else recreates the container from a Compose file without the CAPTCHA Plus mounts, the container has no extension at all, and nothing inside it can stop the official service from starting. On hosts administered as root, the host agent (persistence guard) follows the service's container start events and checks at once (a periodic check every few seconds remains the fallback): a container without CAPTCHA Plus is killed immediately, normally before the official service has started answering, then the registration in the Compose file is restored and the container recreated, or it stays stopped when that is not possible, so sign-in is refused rather than allowed with the password alone. This also holds while an installer is running: the guard then only kills such a container and recreates it once the installer has finished (before v0.10.0 it waited, which left sign-in protected by the password alone for several seconds). The `docker-host` integration scenario samples the published port every 0.2 seconds during these recreations, including one while an installer holds its lock, and fails the release on any sample that shows sign-in without CAPTCHA Plus. **Threat boundary:** this is a race that the guard wins in every measured run, not a guarantee: an extension cannot prevent a container that does not load it from starting, and on a heavily overloaded host the official service could answer before the kill. Docker deployments administered without root have no host agent and are restored only by the next install or a manual recreation. To close the boundary: publish Electerm only on loopback behind a reverse proxy with its own authentication, use a strong `SERVER_PASS`, and never recreate the container from a copy of the Compose file without the marked lines.
+When a panel or someone else recreates the container from a Compose file without the CAPTCHA Plus mounts, the container has no extension at all, and nothing inside it can stop the official service from starting. On hosts administered as root, the host agent (persistence guard) follows the service's container start events and checks at once (a periodic check every few seconds remains the fallback): a container without CAPTCHA Plus is killed immediately, normally before the official service has started answering, then the registration in the Compose file is restored and the container recreated, or it stays stopped when that is not possible, so sign-in is refused rather than allowed with the password alone. Since v0.11.0 the guard only recreates a container that was created from the deployment's own Compose file: a container created from another file (a copy elsewhere, a relocated deployment, or a second deployment with the same project name) is never pulled back to this one. If such a container has no CAPTCHA Plus mount it is stopped and stays stopped, and `electerm-captcha status` names the file it came from (a container from another file that does load CAPTCHA Plus is left running, and the console shows the conflict); recreate it from the registered file, or remove the host agent of the deployment you no longer use. This also holds while an installer is running: the guard then only kills such a container and recreates it once the installer has finished (before v0.10.0 it waited, which left sign-in protected by the password alone for several seconds). The `docker-host` integration scenario samples the published port every 0.2 seconds during these recreations, including one while an installer holds its lock, and fails the release on any sample that shows sign-in without CAPTCHA Plus. **Threat boundary:** this is a race that the guard wins in every measured run, not a guarantee: an extension cannot prevent a container that does not load it from starting, and on a heavily overloaded host the official service could answer before the kill. Docker deployments administered without root have no host agent and are restored only by the next install or a manual recreation. To close the boundary: publish Electerm only on loopback behind a reverse proxy with its own authentication, use a strong `SERVER_PASS`, and never recreate the container from a copy of the Compose file without the marked lines.
 
 ## Login protection
 

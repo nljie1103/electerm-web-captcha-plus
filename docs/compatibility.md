@@ -1,0 +1,120 @@
+# Where CAPTCHA Plus and Tianai are supported
+
+[中文](compatibility.zh-CN.md)
+
+Two questions have different answers:
+
+| | Supported locations |
+|:---|:---|
+| **Installing CAPTCHA Plus** (the extension, its console, MFA, access controls and the remote CAPTCHA providers) | Any directory, including directories managed by BaoTa (BT Panel). The installer never refuses a location. |
+| **The built-in Tianai provider** (a Java process started by the extension) | Only outside the directory trees BaoTa resets permissions on. Inside them Tianai is not supported and stays disabled, even while its Java runtime still has correct permissions. |
+
+**Recommended:** deploy Electerm Web (its Compose project or source directory) outside BaoTa's
+protected trees, for example under `/www/docker/<project>`, `/opt/<project>` or
+`/srv/<project>`. Do not use `/www/server/panel/data/compose/<project>`, the default location of
+BaoTa's own Docker Compose projects.
+
+## Why
+
+BaoTa resets the owner and mode of some directory trees on its own schedule. Its
+`class/jobs.py` routine `files_set_mode()` runs `chown -R root:root` and `chmod -R 600` over each
+of them, typically right after the panel restarts and at most once a day. A Java runtime inside
+such a tree loses its execute bit at the next run, and Tianai stops working without warning. CAPTCHA
+Plus does not fight this: it does not repair permissions on a schedule and does not change
+BaoTa's behaviour. It treats these trees as an environment where Tianai is not supported.
+
+Everything else in CAPTCHA Plus keeps working in these trees: its files are only read, and none of
+them needs an execute bit.
+
+## How a location is assessed
+
+The decision is made from the deployment directory's **real path**, after resolving symbolic
+links, compared by path components (so `/www/server/panel2` is not inside `/www/server/panel`):
+
+- BaoTa is considered present when `/www/server/panel/class/jobs.py` exists.
+- The protected trees are the list shipped in `runtime/protected-paths.json`
+  (`/www/server/panel`, `/www/backup`, `/www/enterprise_backup`, `/www/panel-static`,
+  `/www/server/total`, `/www/server/speed/total`, `/www/server/cron`, `/www/server/stop`,
+  `/www/server/redis`, `/www/server/phpmyadmin`, `/www/server/coll`, the recycle bins and
+  BaoTa's session folders), plus every recursive whole-tree entry of the installed `jobs.py`,
+  which is only read.
+- A deployment stored inside a protected tree is protected even if it is reached through a link
+  from elsewhere. A link inside a protected tree that points outside it is not (`chmod -R` does not
+  follow links).
+- A protected root that is itself a link (for example `/www` on another disk) protects its
+  target too.
+
+Docker deployments: the container cannot see the host's paths, so the installer and the host agent
+write `host/environment.json` for one container. The container trusts that record only when it was
+written for its own container id. A record written for another container (a copy of the
+deployment, an older container) counts as unknown until the host agent of this deployment
+refreshes it. Source deployments assess their own directory.
+
+## Tianai states
+
+The console (CAPTCHA page → Tianai runtime, and Deployment → Deployment location) shows one of:
+
+| State | Meaning | What to do |
+|:---|:---|:---|
+| `supported` | The location is supported and the runtime passed its checks | Nothing |
+| `protected_environment` | The deployment is inside a BaoTa-protected tree | Use a remote provider, or deploy outside the tree (below) |
+| `unknown` | The location could not be verified (for example no host record for this container yet) | Wait a minute for the host agent; if it stays, check that the host agent runs |
+| `restricted` | Tianai is not selected for login | Select it on the CAPTCHA page |
+| `runtime_missing` | The bundled Java runtime is not installed | Run the installer's update (or `npm run setup`) |
+| `permission_denied` | The bundled Java or a directory on its path cannot be executed or entered | Run the installer's update; it replaces the runtime from its verified archive |
+| `integrity_failed` | The bundled runtime or the Tianai JAR differs from what was installed | Run the installer's update |
+| `unavailable` | Java does not run here (architecture, libraries, version, start failure) | See the reason shown and the [Tianai runtime](install.md#the-built-in-tianai-runtime) |
+
+The location is checked again about once a minute (sooner while it is unknown); on Docker the host agent refreshes its record on the same schedule, so a change shows within about two minutes. When a
+deployment is moved outside the protected trees, Tianai becomes eligible again after that check
+and the runtime's permission, integrity and health checks pass; no reinstall is needed for the
+decision itself. Nothing changes file modes at runtime.
+
+While Tianai is not available, the other selected CAPTCHA providers keep working. A login that
+requires Tianai is refused (fail closed) unless you turned on the per-slot fallback character
+CAPTCHA (CAPTCHA page → Availability and fallback); CAPTCHA Plus never weakens a login on its own.
+
+## Installing in a protected tree
+
+The installation succeeds. The installer prints that Tianai is not supported in that location and
+skips the Tianai runtime setup and self-test; it records that you asked for Tianai. A failed Tianai
+setup or self-test in a supported location is reported as a warning and does not fail the
+installation either.
+
+## Moving a Docker deployment out of a protected tree
+
+Docker keeps one container per Compose project and service, and the host agent of the old
+location manages it from the old Compose file. Move in this order (the old directory stays
+untouched until you remove it):
+
+1. Back up the old project directory, including its `.captcha-plus-<service>/` folder.
+2. Copy the project to the new location and update the CAPTCHA Plus mounts in the new Compose
+   file, or start from a fresh copy of your Compose file without the CAPTCHA Plus lines.
+3. Stop and disable the old host agent: `systemctl disable --now captcha-plus-agent-<id>.service`
+   (`systemctl list-units 'captcha-plus-agent-*'` lists them). Keep its unit file until the move
+   is done.
+4. Create the container from the new file without starting it:
+   `docker compose -f NEW/docker-compose.yml up --no-start --force-recreate <service>`.
+5. Run the installer against the new file:
+   `install.sh docker upgrade --compose-file NEW/docker-compose.yml` (or `install` for a fresh
+   copy). It installs a verified Java runtime if the copied one lost its permissions.
+6. Check the console's Deployment page: the canonical path, the Compose file and every mount should
+   name the new location, and Tianai should report `supported`.
+7. Uninstall CAPTCHA Plus from the old location once you no longer need it.
+
+If you skip step 3, the installer refuses to add a second host agent for the same Compose project
+and service and names the old one. A host agent never recreates a container that was created from
+another Compose file: it reports the conflict in its journal and on the console instead.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|:---|:---|
+| Tianai shows "Not supported: BaoTa-managed directory" | The deployment's real path is inside a protected tree. Use a remote provider or move the deployment (above). |
+| Tianai worked, then stopped after a panel restart | Typical of BaoTa's permission reset on an older release. This release keeps Tianai disabled in such trees; move the deployment out. |
+| Tianai shows "Environment not verified" on Docker | The container has no host record for its id yet. It is written right after installation and by the host agent within a minute of a new container. Check `systemctl status 'captcha-plus-agent-*'`. |
+| The console reports another Compose file or host agent | Two deployments manage the same Compose project and service. Remove the one that is no longer used (`install.sh docker uninstall --compose-file OLD`) or disable its agent. |
+| The installer says the container was created from another Compose file | Follow steps 3 to 5 above. |
+| Tianai shows `integrity_failed` or `permission_denied` | Run the installer's update. It replaces the bundled runtime from its pinned, checksummed archive; it does not change permissions in place. |
+| Tianai shows `runtime_missing` after a move | The runtime was skipped in the protected location. Run the installer's update at the new location. |
+| You want to use a system Java instead of the bundled one | Set `TIANAI_ALLOW_SYSTEM_JAVA=1` in the host's environment. Its origin and integrity are then your responsibility. |

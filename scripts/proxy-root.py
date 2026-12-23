@@ -24,6 +24,7 @@ import tempfile
 import time
 
 PROTOCOL=2
+MAX_SITES=16
 OPERATIONS=('check','status','apply','rollback','commit','revoke')
 HOME=Path(__file__).resolve().parent
 sys.dont_write_bytecode=True
@@ -86,12 +87,29 @@ def load_plan():
         root_owned(path)
         require(not path.is_symlink() and stat.S_IMODE(path.stat().st_mode)==0o600,'Private plan required')
         p=json.loads(path.read_text())
-        require(set(p)=={'domain','port','nginx','config','token','identity'},'Invalid plan')
+        keys={'domain','port','nginx','config','token','identity'}
+        require(set(p) in (keys,keys|{'sites'}),'Invalid plan')
         require(DOMAIN_RE.fullmatch(p['domain']) and type(p['port']) is int and 1<=p['port']<=65535 and TOKEN_RE.fullmatch(p['token']),'Invalid plan')
         require(re.fullmatch(r'[a-f0-9]{16}',p['identity']) and HOME.name==p['identity'],'Invalid helper identity')
         for key in ('nginx','config'):
             path=Path(p[key]);require(path.is_absolute() and path.resolve()==path,'Invalid fixed path');root_owned(path)
+        if 'sites' in p:
+            # Every HTTPS site of one deployment: the first is the plan's own
+            # domain and site; domains are distinct, sites fixed root paths.
+            listed=p['sites']
+            require(type(listed) is list and 1<=len(listed)<=MAX_SITES and listed[0]==[p['domain'],p['config']],'Invalid plan')
+            require(all(type(s) is list and len(s)==2 and all(type(v) is str for v in s) and DOMAIN_RE.fullmatch(s[0]) for s in listed),'Invalid plan')
+            require(len({s[0] for s in listed})==len(listed),'Invalid plan')
+            for _,config in listed:
+                path=Path(config);require(path.is_absolute() and path.resolve()==path,'Invalid fixed path');root_owned(path)
         return p
+
+def sites(p):
+    """[(domain, site file)] the plan protects, its own domain first.
+
+    Plans from protocol 2 releases before v0.11.0 name one site.
+    """
+    return [tuple(s) for s in p.get('sites') or [[p['domain'],p['config']]]]
 
 def include_path(p):
     return PRIVATE_DIR/(p['identity']+'.conf')
@@ -182,89 +200,156 @@ def prepare_dir():
         root_owned(PRIVATE_DIR)
         require(not PRIVATE_DIR.is_symlink() and stat.S_IMODE(PRIVATE_DIR.stat().st_mode)==0o700,'Private include directory required')
 
-def site_path(p):
-    config=Path(p['config'])
+def site_path(p,config=None):
+    config=Path(config or p['config'])
     with fail_as('nginx-site-changed'):
         require(config.resolve()==config,'Site path changed');root_owned(config)
     return config
+
+def site_files(p):
+    """The distinct site files of the plan, in plan order, each checked."""
+    return [site_path(p,c) for c in dict.fromkeys(c for _,c in sites(p))]
+
+def strip(text,line):
+    """text without every exact copy of line, and where each was (in the stripped text)."""
+    out,positions,start=[],[],0
+    while True:
+        at=text.find(line,start)
+        if at<0:break
+        out.append(text[start:at]);positions.append(sum(map(len,out)));start=at+len(line)
+    out.append(text[start:])
+    return ''.join(out),positions
+
+def insert(text,positions,line):
+    for at in sorted(set(positions),reverse=True):text=text[:at]+line+text[at:]
+    return text
+
+def journal_files(p,record):
+    """[(site file, its entry)] of a pending journal; v0.10.0 journals name one file."""
+    if 'files' not in record:return [(site_path(p),record)]
+    require(type(record['files']) is list and 1<=len(record['files'])<=MAX_SITES,'Invalid journal')
+    planned=set(site_files(p))
+    out=[]
+    for entry in record['files']:
+        config=site_path(p,entry['config'])
+        require(config in planned,'Invalid journal')
+        out.append((config,entry))
+    return out
+
+def backup_of(entry):
+    backup=HOME/entry['backup']
+    require(re.fullmatch(r'backup-[a-f0-9]{24}',backup.name) and backup.parent==HOME,'Invalid backup')
+    return backup
 
 def rollback(p):
     journal=HOME/'pending.json'
     if not journal.exists():return False
     with fail_as('helper-plan-invalid'):
         record=json.loads(journal.read_text())
-        backup=HOME/record['backup']
-        require(re.fullmatch(r'backup-[a-f0-9]{24}',backup.name) and backup.parent==HOME,'Invalid backup')
-        old=backup.read_bytes()
-        require(digest(old)==record['original'],'Backup changed')
-    config=site_path(p);inc=include_path(p)
+        changed=[]
+        for config,entry in journal_files(p,record):
+            old=backup_of(entry).read_bytes()
+            require(digest(old)==entry['original'],'Backup changed')
+            changed.append((config,entry,old))
+    inc=include_path(p)
     with fail_as('site-edited'):
-        current=config.read_bytes()
-        require(digest(current) in (record['original'],record['updated']),'Site edited since repair; manual recovery required')
+        # Every file is checked before any is restored.
+        for config,entry,_ in changed:
+            require(digest(config.read_bytes()) in (entry['original'],entry['updated']),'Site edited since repair; manual recovery required')
         require(not inc.is_symlink(),'Include path changed')
         if inc.exists():
             require(inc.read_text()==private_header(p['token']),'Include changed')
-    atomic(config,old,record['mode'],record['gid'])
-    inc.unlink(missing_ok=True)
+    for config,entry,old in changed:
+        atomic(config,old,entry['mode'],entry['gid'])
+    # A site added to a working repair keeps the proof the others use.
+    if not record.get('include_kept'):inc.unlink(missing_ok=True)
     reload_nginx(p)
     journal.unlink()
-    backup.unlink(missing_ok=True)
+    for _,entry,_ in changed:backup_of(entry).unlink(missing_ok=True)
     return True
 
 def apply(p):
+    """Put the private proof in every planned site, or verify it is there.
+
+    The proof's exact include line is first taken out of every site file;
+    what remains must be the sites as they would be without the repair, and
+    each planned domain must still resolve, strictly, to its planned file.
+    The proof then goes after each route's proxy_pass. Lines already in
+    place stay; one anywhere else means the sites were edited.
+    """
     if (HOME/'pending.json').exists():raise Failure('repair-pending')
     verify_nginx(p)
     prepare_dir()
-    config=Path(p['config']);inc=include_path(p)
+    inc=include_path(p)
     if inc.is_symlink():raise Failure('nginx-tree-untrusted')
     # Verify the whole include tree, then the running config it produces,
     # never an arbitrary path supplied by the caller.
     files=dumped_tree(p)
-    # Already installed: verify the exact include and its contents and perform
-    # no root-side changes. The worker still probes the real HTTPS endpoint.
-    if inc.exists():
-        with fail_as('nginx-site-changed'):
-            require(inc.read_text()==private_header(p['token']),'Existing proof differs')
-            include_text='include '+str(inc)+';'
-            require(str(inc) in files and config.read_text().count(include_text)==1,'Existing proof is not active; manual repair required')
-            sanitized={name:(value.replace(include_text,'') if Path(name).resolve()==config else value) for name,value in files.items()}
-            name,_=locate_route(sanitized,p['domain'],p['port'])
-            _,selected=config_layout(sanitized,name)
-            require(selected==config,'Authorized site changed')
-        return
+    line=include_line(inc)
+    configs=site_files(p)
     with fail_as('nginx-site-changed'):
-        # The location may be in a file the vhost includes (BT/aaPanel
-        # proxy/<site>/*.conf); the offset is within that file's text.
-        name,offset=locate_route(files,p['domain'],p['port'])
-        _,selected=config_layout(files,name)
-        require(selected==config,'Authorized site changed')
-        old=config.read_bytes()
-        text=old.decode('utf-8','surrogateescape')
-        require(text==files[name],'Site changed during inspection')
-    updated=(text[:offset]+include_line(inc)+text[offset:]).encode('utf-8','surrogateescape')
-    st=config.stat()
-    backup='backup-'+secrets.token_hex(12)
-    atomic(HOME/backup,old)
-    record={'backup':backup,'original':digest(old),'updated':digest(updated),'mode':stat.S_IMODE(st.st_mode),'gid':st.st_gid}
-    atomic(HOME/'pending.json',json.dumps(record).encode())
+        if inc.exists():require(inc.read_text()==private_header(p['token']),'Existing proof differs')
+        stripped,present={},{}
+        for name,text in files.items():
+            plain,positions=strip(text,line)
+            stripped[name]=plain
+            if positions:
+                require(Path(name).resolve() in configs,'Proof in an unplanned file')
+                present[name]=positions
+        # Our include may appear only as the exact lines removed above.
+        require(not any(str(inc) in text for name,text in stripped.items() if Path(name)!=inc),'Existing proof is not active; manual repair required')
+        wanted={}
+        for domain,config in sites(p):
+            # The location may be in a file the vhost includes (BT/aaPanel
+            # proxy/<site>/*.conf); the offset is within that file's text.
+            name,offset=locate_route(stripped,domain,p['port'])
+            _,selected=config_layout(stripped,name)
+            require(selected==Path(config),'Authorized site changed')
+            wanted.setdefault(name,set()).add(offset)
+        for name,positions in present.items():
+            require(set(positions)<=wanted.get(name,set()) and len(positions)==len(set(positions)),'Existing proof is not where the route needs it')
+        if inc.exists() and str(inc) not in files and present:raise Failure('nginx-site-changed')
+        changes=[]
+        for name,offsets in wanted.items():
+            if set(present.get(name,()))==offsets:continue
+            config=Path(name).resolve()
+            old=config.read_bytes()
+            require(old.decode('utf-8','surrogateescape')==files[name],'Site changed during inspection')
+            updated=insert(stripped[name],offsets,line).encode('utf-8','surrogateescape')
+            changes.append((config,old,updated))
+    if not changes:
+        # Already installed: verified, no root-side changes. The worker
+        # still probes every real HTTPS endpoint.
+        with fail_as('nginx-site-changed'):
+            require(inc.exists() and str(inc) in files,'Existing proof is not active; manual repair required')
+        return
+    kept=inc.exists()
+    entries=[]
+    for config,old,updated in changes:
+        st=config.stat()
+        backup='backup-'+secrets.token_hex(12)
+        atomic(HOME/backup,old)
+        entries.append({'config':str(config),'backup':backup,'original':digest(old),'updated':digest(updated),'mode':stat.S_IMODE(st.st_mode),'gid':st.st_gid})
+    atomic(HOME/'pending.json',json.dumps({'files':entries,'include_kept':kept}).encode())
     try:
-        if config.read_bytes()!=old:raise Failure('nginx-site-changed')
-        atomic(inc,private_header(p['token']).encode())
-        atomic(config,updated,record['mode'],record['gid'])
+        for config,old,_ in changes:
+            if config.read_bytes()!=old:raise Failure('nginx-site-changed')
+        if not kept:atomic(inc,private_header(p['token']).encode())
+        for (config,_,updated),entry in zip(changes,entries):
+            atomic(config,updated,entry['mode'],entry['gid'])
         reload_nginx(p)
     except BaseException:
         rollback(p)
         raise
 
 def commit(p):
-    """Keep the repair; its rollback copy is no longer needed."""
+    """Keep the repair; its rollback copies are no longer needed."""
     journal=HOME/'pending.json'
     if journal.exists():
         with fail_as('helper-plan-invalid'):
-            backup=HOME/json.loads(journal.read_text())['backup']
-            require(re.fullmatch(r'backup-[a-f0-9]{24}',backup.name) and backup.parent==HOME,'Invalid backup')
+            backups=[backup_of(entry) for _,entry in journal_files(p,json.loads(journal.read_text()))]
         journal.unlink()
-        backup.unlink(missing_ok=True)
+        for backup in backups:backup.unlink(missing_ok=True)
 
 def revoke(p):
     """Undo the repair and remove this helper, its plan and its backups.
@@ -273,21 +358,23 @@ def revoke(p):
     this runs only with the administrator's own sudo.
     """
     rollback(p)
-    config=site_path(p);inc=include_path(p)
+    inc=include_path(p)
     line=include_line(inc).encode()
-    text=config.read_bytes()
+    edits=[]
     with fail_as('site-edited'):
-        count=text.count(line)
-        require(count==1 or (count==0 and str(inc).encode() not in text),'Site edited since repair; manual recovery required')
         require(not inc.is_symlink(),'Include path changed')
-    if count:
-        st=config.stat()
-        atomic(config,text.replace(line,b'',1),stat.S_IMODE(st.st_mode),st.st_gid)
+        for config in site_files(p):
+            text=config.read_bytes()
+            plain=text.replace(line,b'')
+            require(str(inc).encode() not in plain,'Site edited since repair; manual recovery required')
+            if plain!=text:edits.append((config,text,plain,config.stat()))
+    if edits:
         try:
+            for config,_,plain,st in edits:atomic(config,plain,stat.S_IMODE(st.st_mode),st.st_gid)
             inc.unlink(missing_ok=True)
             reload_nginx(p)
         except BaseException:
-            atomic(config,text,stat.S_IMODE(st.st_mode),st.st_gid)
+            for config,text,_,st in edits:atomic(config,text,stat.S_IMODE(st.st_mode),st.st_gid)
             atomic(inc,private_header(p['token']).encode())
             raise
     inc.unlink(missing_ok=True)

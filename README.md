@@ -7,7 +7,7 @@
 面向自托管 Electerm Web 的部署管理员，
 在保留官方终端与登录界面的同时，按需增加验证码、二次验证和访问防护。
 
-[![Version](https://img.shields.io/badge/version-v0.10.0-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.10.0)
+[![Version](https://img.shields.io/badge/version-v0.11.0-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.11.0)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -23,7 +23,7 @@
 
 | 功能 | 说明 |
 |:---|:---|
-| 🧩 **多种验证码** | 支持本地字符、ALTCHA、内置天爱及商业验证码，多选时全部通过 |
+| 🧩 **多种验证码** | 支持本地字符、ALTCHA、内置天爱（宝塔管理目录之外）及商业验证码，多选时全部通过 |
 | 🩺 **可用性** | 后台健康监测、天爱自动恢复与空闲休眠；可选的按验证项备用字符验证码（默认关闭，其他验证项仍须全部通过） |
 | 🔐 **二次验证** | 邮箱 OTP、TOTP 身份验证器，可选择全部通过或二选一，支持一次性恢复码 |
 | 🌐 **访问防护** | 可信 IP 来源、Nginx 后台一键修复（源码与 Docker）、白名单、单 IP 临时封禁与全局暂停登录 |
@@ -48,6 +48,8 @@
 
 商业验证码需要自行申请密钥并验证真实域名，详见 [商业验证码申请教程](docs/providers.zh-CN.md)。
 
+> **可安装不等于支持天爱。** CAPTCHA Plus 可安装并运行在任意目录，包括宝塔面板管理的目录。但在宝塔会重置权限的目录树内（例如 `/www/server/panel/data/compose/<项目>`），内置天爱**不受支持**并保持禁用，其他验证码照常工作。**推荐**将 Electerm Web 部署在这些目录之外，例如 `/www/docker/<项目>`。详见 [CAPTCHA Plus 与天爱的支持范围](docs/compatibility.zh-CN.md)。
+
 ---
 
 ## 💻 系统要求
@@ -57,7 +59,7 @@
 | 源码部署 | 已构建、支持登录扩展接口的 Electerm Web，Node.js 24+、npm |
 | Docker Compose | 官方 `zxdong262/electerm-web` 镜像、Docker Engine 与兼容的 Compose |
 | 安装管理器 | Linux/macOS、Bash、Python 3、Git、tar |
-| 内置天爱（可选） | Java 21+，可通过安装器的 `--tianai` 准备运行时 |
+| 内置天爱（可选） | 通过安装器的 `--tianai` 安装的内置 Java 21 运行时；仅支持宝塔管理目录之外的位置（见下文） |
 
 已验证的宿主基线为 Electerm Web 6.3.6（`0ea3040`）。原生设置菜单要求包含 [官方 PR #43](https://github.com/electerm/electerm-web/pull/43)（`f9bca38` 或兼容后续版本）；旧版兼容宿主可直接访问安全控制台。本地字符与旧版滑块需要可用的 canvas 二进制及字体。
 
@@ -74,7 +76,7 @@
 确认信任本项目的 [安装脚本](bootstrap.sh) 后，在服务器终端复制以下一条命令（需要 curl）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.10.0/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.11.0/bootstrap.sh | bash
 ```
 
 自动下载固定版本并进入安装菜单：先只读检测常见宿主路径和官方 Compose 项目（唯一匹配时直接选中），显示部署、版本、服务状态与组件。每次更改都先显示一份完整计划，**只确认一次**；确认前不做任何更改：
@@ -194,6 +196,12 @@ npm ci --prefix tools/lint && npm run lint
 ```
 
 浏览器测试需要 Chromium 与 OpenSSL，商业接口使用模拟应答而非真实账户。`npm run test:runtime` 启动真实的天爱 Java 服务，内置 JAR 可由源码逐字节复现。代码规范使用 ESLint 与 Ruff。安装器单元测试模拟系统调用；`tools/ci/integration/run.sh` 在一次性容器中运行真实的安装器、sudo、systemd、Nginx 与 Docker。GitHub Actions 对每次推送在 AMD64 与 ARM64 上运行上述全部测试，只有全部通过的提交才会发布，详见 [AGENTS.md](AGENTS.md)。
+
+---
+
+## 🗺️ 路线图
+
+v0.12.0 将在现有登录失败保护之外增加统一限流（按 IP、全局、并发与资源消耗限制，可按验证码服务商在控制台同一页面配置）。详见[路线图](docs/roadmap.zh-CN.md)。
 
 ---
 

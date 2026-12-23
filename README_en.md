@@ -7,7 +7,7 @@
 Add CAPTCHA, multi-factor authentication and access controls
 to a self-hosted Electerm Web without replacing its terminal or patching its authentication source.
 
-[![Version](https://img.shields.io/badge/version-v0.10.0-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.10.0)
+[![Version](https://img.shields.io/badge/version-v0.11.0-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.11.0)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -23,7 +23,7 @@ to a self-hosted Electerm Web without replacing its terminal or patching its aut
 
 | Feature | Description |
 |:---|:---|
-| CAPTCHA | Local character CAPTCHA, ALTCHA, embedded Tianai and commercial providers; all selected checks must pass |
+| CAPTCHA | Local character CAPTCHA, ALTCHA, embedded Tianai (outside BaoTa-managed directories) and commercial providers; all selected checks must pass |
 | Availability | Background health monitoring, automatic Tianai recovery and idle sleep; optional per-slot fallback character CAPTCHA (off by default; every other slot still required) |
 | MFA | Email OTP, TOTP, all/either mode and single-use recovery codes |
 | Access controls | Trusted IP sources, one-click Nginx repair (source and Docker), allowlist, temporary IP bans and global login pause |
@@ -45,6 +45,8 @@ The extension uses the official login extension API. It does not implement multi
 
 See the [provider credential guide](docs/providers.md) for commercial services.
 
+> **Installation support is not Tianai support.** CAPTCHA Plus installs and works in any directory, including directories managed by BaoTa (BT Panel). The built-in Tianai provider is **not supported** inside the directory trees BaoTa resets permissions on (for example `/www/server/panel/data/compose/<project>`) and stays disabled there; the other providers keep working. **Recommended:** deploy Electerm Web outside those trees, for example under `/www/docker/<project>`. See [where CAPTCHA Plus and Tianai are supported](docs/compatibility.md).
+
 ---
 
 ## 💻 Requirements
@@ -54,7 +56,7 @@ See the [provider credential guide](docs/providers.md) for commercial services.
 | Source | Built compatible Electerm Web, Node.js 24+, npm |
 | Docker Compose | Official `zxdong262/electerm-web`, Docker Engine, compatible Compose |
 | Installer | Linux/macOS, Bash, Python 3, Git, tar |
-| Embedded Tianai (optional) | Java 21+, available through `--tianai` |
+| Embedded Tianai (optional) | The bundled Java 21 runtime, installed with `--tianai`; supported only outside BaoTa-managed directories (below) |
 
 Tested host baseline: Electerm Web 6.3.6 (`0ea3040`). Native Settings navigation requires [PR #43](https://github.com/electerm/electerm-web/pull/43) (`f9bca38` or compatible later build); older compatible hosts retain direct URL access. Character images and legacy sliders require working canvas binaries and fonts.
 
@@ -71,7 +73,7 @@ Stable versions are published through GitHub Releases. Before every release, Git
 After reviewing and trusting the [bootstrap script](bootstrap.sh), paste this single command in your server terminal (curl required):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.10.0/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.11.0/bootstrap.sh | bash
 ```
 
 The script fetches a pinned version and opens the installer menu. It first detects compatible source hosts and official Compose projects read-only (a unique match is selected directly) and shows the deployment, version, service state and components. Every change first shows one complete plan and asks **once**; nothing changes before you confirm.
@@ -191,6 +193,12 @@ npm ci --prefix tools/lint && npm run lint
 ```
 
 Browser tests require Chromium and OpenSSL; commercial APIs use synthetic responses. `npm run test:runtime` starts the real Java Tianai service, and the bundled JAR reproduces byte for byte from source. Code style is enforced with ESLint and Ruff. Installer unit tests mock system calls; `tools/ci/integration/run.sh` runs the real installer, sudo, systemd, Nginx and Docker in disposable containers. GitHub Actions runs all of these on AMD64 and ARM64 for every push, and a release is published only from a commit that passed them; see [AGENTS.md](AGENTS.md).
+
+---
+
+## 🗺️ Roadmap
+
+v0.12.0 adds unified rate limiting (per-IP, global, concurrency and resource limits, configured per provider in one console section) next to the existing login-failure protections. See the [roadmap](docs/roadmap.md).
 
 ---
 

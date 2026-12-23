@@ -1,5 +1,6 @@
 """Validate generated boot service and private data detection without system changes."""
 
+import shutil
 import sys
 import tempfile
 import unittest
@@ -59,7 +60,11 @@ class ProvisionTests(unittest.TestCase):
 
     def test_stage_preserves_optional_runtime_choice(self):
         # Verify real stage code with isolated fake archive/build commands.
+        import io
+        from contextlib import redirect_stdout
         from types import SimpleNamespace
+
+        from manager import environment
 
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -68,28 +73,54 @@ class ProvisionTests(unittest.TestCase):
             (previous / '.runtime/jre/fixture').write_text('existing runtime')
 
             def fake_run(*args, cwd=None, **kwargs):
-                if args[:2] == ('npm', 'ci'):
+                if args[0] == 'sh' and args[2].startswith('npm ci'):
                     (cwd / 'form.js').touch()
                     (cwd / 'settings').mkdir()
                     (cwd / 'settings/native.js').touch()
                     (cwd / 'settings/isolated-test.js').touch()
 
-            with patch.object(common, 'run', side_effect=fake_run) as run, patch.object(
-                common.subprocess, 'run', return_value=SimpleNamespace(returncode=0)
-            ):
-                stage = deploy.stage_release(root / 'new', 'HEAD', previous=previous)
-                self.assertEqual((stage / '.runtime/jre/fixture').read_text(), 'existing runtime')
-                self.assertTrue((stage / '.runtime/tianai-enabled').is_file())
-                self.assertFalse(
-                    any(call.args[:3] == ('npm', 'run', 'setup') for call in run.call_args_list)
-                )
-            with patch.object(common, 'run', side_effect=fake_run) as run, patch.object(
-                common.subprocess, 'run', return_value=SimpleNamespace(returncode=1)
-            ):
-                deploy.stage_release(root / 'new', 'HEAD', previous=previous)
-                self.assertTrue(
-                    any(call.args[:3] == ('npm', 'run', 'setup') for call in run.call_args_list)
-                )
+            def stage(returncode, place=None):
+                tianai = []
+
+                def optional(args, **kwargs):
+                    if args[:1] == ['sh']:
+                        tianai.append(args[2])
+                    return SimpleNamespace(returncode=returncode)
+
+                out = io.StringIO()
+                assessed = place or environment.assess(root)
+                with patch.object(common, 'run', side_effect=fake_run) as run, patch.object(
+                    deploy.subprocess, 'run', side_effect=optional
+                ), patch.object(environment, 'assess', return_value=assessed), redirect_stdout(out):
+                    result = deploy.stage_release(root / 'new', 'HEAD', previous=previous)
+                return result, tianai, run, out.getvalue()
+
+            result, tianai, run, _ = stage(0)
+            self.assertEqual((result / '.runtime/jre/fixture').read_text(), 'existing runtime')
+            self.assertTrue((result / '.runtime/tianai-enabled').is_file())
+            # The existing runtime is checked first; setup runs only when it fails.
+            self.assertEqual(len(tianai), 1)
+            self.assertIn('check-runtime.js', tianai[0])
+            self.assertIn('|| npm run setup', tianai[0])
+            self.assertIn('check-tianai.js', tianai[0])
+            shutil.rmtree(result)
+            # A failed Tianai setup or self-test never fails the installation.
+            result, tianai, run, out = stage(1)
+            self.assertIn(deploy.TIANAI_FAILED, out)
+            self.assertTrue(
+                any('npm prune' in c.args[2] for c in run.call_args_list if c.args[0] == 'sh')
+            )
+            shutil.rmtree(result)
+            # In a BaoTa-managed tree Tianai is skipped, with the reason.
+            protected = {
+                'state': 'protected_environment',
+                'canonical': str(root),
+                'baota': {'present': True, 'source': 'builtin', 'root': str(root)},
+            }
+            result, tianai, run, out = stage(0, protected)
+            self.assertEqual(tianai, [])
+            self.assertIn('Tianai is not supported there', out)
+            self.assertTrue((result / '.runtime/tianai-enabled').is_file())
 
     def test_missing_updater_permissions_do_not_fail_extension_install(self):
         import io

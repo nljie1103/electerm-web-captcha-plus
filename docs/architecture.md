@@ -90,7 +90,18 @@ verification yields 503 `captcha-unavailable`, never a rejected answer.
 ## The managed Tianai runtime
 
 `runtime/managed-tianai.js` is a small state machine: sleeping, starting,
-running, stopping, error, disabled. `ensure()` shares one start between all
+running, stopping, error, restricted, disabled. Before any start (and at each
+health probe) it asks `runtime/environment.js` where the deployment lives,
+at most once a minute: only a `supported` location lets Tianai start; a
+BaoTa-protected tree (`protected_environment`) or an unverified location
+(`unknown`) stops it and reports the provider as RESTRICTED, with no failure
+count and no recovery attempts ([compatibility](compatibility.md)). Docker
+containers read `host/environment.json`, written for their container id by
+the installer and the host agent (`scripts/manager/environment.py` and
+`docker_host.write_environment`); source deployments assess their own
+directory. Only the bundled Java runs unless `TIANAI_ALLOW_SYSTEM_JAVA=1`;
+it is checked against `.runtime/jre.manifest.json` before a start and
+nothing changes file modes at runtime. `ensure()` shares one start between all
 callers; a start is budgeted (5 per 10 minutes), backs off for 3 s after a
 failure, and is ready only after the process reports its port, passes
 `/health` and generated one challenge of each configured type, all within a

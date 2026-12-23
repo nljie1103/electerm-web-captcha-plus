@@ -161,12 +161,12 @@ limits:
 ## Commits, versions and releases
 
 - Semantic versioning. One completed version is one commit on `main`. Its
-  subject is one meaningful Chinese line with the version at the end:
-  `修复 <具体中文摘要> vX.Y.Z` for a release that is mainly fixes, or
-  `更新 <具体中文摘要> vX.Y.Z` otherwise (one verb, never both or a slash),
-  for example `更新 统一限流与资源保护 v1.2.0`. No generic subjects, no AI
-  credits and no `Co-authored-by` trailers. Releases up to v0.9.1 used the
-  retired `vX.Y.Z 中文变更摘要` form; published history stays as it is.
+  subject is `vX.Y.Z 中文变更摘要`: the version first, one space, then a
+  concise Chinese summary, with no prefix word such as `更新` or `修复`, for
+  example `v0.11.0 天爱环境评估与运行时安全加固`; the body is short Chinese
+  and points to `.github/releases/vX.Y.Z.md`. No generic subjects, no AI
+  credits and no `Co-authored-by` trailers. The v0.10.0 commit keeps its
+  published subject `更新 <摘要> v0.10.0`.
   Work happens on `dev/*` branches and is squashed; temporary, experimental
   and corrective commits never reach `main`.
 - The sole release owner and publisher is Jiu Liu (GitHub `nljie1103`). The

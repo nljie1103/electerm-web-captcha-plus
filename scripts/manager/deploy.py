@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from . import common
+from . import common, environment
 
 REPO = 'https://github.com/nljie1103/electerm-web-captcha-plus.git'
 MARKER = '.captcha-plus-managed'
@@ -18,6 +18,35 @@ HEALTHY = '.captcha-plus-healthy'
 # Written into a candidate that failed and was moved aside; never pruned.
 FAILED = '.captcha-plus-failed-candidate'
 DEFAULT_KEEP_BACKUPS = 2
+TIANAI_FAILED = (
+    '天爱：Java 运行时安装或自检失败；CAPTCHA Plus 已继续安装，天爱暂不可用，原因见控制台 / '
+    'Tianai: the Java runtime setup or self-test failed; CAPTCHA Plus is installed without it '
+    'and the console shows the reason'
+)
+
+
+def tianai_skipped(place):
+    """The installer's note when Tianai is not supported where it installs."""
+    if place['state'] == 'protected_environment':
+        return (
+            '天爱：'
+            + place['canonical']
+            + ' 位于宝塔面板管理的目录 '
+            + place['baota']['root']
+            + ' 下，此处不支持天爱，已跳过；CAPTCHA Plus 与远程验证码照常安装 / Tianai: '
+            + place['canonical']
+            + ' is inside '
+            + place['baota']['root']
+            + ', a directory tree BaoTa resets permissions on. Tianai is not supported there and '
+            'was skipped; CAPTCHA Plus and the remote providers are installed as usual. To use '
+            'Tianai, deploy Electerm Web outside that tree.'
+        )
+    return (
+        '天爱：无法确认安装位置（' + str(place.get('reason')) + '），已跳过天爱 / Tianai: the '
+        'installation directory could not be verified ('
+        + str(place.get('reason'))
+        + '); Tianai was skipped and CAPTCHA Plus is installed as usual.'
+    )
 
 
 def ref_for(version):
@@ -60,55 +89,76 @@ def stage_release(destination, ref, docker_image=None, tianai=False, previous=No
         if old_runtime and old_runtime.is_dir():
             shutil.copytree(old_runtime, stage / '.runtime', symlinks=True)
         # Older releases did not record the optional setup choice. A private
-        # JRE proves it was enabled; a usable system Java needs no installation.
+        # JRE proves it was enabled.
         wanted = tianai or bool(
             old_runtime
             and ((old_runtime / 'tianai-enabled').is_file() or (old_runtime / 'jre').exists())
         )
-        check = 'node scripts/check-runtime.js'
-        setup = check + " && echo 'Tianai: existing Java ready; skip setup' || npm run setup"
-        if docker_image:
-            args = [
-                'docker',
-                'run',
-                '--rm',
-                '--user',
-                f'{os.getuid()}:{os.getgid()}',
-                '--mount',
-                f'type=bind,src={stage},dst=/work',
-                '-w',
-                '/work',
-                '-e',
-                'HOME=/tmp',
-                '-e',
-                'npm_config_cache=/tmp/npm-cache',
-                '--entrypoint',
-                'sh',
-                docker_image,
-                '-c',
-                'npm ci --include=dev'
-                + (' && (' + setup + ')' if wanted else '')
-                + ' && npm prune --omit=dev'
-                # The fallback character CAPTCHA works on this platform.
-                + ' && node scripts/check-fallback.js',
-            ]
-            common.run(*args)
-            runtime = stage / '.runtime'
-            if runtime.is_dir():
-                for item in [runtime, *runtime.rglob('*')]:
-                    if not item.is_symlink():
-                        item.chmod(item.stat().st_mode | (0o055 if item.is_dir() else 0o044))
-        else:
-            common.run('npm', 'ci', '--include=dev', cwd=stage)
-            if wanted:
-                if subprocess.run(['node', 'scripts/check-runtime.js'], cwd=stage).returncode == 0:
-                    print('Tianai: existing Java ready; skip setup')
-                else:
-                    common.run('npm', 'run', 'setup', cwd=stage)
-            # Build tools and test frameworks are not needed at runtime.
-            common.run('npm', 'prune', '--omit=dev', cwd=stage)
-            # The fallback character CAPTCHA works on this platform.
-            common.run('node', 'scripts/check-fallback.js', cwd=stage)
+        # Tianai never decides whether CAPTCHA Plus installs (only whether it
+        # can be used): it is skipped where it is not supported and a failed
+        # setup or self-test is reported, not fatal.
+        place = environment.assess(destination.parent)
+        tianai_step = None
+        if wanted and place['state'] != 'supported':
+            print(tianai_skipped(place), flush=True)
+        elif wanted:
+            check = 'node scripts/check-runtime.js'
+            # A real start, challenge, idle stop and restart (Appendix E §10).
+            tianai_step = (
+                '(' + check + " && echo 'Tianai: existing Java ready; skip setup' || npm run setup)"
+                ' && node scripts/check-tianai.js'
+            )
+
+        def in_stage(command, fatal=True):
+            if docker_image:
+                args = [
+                    'docker',
+                    'run',
+                    '--rm',
+                    '--user',
+                    f'{os.getuid()}:{os.getgid()}',
+                    '--mount',
+                    f'type=bind,src={stage},dst=/work',
+                    '-w',
+                    '/work',
+                    '-e',
+                    'HOME=/tmp',
+                    '-e',
+                    'npm_config_cache=/tmp/npm-cache',
+                    '--entrypoint',
+                    'sh',
+                    docker_image,
+                    '-c',
+                    command,
+                ]
+            else:
+                args = ['sh', '-c', command]
+            if fatal:
+                common.run(*args, cwd=stage)
+                return True
+            return (
+                subprocess.run([str(a) for a in common.root_command(args)], cwd=stage).returncode
+                == 0
+            )
+
+        in_stage('npm ci --include=dev')
+        if tianai_step and not in_stage(tianai_step, fatal=False):
+            print(TIANAI_FAILED, flush=True)
+        # Build tools and test frameworks are not needed at runtime; the
+        # fallback character CAPTCHA works on this platform.
+        in_stage('npm prune --omit=dev && node scripts/check-fallback.js')
+        runtime = stage / '.runtime'
+        if docker_image and runtime.is_dir():
+            # Readable by the container user (the runtime is created by the
+            # installer's user). Explicit modes, at install only: directories
+            # 0755, executables 0755, other files 0644; nothing changes modes
+            # at runtime. A runtime that lost its modes (for example under a
+            # BaoTa reset) was already replaced by the setup step above.
+            for item in [runtime, *runtime.rglob('*')]:
+                if item.is_symlink():
+                    continue
+                mode = item.stat().st_mode
+                item.chmod(0o755 if item.is_dir() or mode & 0o100 else 0o644)
         if wanted:
             (stage / '.runtime').mkdir(exist_ok=True)
             (stage / '.runtime/tianai-enabled').touch()

@@ -391,6 +391,130 @@ class HelperTests(TreeCase):
         )
 
 
+SECOND = """server {
+    listen 443 ssl;
+    server_name second.example third.example;
+    location / {
+        proxy_pass http://127.0.0.1:5577;
+        proxy_set_header Host $host;
+    }
+}
+server {
+    listen 443 ssl;
+    server_name fourth.example;
+    location / {
+        proxy_pass http://127.0.0.1:5577;
+        proxy_set_header Host $host;
+    }
+}
+"""
+
+
+class MultiSiteHelperTests(HelperTests):
+    """One deployment behind several domains: one plan, one proof, every site."""
+
+    def setUp(self):
+        super().setUp()
+        self.second = self.write('etc/nginx/sites-available/second', SECOND)
+        (self.conf_dir / 'sites-enabled/second').symlink_to(self.second)
+        self.include = self.private / (self.home.name + '.conf')
+        self.line = pc.include_line(self.include)
+
+    def plan_for(self, *names):
+        where = {'fixture.example': self.site}
+        where.update(
+            {n: self.second for n in ('second.example', 'third.example', 'fourth.example')}
+        )
+        return {**self.plan, 'sites': [[n, str(where[n])] for n in ('fixture.example',) + names]}
+
+    def test_every_site_gets_the_proof_once_and_revoke_removes_all(self):
+        h = self.helper
+        plan = self.plan_for('second.example', 'third.example', 'fourth.example')
+        h.apply(plan)
+        self.assertEqual(self.site.read_text().count(self.line), 1)
+        # Two names in one server block share its location: one line there.
+        self.assertEqual(self.second.read_text().count(self.line), 2)
+        self.assertTrue(h.rollback(plan))
+        self.assertEqual((self.site.read_text(), self.second.read_text()), (SITE, SECOND))
+        self.assertFalse(self.include.exists())
+        h.apply(plan)
+        h.commit(plan)
+        self.assertEqual(list(self.home.glob('backup-*')), [])
+        h.apply(plan)  # already installed: nothing changes
+        self.assertFalse((self.home / 'pending.json').exists())
+        h.revoke(plan)
+        self.assertEqual((self.site.read_text(), self.second.read_text()), (SITE, SECOND))
+        self.assertFalse(self.include.exists())
+
+    def test_a_domain_added_later_joins_without_touching_the_others(self):
+        h = self.helper
+        h.apply(self.plan)
+        h.commit(self.plan)
+        first = self.site.read_text()
+        plan = self.plan_for('fourth.example')
+        h.apply(plan)
+        self.assertEqual(self.site.read_text(), first)
+        self.assertEqual(self.second.read_text().count(self.line), 1)
+        # Rolling the addition back keeps the proof the first site uses.
+        self.assertTrue(h.rollback(plan))
+        self.assertTrue(self.include.exists())
+        self.assertEqual((self.site.read_text(), self.second.read_text()), (first, SECOND))
+
+    def test_a_proof_outside_the_planned_routes_is_refused(self):
+        h = self.helper
+        plan = self.plan_for('fourth.example')
+        h.apply(plan)
+        h.commit(plan)
+        # The plan shrinks while the site still carries the proof.
+        with self.assertRaises(h.Failure) as caught:
+            h.apply(self.plan)
+        self.assertEqual(caught.exception.code, 'nginx-site-changed')
+
+    def test_a_planned_domain_served_by_another_file_is_refused(self):
+        h = self.helper
+        plan = {
+            **self.plan,
+            'sites': [['fixture.example', str(self.site)], ['fourth.example', str(self.site)]],
+        }
+        with self.assertRaises(h.Failure) as caught:
+            h.apply(plan)
+        self.assertEqual(caught.exception.code, 'nginx-site-changed')
+        self.assertEqual((self.site.read_text(), self.second.read_text()), (SITE, SECOND))
+
+    def test_a_journal_from_v0_10_0_rolls_back(self):
+        h = self.helper
+        h.apply(self.plan)
+        journal = self.home / 'pending.json'
+        record = json.loads(journal.read_text())['files'][0]
+        record.pop('config')
+        journal.write_text(json.dumps(record))
+        self.assertTrue(h.rollback(self.plan))
+        self.assertEqual(self.site.read_text(), SITE)
+        self.assertFalse(self.include.exists())
+
+    def test_plans_with_invalid_sites_are_refused(self):
+        h = self.helper
+        good = self.plan_for('fourth.example')
+        bad = [
+            {**good, 'sites': []},
+            {**good, 'sites': good['sites'][::-1]},
+            {**good, 'sites': good['sites'] + [good['sites'][1]]},
+            {**good, 'sites': good['sites'] + [['x.example', 'relative/site']]},
+            {**good, 'sites': [[n, c] for n, c in good['sites']] + [['bad host', str(self.site)]]},
+            {**good, 'sites': good['sites'] * 9},
+        ]
+        plan_file = self.home / 'plan.json'
+        with patch.object(h, 'root_owned', lambda path: None):
+            for plan in [good] + bad:
+                plan_file.write_text(json.dumps(plan))
+                plan_file.chmod(0o600)
+                if plan is good:
+                    self.assertEqual(h.load_plan()['sites'], good['sites'])
+                    continue
+                with self.subTest(sites=plan['sites']), self.assertRaises(h.Failure):
+                    h.load_plan()
+
+
 class ReleasedHelperTests(unittest.TestCase):
     def test_known_protocol_1_digests_are_the_released_files(self):
         import subprocess
@@ -421,6 +545,30 @@ class ReleasedHelperTests(unittest.TestCase):
                 ),
                 1,
             )
+
+    def test_the_previous_release_helper_is_recognized_for_upgrade(self):
+        # v0.11.0 changed the helper (several sites per plan). A host with the
+        # v0.10.0 files must read as a known protocol-2 release, so the
+        # installer replaces them instead of leaving them for manual review.
+        import subprocess
+
+        root = SCRIPTS.parent
+        try:
+            helper, config = (
+                subprocess.run(
+                    ['git', '-C', str(root), 'show', 'v0.10.0:' + name],
+                    check=True,
+                    stdout=subprocess.PIPE,
+                ).stdout
+                for name in ('scripts/proxy-root.py', 'scripts/proxy_config.py')
+            )
+        except (OSError, subprocess.CalledProcessError):
+            self.skipTest('release tags unavailable in this checkout')
+        from proxy_repair import root_helper
+
+        for name, data in (('helper', helper), ('proxy_config.py', config)):
+            digest = hashlib.sha256(data).hexdigest()
+            self.assertEqual(root_helper.RELEASED_HELPERS[name].get(digest), 2, name)
 
 
 if __name__ == '__main__':

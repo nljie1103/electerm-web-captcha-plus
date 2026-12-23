@@ -20,9 +20,9 @@ test('the console knows its deployment from the installer override', () => {
 test('the authorization command matches the deployment', () => {
   const base = 'curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.9.0/bootstrap.sh | bash -s -- '
   // The reported production case: Docker under BaoTa was told to run the source command.
-  assert.equal(authorizeRepairCommand({ host: { mode: 'docker', compose: '/www/server/panel/data/compose/example-project/docker-compose.yaml', service: 'electerm-web' }, version: '0.9.0', domain: 'electerm.example.com' }), base + 'docker authorize-repair --compose-file /www/server/panel/data/compose/example-project/docker-compose.yaml --service electerm-web --domain electerm.example.com')
-  assert.equal(authorizeRepairCommand({ host: { mode: 'docker', compose: null, service: null }, version: '0.9.0', domain: 'a.example.com' }), base + 'docker authorize-repair --compose-file /path/to/docker-compose.yaml --domain a.example.com')
-  assert.equal(authorizeRepairCommand({ host: { mode: 'source' }, version: '0.9.0', domain: 'a.example.com' }), base + 'source authorize-repair --domain a.example.com')
+  assert.equal(authorizeRepairCommand({ host: { mode: 'docker', compose: '/www/server/panel/data/compose/example-project/docker-compose.yaml', service: 'electerm-web' }, version: '0.9.0', domain: 'electerm.example.com' }), base + 'docker authorize-repair --compose-file /www/server/panel/data/compose/example-project/docker-compose.yaml --service electerm-web')
+  assert.equal(authorizeRepairCommand({ host: { mode: 'docker', compose: null, service: null }, version: '0.9.0', domain: 'a.example.com' }), base + 'docker authorize-repair --compose-file /path/to/docker-compose.yaml')
+  assert.equal(authorizeRepairCommand({ host: { mode: 'source' }, version: '0.9.0', domain: 'a.example.com' }), base + 'source authorize-repair')
   assert.equal(authorizeRepairCommand({ host: { mode: 'source' }, version: 'dev', domain: 'a.example.com' }), '')
   assert.equal(authorizeRepairCommand({ host: { mode: 'source' }, version: '0.9.0', domain: 'localhost' }), '')
   assert.equal(authorizeRepairCommand({ host: { mode: 'source' }, version: '0.9.0', domain: 'a.example.com;id' }), '')

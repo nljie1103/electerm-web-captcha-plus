@@ -290,43 +290,87 @@ def tls_proxy_hostnames(files, port):
 
 
 def choose_hostname(reader, writer, hosts):
-    writer.write('\n多个 HTTPS 站点指向本服务 / Several HTTPS sites proxy to this service:\n')
-    for index, host in enumerate(hosts, 1):
-        writer.write(f'  {index}. {host}\n')
-    writer.write('选择编号或输入域名（直接回车跳过） / Number or hostname (blank skips): ')
-    writer.flush()
-    choice = reader.readline().strip().lower()
-    if not choice:
-        raise RepairSkipped()
-    if choice.isdecimal() and 1 <= int(choice) <= len(hosts):
-        return hosts[int(choice) - 1]
-    return choice
+    """Kept for callers of earlier releases; a deployment is never chosen by domain."""
+    raise RepairSkipped()
 
 
-def detect_route(env, port, domain=None, choose=None):
-    """Find the HTTPS site to authorize: (domain, source, nginx, config, layout, real_ip)."""
+MAX_SITES = 16
+
+
+def detect_sites(env, port, domain=None):
+    """Every HTTPS site in front of one deployment, judged one by one.
+
+    Returns {'sites': [{'domain', 'config', 'real_ip'}], 'source', 'nginx',
+    'layout', 'skipped': [(domain, reason)]}. All hostnames whose
+    location / proxies to the deployment's port belong to that one
+    deployment: they are repaired together, never offered as separate
+    choices. --domain names one site; a PUBLIC_ORIGIN keeps sign-in to its
+    own hostname, so the others are listed as skipped with the reason. A
+    hostname whose route fails the strict checks is skipped with the
+    refusal and left unchanged; at least one must pass.
+    """
     nginx = nginx_binary()
     files = proxy_config.split_dump(common.run('sudo', nginx, '-T', capture=True))
+    hosts = tls_proxy_hostnames(files, port)
+    skipped = []
     if domain:
-        source = '--domain'
+        names, source = [domain], '--domain'
     elif origin_hostname(env):
-        domain, source = origin_hostname(env), 'PUBLIC_ORIGIN'
+        names, source = [origin_hostname(env)], 'PUBLIC_ORIGIN'
+        skipped = [
+            (h, 'PUBLIC_ORIGIN names ' + names[0] + ' / PUBLIC_ORIGIN 指定了 ' + names[0])
+            for h in hosts
+            if h != names[0]
+        ]
     else:
-        hosts = tls_proxy_hostnames(files, port)
         common.require(hosts, f'no HTTPS Nginx site proxies location / to 127.0.0.1:{port}')
-        if len(hosts) == 1:
-            domain, source = hosts[0], 'Nginx'
-        else:
-            domain, source = choose(hosts), 'selected'
-    repair_plan.verify_domain(domain, env)
-    found = route(files, domain, port)
-    layout, config = proxy_config.config_layout(files, found['name'])
+        names, source = hosts, 'Nginx'
+    common.require(
+        len(names) <= MAX_SITES, f'More than {MAX_SITES} HTTPS sites proxy to this service'
+    )
+    sites, layout, first_error = [], None, None
+    for name in names:
+        try:
+            repair_plan.verify_domain(name, env)
+            found = route(files, name, port)
+            site_layout, config = proxy_config.config_layout(files, found['name'])
+        except (common.InstallError, ValueError) as exc:
+            # One explicit or PUBLIC_ORIGIN site: its refusal is the answer.
+            if len(names) == 1:
+                raise
+            first_error = first_error or exc
+            skipped.append((name, str(exc)))
+            continue
+        layout = layout or site_layout
+        sites.append({'domain': name, 'config': config, 'real_ip': found['real_ip']})
+    if not sites:
+        raise first_error
     for name in files:
         file = Path(name)
         proxy_config.root_owned(file.parent.resolve())
         proxy_config.root_owned(file.resolve())
         common.require(file.lstat().st_uid == 0, 'Untrusted configuration link')
-    return domain, source, nginx, config, layout, found['real_ip']
+    return {
+        'sites': sites,
+        'source': source,
+        'nginx': nginx,
+        'layout': layout,
+        'skipped': skipped,
+    }
+
+
+def detect_route(env, port, domain=None, choose=None):
+    """The first site of detect_sites: (domain, source, nginx, config, layout, real_ip)."""
+    found = detect_sites(env, port, domain)
+    site = found['sites'][0]
+    return (
+        site['domain'],
+        found['source'],
+        found['nginx'],
+        site['config'],
+        found['layout'],
+        site['real_ip'],
+    )
 
 
 def proof_check(domain):

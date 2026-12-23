@@ -28,6 +28,8 @@ set -euo pipefail
 . /it/lib.sh
 : "${WORK:?}" "${ELECTERM_WEB_TAG:=6.3.6}"
 domain=ci.example.test
+# A second domain in front of the same deployment (handover §13).
+alias=www.ci.example.test
 project="captcha-plus-dh-$$"
 compose_dir=$WORK/www/server/panel/data/compose/example-project
 compose=$compose_dir/docker-compose.yaml
@@ -80,7 +82,6 @@ services:
       ENABLE_AUTH: "1"
       SERVER_PASS: "$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')"
       DB_PATH: /home/electerm/data
-      PUBLIC_ORIGIN: https://$domain
     volumes:
       - data:/home/electerm/data
 volumes:
@@ -210,30 +211,31 @@ wait_job() {
 
 step 'Nginx (panel layout, loopback listeners) proxies the domain'
 certs=/www/server/panel/vhost/cert/$domain
-mkdir -p "$certs" /www/server/panel/vhost/nginx/proxy/$domain
+mkdir -p "$certs" /www/server/panel/vhost/nginx/proxy/$domain /www/server/panel/vhost/nginx/proxy/$alias
 (
   cd "$WORK"
   openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=Integration Test CA' -keyout ca.key -out ca.crt 2>/dev/null
   openssl req -newkey rsa:2048 -nodes -subj "/CN=$domain" -keyout site.key -out site.csr 2>/dev/null
-  printf 'subjectAltName=DNS:%s\n' "$domain" > san.ext
+  printf 'subjectAltName=DNS:%s,DNS:%s\n' "$domain" "$alias" > san.ext
   openssl x509 -req -in site.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 -extfile san.ext -out site.crt 2>/dev/null
   install -m 0644 ca.crt /usr/local/share/ca-certificates/integration-test-ca.crt
   update-ca-certificates >/dev/null 2>&1
   install -m 0644 site.crt "$certs/fullchain.pem"
   install -m 0600 site.key "$certs/privkey.pem"
 )
-cat > "/www/server/panel/vhost/nginx/$domain.conf" <<NGINX
+for name in "$domain" "$alias"; do
+cat > "/www/server/panel/vhost/nginx/$name.conf" <<NGINX
 server
 {
     listen 127.0.0.1:80;
     listen 127.0.0.1:443 ssl;
-    server_name $domain;
+    server_name $name;
     ssl_certificate $certs/fullchain.pem;
     ssl_certificate_key $certs/privkey.pem;
-    include /www/server/panel/vhost/nginx/proxy/$domain/*.conf;
+    include /www/server/panel/vhost/nginx/proxy/$name/*.conf;
 }
 NGINX
-cat > "/www/server/panel/vhost/nginx/proxy/$domain/electerm.conf" <<NGINX
+cat > "/www/server/panel/vhost/nginx/proxy/$name/electerm.conf" <<NGINX
 location ^~ /
 {
     proxy_pass http://127.0.0.1:$port;
@@ -245,17 +247,20 @@ location ^~ /
     proxy_set_header Connection "upgrade";
 }
 NGINX
+done
 nginx -t >/dev/null 2>&1 && systemctl reload nginx.service
 probe=(--resolve "$domain:443:127.0.0.1" --interface 127.0.0.2)
+probe_alias=(--resolve "$alias:443:127.0.0.1" --interface 127.0.0.2)
 expect_status 404 "https://$domain/captcha-settings/proxy-check" "${probe[@]}"
+expect_status 404 "https://$alias/captcha-settings/proxy-check" "${probe_alias[@]}"
 
 step 'Console repair is refused before authorization'
 out=$(console "try{q.enqueueRepair();console.log('queued')}catch{console.log('refused')}")
 [ "$out" = refused ] || fail "unauthorized repair was queued: $out"
 pass 'no grant: refused by the console queue'
 
-step 'authorize-repair: one expiring, single-use grant (BaoTa compose path)'
-bash "$src/install.sh" docker authorize-repair --compose-file "$compose" --domain "$domain" --grant-hours 2 --yes >"$WORK/auth.log" 2>&1 || { cat "$WORK/auth.log"; fail 'authorize failed'; }
+step 'authorize-repair: one expiring, single-use grant for both domains of the deployment (BaoTa compose path)'
+bash "$src/install.sh" docker authorize-repair --compose-file "$compose" --grant-hours 2 --yes >"$WORK/auth.log" 2>&1 || { cat "$WORK/auth.log"; fail 'authorize failed'; }
 for _ in $(seq 20); do [ "$(status repairDomain)" = "$domain" ] && break; sleep 1; done
 [ "$(status repairDomain)" = "$domain" ] || fail "grant not reported: $(cat "$home/queue/status.json")"
 [ ! -e "$home/host/proxy-trust.env" ] || fail 'trust configured before repair'
@@ -271,7 +276,11 @@ gw=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.Gateway}}{{e
 grep -qx "PLUS_TRUSTED_PROXY_IPS=$gw" "$home/host/proxy-trust.env" || fail 'gateway trust missing'
 [ "$(stat -c %u:%a "$home/host/proxy-trust.env")" = 0:640 ] || fail 'proxy trust not root-owned read-only'
 grep -q 'captcha-plus-nginx' "/www/server/panel/vhost/nginx/proxy/$domain/electerm.conf" || fail 'include missing'
-pass "end-to-end: client verified through Nginx; trusted proxy = $gw + token"
+expect_status 204 "https://$alias/captcha-settings/proxy-check" "${probe_alias[@]}"
+grep -q 'captcha-plus-nginx' "/www/server/panel/vhost/nginx/proxy/$alias/electerm.conf" || fail 'include missing for the second domain'
+grep -q "https://$domain, https://$alias" "$WORK/auth.log" || { cat "$WORK/auth.log"; fail 'the plan did not name both domains'; }
+! grep -q 'Several HTTPS sites' "$WORK/auth.log" || fail 'a domain was offered as a separate deployment'
+pass "end-to-end on both domains: client verified through Nginx; trusted proxy = $gw + token"
 
 step 'The grant cannot be replayed'
 [ "$(status capabilities)" = '{"update":true,"repair":"consumed","guard":true}' ] || fail "grant not consumed: $(status capabilities)"
@@ -345,28 +354,50 @@ grep -q 'Persistence guard: restored' <<<"$(journal)" || { journal | tail -30; f
 ! grep -q 'docker events is not running' <<<"$(journal)" || { journal | tail -30; fail 'the start-event watcher does not run'; }
 pass 'the agent put the CAPTCHA Plus lines back; the container serves CAPTCHA Plus'
 
-step "Guard: the panel recreates the container from its own copy of the Compose file"
+step "Guard: a container created from another copy of the Compose file is ended, never pulled back"
+# v0.11.0: a container created from another Compose file is not this
+# deployment's (a copy elsewhere, a relocated or a second deployment). The
+# guard never recreates it from the registered file (that pulled a relocated
+# deployment back to its old directory), but a container without CAPTCHA Plus
+# still ends, so sign-in is refused rather than served with the password alone.
+kills=$(journal | grep -c 'Persistence guard: killed' || true)
 watch_exposure "$WORK/exposure-2.log" & watcher=$!
 docker compose -f "$WORK/compose.panel" -p "$project" up -d --force-recreate >/dev/null 2>&1 || true
-settle 'not recreated with CAPTCHA Plus'
+stopped=
+for _ in $(seq 30); do
+  [ "$(journal | grep -c 'Persistence guard: killed' || true)" -gt "$kills" ] && [ "$(docker inspect -f '{{.State.Running}}' "$(dc ps -aq electerm-web)" 2>/dev/null)" = false ] && { stopped=1; break; }
+  sleep 1
+done
+sleep 12
 kill "$watcher"; wait "$watcher" 2>/dev/null || true
+[ -n "$stopped" ] || { journal | tail -30; fail 'the container from another Compose file was not ended'; }
 window=$(exposure "$WORK/exposure-2.log")
 echo "Measured password-only window (container from another copy of the Compose file): $window s"
 [ "$window" = 0.0 ] || { journal | tail -30; fail "sign-in served without CAPTCHA Plus for $window s"; }
-grep -q 'Persistence guard: recreated' <<<"$(journal)" || { journal | tail -30; fail 'recreation not logged'; }
+[ "$(docker inspect -f '{{.State.Running}}' "$(dc ps -aq electerm-web)")" = false ] || fail 'the guard recreated a container it does not own'
+grep -q "was created from $WORK/compose.panel" <<<"$(journal)" || { journal | tail -30; fail 'the foreign container was not reported'; }
+grep -q '"kind": "foreign-container"' "$home/host/environment.json" || { cat "$home/host/environment.json"; fail 'the conflict was not recorded'; }
+out=$(bash "$src/install.sh" docker status --compose-file "$compose" 2>&1)
+grep -q 'it was not recreated from' <<<"$out" || { echo "$out"; fail 'status does not name the other Compose file'; }
+pass 'ended at once and left stopped; the conflict is recorded for the console'
+dc up -d --force-recreate >/dev/null 2>&1 || true
+settle 'not served again after a recreation from the registered Compose file'
 out=$(bash "$src/install.sh" docker status --compose-file "$compose" 2>&1)
 grep -q 'CAPTCHA Plus 已加载 / loaded' <<<"$out" && grep -q 'Last guard action' <<<"$out" || { echo "$out"; fail 'status does not show the guard'; }
-pass 'the agent recreated the container from the registered Compose file'
+pass 'a recreation from the registered Compose file serves CAPTCHA Plus again'
 
 step 'Guard: a container without CAPTCHA Plus is ended even while an installer holds the lock'
 # The guard used to skip its check while install.lock was held and look again
 # 5 seconds later; during that time the host served sign-in with its password
-# alone. Hold the lock as an installer would and recreate from the panel copy.
+# alone. Hold the lock as an installer would and recreate from the Compose
+# file after removing the CAPTCHA Plus lines (as a panel would).
+cp "$compose" "$WORK/compose.registered"
 flock "$home/install.lock" sleep 12 &
 holder=$!
 sleep 1
 watch_exposure "$WORK/exposure-3.log" & watcher=$!
-docker compose -f "$WORK/compose.panel" -p "$project" up -d --force-recreate >/dev/null 2>&1 || true
+cp "$WORK/compose.panel" "$compose"
+dc up -d --force-recreate >/dev/null 2>&1 || true
 wait "$holder"
 settle 'not recreated after the installer lock was released'
 kill "$watcher"; wait "$watcher" 2>/dev/null || true
@@ -376,9 +407,38 @@ echo "Measured password-only window (recreated while an installer holds the lock
 grep -q 'Persistence guard: killed' <<<"$(journal)" || { journal | tail -30; fail 'kill not logged'; }
 pass 'killed at once while the lock was held, recreated with CAPTCHA Plus once it was free'
 
+step 'Tianai support follows the BaoTa assessment of the canonical path, rechecked without a reinstall'
+# A synthetic BaoTa marker: jobs.py lists the panel data tree, which holds this
+# deployment's Compose directory (the synthetic panel lives under $WORK, so the
+# root is written as that real path). Tianai must become restricted (never
+# merely warned about), and eligible again once the tree is no longer protected.
+assess() { dc exec -T -e PLUS_DEPLOYMENT=docker electerm-web node --input-type=module -e "const e=await import('/opt/electerm-captcha-plus/runtime/environment.js');const r=e.currentEnvironment();console.log(r.state+' '+(e.environmentBlock(r)||'none'))"; }
+mkdir -p /www/server/panel/class
+panel_data=$(realpath "$(dirname "$compose")/../..")
+printf '%s\n' 'def files_set_mode():' "    data = [[\"$panel_data\",\"\",\"root\",600,True]]" >/www/server/panel/class/jobs.py
+state=
+for _ in $(seq 45); do
+  state=$(assess 2>/dev/null || true)
+  [ "$state" = 'protected_environment environment-protected' ] && break
+  sleep 2
+done
+[ "$state" = 'protected_environment environment-protected' ] || { cat "$home/host/environment.json"; fail "expected a protected environment, got: $state"; }
+grep -q "\"root\": \"$panel_data\"" "$home/host/environment.json" || { cat "$home/host/environment.json"; fail 'the protected root is not recorded'; }
+pass 'inside the BaoTa tree: protected_environment, Tianai blocked'
+rm -f /www/server/panel/class/jobs.py
+for _ in $(seq 45); do
+  state=$(assess 2>/dev/null || true)
+  [ "$state" = 'supported none' ] && break
+  sleep 2
+done
+[ "$state" = 'supported none' ] || { cat "$home/host/environment.json"; fail "expected a supported environment, got: $state"; }
+pass 'no BaoTa marker: supported again after the next check, without a reinstall'
+
 step 'revoke-repair restores Nginx; uninstall removes the agent'
 bash "$src/install.sh" docker revoke-repair --compose-file "$compose" --yes >"$WORK/revoke.log" 2>&1 || { cat "$WORK/revoke.log"; fail 'revoke failed'; }
 ! grep -q 'captcha-plus-nginx' "/www/server/panel/vhost/nginx/proxy/$domain/electerm.conf" || fail 'include left behind'
+! grep -q 'captcha-plus-nginx' "/www/server/panel/vhost/nginx/proxy/$alias/electerm.conf" || fail 'include left behind for the second domain'
+expect_status 404 "https://$alias/captcha-settings/proxy-check" "${probe_alias[@]}"
 [ ! -e "$home/host/proxy-trust.env" ] || fail 'trust left behind'
 expect_status 404 "https://$domain/captcha-settings/proxy-check" "${probe[@]}"
 bash "$src/install.sh" docker uninstall --compose-file "$compose" --yes >"$WORK/uninstall.log" 2>&1 || { cat "$WORK/uninstall.log"; fail 'uninstall failed'; }

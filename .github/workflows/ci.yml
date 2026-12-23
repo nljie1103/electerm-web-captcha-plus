@@ -162,12 +162,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
-      # Saving a Tianai policy starts the managed Tianai service (Java 21+).
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: '21'
       - run: npm ci --include=dev
+      # Saving a Tianai policy starts the managed Tianai service, which runs
+      # only the bundled, verified Java runtime (a system Java needs
+      # TIANAI_ALLOW_SYSTEM_JAVA=1, as on a real host).
+      - run: npm run setup
       - run: npm ci --prefix tools/test
       - run: tools/test/node_modules/.bin/playwright install --with-deps chromium
       - name: Prepare and build official host
@@ -200,6 +199,11 @@ jobs:
         run: cd runtime && sha256sum -c SHA256SUMS
       - name: Reproduce bundled Tianai service from source
         run: services/tianai/build-jar.sh --check
+      # The pinned Temurin download for this architecture, its manifest, and
+      # an idempotent replacement (never a chmod) of a runtime whose execute
+      # bit was removed, as BaoTa's chmod -R 600 does.
+      - name: Bundled Java runtime install and integrity
+        run: tools/ci/runtime-setup.sh
       - run: npm run test:runtime
 
   integration:

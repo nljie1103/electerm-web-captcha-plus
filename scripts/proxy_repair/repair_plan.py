@@ -64,6 +64,11 @@ def verify_domain(domain, env):
     )
 
 
+def domains(plan):
+    """Every hostname a repair plan covers; plans before v0.11.0 name one."""
+    return list(plan.get('domains') or [plan['domain']])
+
+
 def read_plan(settings):
     path = settings / 'proxy-repair.json'
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -79,8 +84,20 @@ def read_plan(settings):
         )
         p = json.loads(f.read(4097))
     common.require(
-        set(p) == {'domain', 'port', 'token'}
+        set(p) in ({'domain', 'port', 'token'}, {'domain', 'port', 'token', 'domains'})
         and proxy_config.DOMAIN_RE.fullmatch(p['domain'])
+        and (
+            'domains' not in p
+            or (
+                isinstance(p['domains'], list)
+                and 1 <= len(p['domains']) <= 16
+                and p['domains'][0] == p['domain']
+                and len(set(p['domains'])) == len(p['domains'])
+                and all(
+                    isinstance(d, str) and proxy_config.DOMAIN_RE.fullmatch(d) for d in p['domains']
+                )
+            )
+        )
         and proxy_config.TOKEN_RE.fullmatch(p['token'])
         and type(p['port']) is int
         and 1 <= p['port'] <= 65535,

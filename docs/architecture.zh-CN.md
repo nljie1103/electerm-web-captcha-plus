@@ -53,7 +53,7 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 
 ## 内置天爱运行时
 
-`runtime/managed-tianai.js` 是一个小状态机：sleeping、starting、running、stopping、error、disabled。`ensure()` 让所有调用者共享同一次启动；启动有预算（10 分钟内 5 次），失败后退避 3 秒，只有在进程报告端口、通过 `/health` 并为每个已配置类型生成一次挑战之后才算就绪，整体上限 45 秒。Java 路径只查找一次（`java -version` 超时 20 秒），JAR 校验异步进行。开启空闲休眠时，进程在空闲时间后停止，但调用进行中、或其发出的挑战仍可能被核验时（Java 保留 120 秒）不会停止。关闭休眠时，意外退出会以逐步加长的间隔重启。进程退出后的挑战报告为 `state-lost`（不可用），而不是答错。`probe()` 从不唤醒服务。
+`runtime/managed-tianai.js` 是一个小状态机：sleeping、starting、running、stopping、error、restricted、disabled。每次启动前（以及每次健康检测时）它会通过 `runtime/environment.js` 判定部署所在位置，最多每分钟一次：只有 `supported` 位置允许天爱启动；宝塔受管目录（`protected_environment`）或无法确认的位置（`unknown`）会停止天爱，并将其报告为 RESTRICTED，不计失败、不做恢复尝试（见[支持范围](compatibility.zh-CN.md)）。Docker 容器读取由安装器与宿主代理为其容器 ID 写入的 `host/environment.json`（`scripts/manager/environment.py` 与 `docker_host.write_environment`）；源码部署自行判定其目录。除非设置 `TIANAI_ALLOW_SYSTEM_JAVA=1`，只运行内置 Java；启动前按 `.runtime/jre.manifest.json` 检查，运行时不修改任何文件权限。`ensure()` 让所有调用者共享同一次启动；启动有预算（10 分钟内 5 次），失败后退避 3 秒，只有在进程报告端口、通过 `/health` 并为每个已配置类型生成一次挑战之后才算就绪，整体上限 45 秒。Java 路径只查找一次（`java -version` 超时 20 秒），JAR 校验异步进行。开启空闲休眠时，进程在空闲时间后停止，但调用进行中、或其发出的挑战仍可能被核验时（Java 保留 120 秒）不会停止。关闭休眠时，意外退出会以逐步加长的间隔重启。进程退出后的挑战报告为 `state-lost`（不可用），而不是答错。`probe()` 从不唤醒服务。
 
 ## 管理命令
 

@@ -53,7 +53,7 @@ OWNER_NAME = 'Jiu Liu'
 OWNER_EMAIL = '59471244+nljie1103@users.noreply.github.com'
 OWNER_LOGIN = 'nljie1103'
 # `修复 <中文摘要> vX.Y.Z` or `更新 <中文摘要> vX.Y.Z`: one line, version last.
-SUBJECT_VERBS = ('修复', '更新')
+SUBJECT_PREFIXES = ('修复', '更新', '新增', '发布')
 
 
 def git(*args):
@@ -126,15 +126,12 @@ def tag_problems(tag, version):
 
 
 def subject_problems(tag, message):
-    """The release commit message: one Chinese subject line ending in the version."""
+    """The release commit message: `vX.Y.Z 中文变更摘要`, the version first."""
     lines = message.strip('\n').split('\n')
     subject, errors = lines[0], []
-    verbs = '|'.join(SUBJECT_VERBS)
-    if not re.fullmatch(rf'(?:{verbs}) (?=.*[一-鿿])\S.*\S {re.escape(tag)}', subject):
-        errors.append(
-            f'release commit subject {subject!r} must be "修复 <中文摘要> {tag}"'
-            f' or "更新 <中文摘要> {tag}"'
-        )
+    prefixes = '|'.join(SUBJECT_PREFIXES)
+    if not re.fullmatch(rf'{re.escape(tag)} (?!(?:{prefixes})\s)(?=.*[一-鿿])\S(?:.*\S)?', subject):
+        errors.append(f'release commit subject {subject!r} must be "{tag} <中文变更摘要>"')
     if re.search(r'^co-authored-by:', message, re.IGNORECASE | re.MULTILINE):
         errors.append('release commit must not carry Co-authored-by trailers')
     return errors

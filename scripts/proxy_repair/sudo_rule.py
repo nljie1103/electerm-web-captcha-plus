@@ -161,3 +161,21 @@ def reauthorize(helper, plan, upgrade, rule):
         else 'Web proxy repair: authorized / 后台一键 IP 修复已授权'
     )
     return True
+
+
+def update_plan(helper, private):
+    """Replace an existing helper's private plan with the administrator's sudo.
+
+    Used when the HTTPS sites in front of a repaired deployment change. The
+    file is staged root-only next to the plan and renamed over it, so the
+    helper reads either the old plan or the new one, never a mix.
+    """
+    proxy_config.root_owned(helper.parent)
+    common.require(not helper.parent.is_symlink(), 'Invalid helper directory')
+    staged = helper.parent / '.plan.json.new'
+    with tempfile.TemporaryDirectory(prefix='captcha-plus-proxy-plan-') as work:
+        plan = Path(work) / 'plan.json'
+        plan.write_text(json.dumps(private))
+        plan.chmod(0o600)
+        common.run('sudo', 'install', '-o', 'root', '-g', 'root', '-m', '0600', plan, staged)
+    common.run('sudo', 'mv', '-f', '-T', '--', staged, helper.parent / 'plan.json')

@@ -57,13 +57,14 @@ def repair_job(settings, destination, command, progress, admin=False):
         raise job_errors.JobError('helper-upgrade-required')
     with job_errors.failing_as('repair-plan-invalid'):
         plan = repair_plan.read_plan(settings)
-    domain = plan['domain']
+    names = repair_plan.domains(plan)
     with contextlib.ExitStack() as stack:
         with job_errors.failing_as('installer-busy'):
             stack.enter_context(common.operation_lock(host / '.captcha-plus-install.lock'))
         with job_errors.failing_as('host-config-changed'):
             path, original, env, port = repair_plan.live_env(host, unit)
-            repair_plan.verify_domain(domain, env)
+            for name in names:
+                repair_plan.verify_domain(name, env)
             common.require(port == plan['port'], 'Listener changed since authorization')
             expected = dict(zip(proxy_config.KEYS, ('trusted-proxy', '127.0.0.1', plan['token'])))
             common.require(
@@ -115,8 +116,10 @@ def repair_job(settings, destination, command, progress, admin=False):
             progress('health')
             with job_errors.failing_as('health-check-failed'):
                 systemd.check_source_http(unit, ('127.0.0.1', port, ''))
+            # Every domain of the deployment must carry the proof.
             with job_errors.failing_as('proxy-proof-failed'):
-                nginx_route.proof_check(domain)
+                for name in names:
+                    nginx_route.proof_check(name)
             with job_errors.failing_as('helper-apply-failed'):
                 helper_op('commit')
         except BaseException as exc:
