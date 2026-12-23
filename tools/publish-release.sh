@@ -12,9 +12,10 @@
 #     versions, notes, every required check and the maintainer privacy scan);
 #   - the same release checks pass again here;
 #   - no release exists yet for the tag.
-# Then it creates the release and verifies its author, state and the pinned
-# installer. It never moves a tag, edits an existing release or retries a
-# publication that may already have happened.
+# Then it creates the release, verifies its author, state, Chinese title and
+# description and the pinned installer, and deletes the version's temporary
+# branches with tools/clean-release-branches.sh. It never moves a tag, edits
+# an existing release or retries a publication that may already have happened.
 set -euo pipefail
 
 TAG=${1:-}
@@ -65,3 +66,4 @@ grep -qx "  local version=$TAG" <<<"$installer" || die 'pinned installer does no
 gh release view "$TAG" -R "$REPO" --json author,tagName,isDraft,isPrerelease,url \
   --jq '"author=\(.author.login) tag=\(.tagName) draft=\(.isDraft) prerelease=\(.isPrerelease) \(.url)"'
 say "verified $TAG"
+tools/clean-release-branches.sh "$TAG" || die 'temporary branches were not cleaned up'

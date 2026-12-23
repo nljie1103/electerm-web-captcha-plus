@@ -32,6 +32,7 @@ from manager import (  # noqa: E402
     compose_registration,
     deploy,
     docker_host,
+    overview,
     persistence,
     release,
 )
@@ -335,6 +336,10 @@ class Menu:
             for kind, path, _, _ in recorded
             if (kind, path) not in found and path.exists()
         ]
+        # One entry per deployment: a file reached under two names is still
+        # one deployment, and several domains in front of one service are
+        # shown on that entry (manager/overview.py).
+        found = list(dict.fromkeys((k, Path(command.canonical(p))) for k, p in found))
         if len(found) == 1 and any((k, p) == found[0] for k, p, _, _ in recorded):
             kind, path, unit, service = next(r for r in recorded if (r[0], r[1]) == found[0])
             self.target = Target(kind, path, unit, service)
@@ -342,12 +347,9 @@ class Menu:
         if len(found) == 1:
             kind, path = found[0]
         else:
+            services = {(r[0], r[1]): (r[2], r[3]) for r in recorded}
             items = [
-                (
-                    str(i + 1),
-                    ('Docker Compose: ' if k == 'docker' else ui.t('源码部署：', 'Source: '))
-                    + str(p),
-                )
+                (str(i + 1), deployment_label(ui, k, p, *services.get((k, p), (None, None))))
                 for i, (k, p) in enumerate(found)
             ]
             items += [
@@ -396,6 +398,7 @@ class Menu:
             ui.t('部署：', 'Deployment: ')
             + ('Docker Compose ' if t.kind == 'docker' else ui.t('源码 ', 'Source '))
             + str(t.path),
+            *deployment_details(ui, t),
             ui.t('扩展版本：', 'Extension: ')
             + (('v' + version) if version else ui.t('未安装', 'not installed')),
             ui.t('服务状态：', 'Service: ') + state,
@@ -801,6 +804,39 @@ class Menu:
             return
         self.run(t.base('uninstall'), ui.t('卸载', 'Uninstall'))
         ui.pause()
+
+
+def deployment_facts(target):
+    """overview.facts of a deployment, or None when nothing could be read."""
+    try:
+        return overview.facts(target)
+    except overview.READ_ERRORS:
+        return None
+
+
+def deployment_label(ui, kind, path, unit=None, service=None):
+    """A chooser entry that tells deployments apart (manager/overview.py).
+
+    Falls back to type and path when the deployment cannot be read.
+    """
+    plain = ('Docker Compose: ' if kind == 'docker' else ui.t('源码部署：', 'Source: ')) + str(path)
+    try:
+        item = deployment_facts(Target(kind, path, unit, service))
+    except overview.READ_ERRORS:
+        item = None
+    return overview.label(ui, item) if item else plain
+
+
+def deployment_details(ui, target):
+    """Compose project and service or unit, container, backend and domains."""
+    item = deployment_facts(target)
+    if not item:
+        return []
+    return [
+        line
+        for key, line in overview.rows(ui, item)
+        if key in ('compose', 'container', 'unit', 'backend', 'domains')
+    ]
 
 
 def registered_targets():

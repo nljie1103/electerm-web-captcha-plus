@@ -159,7 +159,7 @@ def pick(ui, items, wanted, change):
     if change and sys.stdin.isatty():
         choice = ui.menu(
             ui.t('选择部署', 'Choose a deployment'),
-            [(str(i), describe(ui, item)) for i, item in enumerate(items, 1)]
+            [(str(i), tui.deployment_label(ui, *item[:4])) for i, item in enumerate(items, 1)]
             + [('0', ui.t('取消', 'Cancel'))],
         )
         return None if choice == '0' else items[int(choice) - 1]

@@ -92,10 +92,10 @@ export function mountPolicy(app, ctx) {
     try {
       store = open()
       const body = req.body
-      const { effective: checked } = candidate(store, body)
+      const { before: prior, effective: checked } = candidate(store, body)
       store.close()
       store = null
-      await runtime.ready(checked)
+      await runtime.ready(checked, prior)
       store = open()
       const { before, effective, restore } = candidate(store, body)
       if (needsEmailEnrollment(before, effective) && !enrollment.verify(req, body.revision, effective, body.emailId, body.emailCode)) return err(res, 422, 'email-confirmation-required')

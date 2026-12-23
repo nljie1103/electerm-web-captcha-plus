@@ -18,6 +18,7 @@ from manager import (
     docker_install,
     host_compat,
     host_env,
+    lang,
     preflight,
 )
 
@@ -203,11 +204,30 @@ def compose_candidates():
     return eligible
 
 
-def choose_path(tty, candidates, label):
+class _Both:
+    """Labels in the installer's language (manager/lang.py)."""
+
+    def t(self, zh, en):
+        return lang.t(zh, en)
+
+
+def candidate_text(kind, path):
+    """A candidate with what tells it apart from the others (manager/overview.py)."""
+    if not kind:
+        return str(path)
+    try:
+        import tui
+
+        return tui.deployment_label(_Both(), kind, path)
+    except Exception:  # noqa: BLE001 - the list must still be shown
+        return str(path)
+
+
+def choose_path(tty, candidates, label, kind=None):
     if len(candidates) == 1:
         return candidates[0]
     for i, path in enumerate(candidates, 1):
-        tty.write(f'  {i}. {path}\n')
+        tty.write(f'  {i}. {candidate_text(kind, path)}\n')
     default = '1' if len(candidates) == 1 else None
     choice = ask(tty, label + '（编号或完整路径 / number or path）', default)
     if choice.isdecimal() and 1 <= int(choice) <= len(candidates):
@@ -511,7 +531,7 @@ def wizard(tty):
         common.require(choice in ('1', '2'), 'Choose 1, 2, 3 or 0.')
         mode = 'docker' if choice == '1' else 'source'
     if mode == 'docker':
-        path = choose_path(tty, composes, 'Compose file')
+        path = choose_path(tty, composes, 'Compose file', 'docker')
         action = 'upgrade' if compose_registered(path) else 'install'
         args = ['docker', action, '--compose-file', str(path)]
         project = compose_project(path)
@@ -519,7 +539,7 @@ def wizard(tty):
             args += ['--project-name', project]
         tty.write(f'Docker Compose: {path}\n')
     else:
-        host = choose_path(tty, sources, 'Electerm Web directory')
+        host = choose_path(tty, sources, 'Electerm Web directory', 'source')
         action = 'upgrade' if source_registered(host) else 'install'
         args = ['source', action, '--host', str(host)]
         tty.write(f'源码部署 / Source deployment: {host}\n')

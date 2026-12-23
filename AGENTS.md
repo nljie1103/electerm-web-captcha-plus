@@ -16,6 +16,30 @@ single source.
 - Preserve the fork relationship with `electerm/electerm-web-login-mfa`, the
   MIT license and all upstream attribution.
 
+## Language (mandatory)
+
+Three independent rules. Never infer one from another, or from the language
+of a prompt, a task description, an uploaded document or an earlier report.
+They apply unless the owner explicitly overrides them.
+
+1. **Communication with the owner is always English**: conversations,
+   progress updates, questions, technical explanations, incident
+   investigations, root cause analyses, engineering and delivery reports. A
+   Chinese prompt or document does not change this.
+2. **Repository deliverables for users are Simplified Chinese**: release
+   commit titles and bodies (`vX.Y.Z 中文变更摘要`, see "Commits, versions and
+   releases"), GitHub Release titles and descriptions, the release notes in
+   `.github/releases/`, user-facing documentation (the Chinese primary
+   documents; `README_en.md` and `docs/*.md` keep their complete English
+   equivalents) and the Chinese interface text. `tools/check-release.py`
+   enforces the release parts.
+3. **Internal engineering text is English**: source code comments, internal
+   technical documentation (this file, `docs/architecture.md`, test and CI
+   notes), investigation and test reports, and internal notes.
+
+Technical identifiers, commands, paths, variables, API names and product
+names stay unchanged in every language.
+
 ## Production boundary and privacy (mandatory)
 
 The owner's production environment is private and outside the scope of this
@@ -160,15 +184,38 @@ limits:
 
 ## Commits, versions and releases
 
-- Semantic versioning. One completed version is one commit on `main`. Its
-  subject is `vX.Y.Z 中文变更摘要`: the version first, one space, then a
-  concise Chinese summary, with no prefix word such as `更新` or `修复`, for
-  example `v0.11.0 天爱环境评估与运行时安全加固`; the body is short Chinese
-  and points to `.github/releases/vX.Y.Z.md`. No generic subjects, no AI
-  credits and no `Co-authored-by` trailers. The v0.10.0 commit keeps its
-  published subject `更新 <摘要> v0.10.0`.
-  Work happens on `dev/*` branches and is squashed; temporary, experimental
-  and corrective commits never reach `main`.
+- Semantic versioning. One completed version is exactly one commit on
+  `main`, whose parent is the previous version's commit. Its message, in
+  Simplified Chinese:
+  - Subject `vX.Y.Z 中文变更摘要`: the version first with nothing before it,
+    one space, then a concise and accurate Chinese summary of the release,
+    for example `v0.11.0 天爱环境评估与运行时安全加固`. No prefix word such as
+    `更新`, `修复`, `Fix` or `Release`, no version at the end, no English
+    title, no generic subject.
+  - Body: a blank line, then a short Chinese body (at most eight lines)
+    containing the line `完整说明见 .github/releases/vX.Y.Z.md。`; the details
+    belong in the release notes.
+  - No AI credits and no `Co-authored-by` trailers; a contributor's squashed
+    pull request is credited by name in the body.
+  `tools/check-release.py` rejects any other form, a second commit for the
+  version, and any other commit on `main` naming the version. Work happens
+  on `dev/*` branches and is squashed; temporary, experimental and
+  corrective commits never reach `main`.
+- Historical exception, kept as published: the v0.10.0 commit uses the
+  subject form `更新 <摘要> v0.10.0`. `HISTORICAL_SUBJECTS` in
+  `tools/check-release.py` accepts exactly that published subject and
+  nothing else.
+- History correction of v0.11.0 (2026-12-23, explicitly authorized by the
+  owner, a one-time exception to "never rewrite history or move tags"): the
+  release commit `2737da7` was replaced by `aaf5db4`, with the same parent,
+  the subject `v0.11.0 天爱环境评估、运行时完整性校验与宿主代理加固`, a Chinese
+  body, the Chinese notes, and the subject rule of this file in its release
+  checker so its own release gate passes; no implementation file changed.
+  `main` and the re-signed annotated tag were pushed together while the two
+  rulesets were briefly disabled, then restored to their recorded
+  configuration. The GitHub Release (same id) shows the Chinese title and
+  description. Any other correction of published history needs the owner's
+  explicit authorization again.
 - The sole release owner and publisher is Jiu Liu (GitHub `nljie1103`). The
   author, committer and tagger of every new release are the identity above;
   no other user, bot or AI identity. Never change the global Git identity.
@@ -185,11 +232,20 @@ limits:
 - Annotated tag `vX.Y.Z`, message `Electerm Web CAPTCHA Plus vX.Y.Z`, tagger
   as above, pointing at the exact commit that passed every required check.
 - GitHub Release: published by the owner's account `nljie1103`, never by
-  `github-actions[bot]`; title `vX.Y.Z · 中文摘要`; Chinese body with
-  `## 新增与修复` and `## 验收与限制`, plus `## 安全` and `## 迁移` when the
-  release changes security boundaries or needs operator action. Source file:
-  `.github/releases/vX.Y.Z.md` (first line `# <title>`). Stable releases only:
-  never draft or prerelease unless the owner asks.
+  `github-actions[bot]`. Title and description are entirely Simplified
+  Chinese, taken unchanged from `.github/releases/vX.Y.Z.md`: first line
+  `# vX.Y.Z · 中文摘要`, then the heading lines `## 新增与修复`, `## 迁移`
+  (say `无需操作。` when nothing is needed) and `## 验收与限制`, plus `## 安全`
+  when the release changes security boundaries. Headings are Chinese only
+  (no English in parentheses), and every feature, fix, migration step, test
+  result, limitation and security explanation is written in Chinese;
+  translating only the headings is not enough. Identifiers, commands, paths,
+  variables and product names stay as they are; commands and code go in
+  backticks or code blocks. `tools/check-release.py` rejects English prose
+  (outside code, a run of three or more Latin words with two lowercase ones)
+  in the notes and in the published Release, and a published Release whose
+  title or description differs from the notes. Stable releases only: never
+  draft or prerelease unless the owner asks.
 - Never rewrite published history, move a published tag or edit an earlier
   release without the owner's explicit approval.
 - Keep the version identical in `package.json`, `package-lock.json`,
@@ -221,10 +277,18 @@ limits:
      tagged release (`git diff --quiet origin/<branch> vX.Y.Z`), or every
      difference is already on a newer development branch. Never delete a
      branch whose unique changes have not been carried forward.
-  2. `git push origin --delete dev/vX.Y.Z release/vX.Y.Z`, then
-     `git branch -D` the same names locally, and `git fetch --prune`.
-  3. Confirm `git ls-remote --heads origin` lists only `main` and the
-     branches of versions still in progress.
+  2. `git push origin --delete dev/vX.Y.Z release/vX.Y.Z` (and any
+     `-rN` candidate branches of that version), then `git branch -D` the
+     same names locally, and `git fetch --prune`.
+  3. Confirm `python3 tools/check-release.py --branches` passes: GitHub
+     lists only `main` and the branches of versions newer than the latest
+     published release. The Branches workflow (`.github/workflows/branches.yml`)
+     runs the same check after every branch deletion and every six hours,
+     so a branch left behind fails visibly.
+- Cleanup is automatic: after a successful, verified publication the release
+  driver deletes the version's temporary branches whose tree equals the tag
+  (step 1) and then runs the `--branches` check; a branch that still differs
+  is kept and reported, never deleted blindly.
 - Deleting a branch never touches what must be kept: commits reachable from
   `main`, version tags, GitHub Releases, Actions run records and the
   repository rulesets. Never delete or move a tag or a release to clean up.
@@ -319,7 +383,8 @@ only by the owner, never by a development session.
 6. Fast-forward `main` to that commit (the ruleset rejects commits without
    passing checks).
 7. Verify `main` equals the tested commit.
-8. Create and push the annotated tag.
+8. Create and push the annotated tag. `--require-checks` also requires
+   `main` to point at exactly the tagged commit.
 9. The release workflow (validation only, read-only token, it cannot
    publish) verifies the tag, the owner identity of author, committer and
    tagger, GitHub's verified signature, version consistency, release notes,
@@ -334,8 +399,10 @@ only by the owner, never by a development session.
     the release checks, refuses when a release already exists, and verifies
     the published release's author (`nljie1103`), state and pinned installer.
 11. Verify the published release, tag, commit, signature, publisher,
-    installer URL and versions.
-12. Delete the version's temporary branches as described under Branches.
+    installer URL and versions (`--published` also compares the Release
+    title and description with the notes and checks they are Chinese).
+12. Delete the version's temporary branches as described under Branches and
+    confirm `--branches` passes.
 
 Never bypass a failed or missing check to publish.
 
@@ -437,7 +504,7 @@ Never bypass a failed or missing check to publish.
 
 ## Delivery report
 
-For every release report, in English: what changed, local test results and
+For every release report, in English (see "Language"): what changed, local test results and
 counts, GitHub Actions run links and results, interactive results with
 confirmation counts, which results are real and which simulated or emulated,
 security findings, open limitations and unresolved compatibility, migration

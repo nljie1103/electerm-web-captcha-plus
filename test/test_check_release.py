@@ -1,8 +1,12 @@
 """tools/check-release.py: release commit subject, owner identity and publisher."""
 
 import importlib.util
+import os
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location('check_release', ROOT / 'tools' / 'check-release.py')
@@ -13,7 +17,12 @@ TAG = 'v1.2.3'
 OWNER = check_release.OWNER_LOGIN
 
 
+POINTER = '\n\n完整说明见 .github/releases/v1.2.3.md。\n'
+
+
 class Subject(unittest.TestCase):
+    """`vX.Y.Z 中文变更摘要` and a short Chinese body (AGENTS.md)."""
+
     def ok(self, message):
         self.assertEqual(check_release.subject_problems(TAG, message), [], message)
 
@@ -21,23 +30,188 @@ class Subject(unittest.TestCase):
         self.assertTrue(check_release.subject_problems(TAG, message), message)
 
     def test_accepted(self):
-        self.ok('v1.2.3 天爱运行时权限异常与部署迁移')
-        self.ok('v1.2.3 统一限流与资源保护\n')
-        self.ok('v1.2.3 统一限流与资源保护\n\n完整说明见 .github/releases/v1.2.3.md。\n')
+        self.ok('v1.2.3 天爱环境评估与运行时安全加固' + POINTER)
+        self.ok('v1.2.3 修复天爱不支持位置的设置保存' + POINTER)
+        self.ok('v1.2.3 Docker Compose 部署的多域名修复' + POINTER)
+        self.ok(
+            'v1.2.3 天爱与 `npm run setup`' + POINTER + '\n- `PLUS_DEPLOYMENT_DIR` 的判定更严格。\n'
+        )
 
-    def test_rejected(self):
-        self.bad('更新 统一限流与资源保护 v1.2.3')  # the version at the end
-        self.bad('修复 统一限流 v1.2.3')
-        self.bad('v1.2.3 修复 统一限流')  # a prefix word after the version
-        self.bad('v1.2.4 统一限流')  # another version
-        self.bad('v1.2.3 统一限流 ')  # trailing space
-        self.bad('v1.2.3')  # no summary
-        self.bad('v1.2.3 fix things')  # no Chinese summary
-        self.bad('v1.2.3x 统一限流')
+    def test_version_first_without_prefix(self):
+        self.bad('更新 统一限流与资源保护 v1.2.3' + POINTER)  # version at the end
+        self.bad('修复 统一限流 v1.2.3' + POINTER)
+        self.bad('Release v1.2.3 统一限流' + POINTER)
+        self.bad('v1.2.3 修复 统一限流' + POINTER)  # a prefix word after the version
+        self.bad('v1.2.3 更新 统一限流' + POINTER)
+        self.bad('v1.2.4 统一限流' + POINTER)  # another version
+        self.bad('v1.2.3' + POINTER)  # no summary
+        self.bad('v1.2.3  统一限流' + POINTER)
+        self.bad('v1.2.3 统一限流 ' + POINTER)
+
+    def test_chinese_title(self):
+        self.bad('v1.2.3 Fix things' + POINTER)
+        self.bad('v1.2.3 Tianai environment support and runtime hardening' + POINTER)
+        self.bad('v1.2.3 天爱 fix the bug' + POINTER)
+
+    def test_body(self):
+        self.bad('v1.2.3 统一限流')  # no body
+        self.bad('v1.2.3 统一限流\n\n其他说明。\n')  # no pointer to the notes
+        self.bad('v1.2.3 统一限流' + POINTER.replace('v1.2.3.md', 'v1.2.2.md'))
+        self.bad(
+            'v1.2.3 统一限流' + POINTER + '\n- Tianai support follows an assessment of the path\n'
+        )
+        self.bad('v1.2.3 统一限流' + POINTER + ''.join(f'- 第 {n} 项。\n' for n in range(10)))
+
+    def test_historical_exceptions_only_as_published(self):
+        for tag, subject in check_release.HISTORICAL_SUBJECTS.items():
+            self.assertEqual(check_release.subject_problems(tag, subject + '\n\n- body\n'), [])
+        self.bad('更新 天爱环境评估、运行时完整性校验与宿主代理加固 v1.2.3' + POINTER)
 
     def test_no_ai_trailers(self):
-        self.bad('v1.2.3 统一限流\n\nCo-Authored-By: Someone <a@example.com>\n')
-        self.bad('v1.2.3 统一限流\n\nco-authored-by: Someone <a@example.com>\n')
+        self.bad('v1.2.3 统一限流' + POINTER + '\nCo-Authored-By: Someone <a@example.com>\n')
+        self.bad('v1.2.3 统一限流' + POINTER + '\nco-authored-by: Someone <a@example.com>\n')
+
+
+NOTES = """# v1.2.3 · 统一限流与资源保护
+
+## 新增与修复
+
+- 登录接口按 IP 限流（`PLUS_RATE_LIMIT`），Electerm Web 与 CAPTCHA Plus 均适用。
+
+## 迁移
+
+- 无需操作。
+
+## 验收与限制
+
+- Python 测试 337 项，在 Docker Compose 部署上验证；命令示例：
+
+```
+npm run setup
+```
+"""
+
+
+class Notes(unittest.TestCase):
+    def test_chinese_notes_pass(self):
+        self.assertEqual(check_release.notes_problems(TAG, NOTES), [])
+
+    def test_english_prose_is_rejected(self):
+        english = NOTES.replace(
+            '无需操作。', 'Normal upgrades work as before; no action is needed.'
+        )
+        self.assertTrue(check_release.notes_problems(TAG, english))
+
+    def test_translated_headings_alone_are_not_enough(self):
+        self.assertTrue(
+            check_release.notes_problems(TAG, NOTES.replace('## 迁移', '## 迁移 (Migration)'))
+        )
+        self.assertTrue(
+            check_release.notes_problems(TAG, NOTES.replace('统一限流与资源保护', 'Rate limiting'))
+        )
+        self.assertTrue(check_release.notes_problems(TAG, NOTES.replace('## 迁移\n', '')))
+
+    def test_identifiers_and_names_are_not_prose(self):
+        for text in (
+            '使用 `TIANAI_ALLOW_SYSTEM_JAVA=1` 与 GitHub Actions 运行器。',
+            'Electerm Web CAPTCHA Plus 在 Docker Compose 下运行，见 [文档](https://example.com/a/b/c)。',
+            '状态为 `protected_environment` 或 unknown，Temurin 21 JRE（x64 与 aarch64）。',
+        ):
+            self.assertEqual(check_release.english_prose(text), [], text)
+
+    def test_the_published_v0_11_0_english_notes_would_be_rejected(self):
+        text = (
+            '# v0.11.0 · Tianai environment support, runtime integrity and host agent hardening\n\n'
+            '## 新增与修复 (Changes and fixes)\n\n- Normal upgrades work as before.\n'
+        )
+        self.assertTrue(check_release.notes_problems('v0.11.0', text))
+
+
+class History(unittest.TestCase):
+    """Exactly one commit on main per version."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.git('init', '-q', '-b', 'main')
+        self.commit('v1.2.2 上一版本')
+        self.git('tag', 'v1.2.2')
+        p = patch.object(check_release, 'ROOT', self.dir)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def git(self, *args):
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
+        env.update(GIT_AUTHOR_NAME='Test', GIT_COMMITTER_NAME='Test')
+        env.update(GIT_AUTHOR_EMAIL='test@example.com', GIT_COMMITTER_EMAIL='test@example.com')
+        subprocess.run(
+            ['git', '-C', str(self.dir), *args], check=True, capture_output=True, env=env
+        )
+
+    def commit(self, subject):
+        self.git('commit', '-q', '--allow-empty', '-m', subject)
+
+    def test_one_commit(self):
+        self.commit('v1.2.3 统一限流')
+        self.git('tag', 'v1.2.3')
+        self.assertEqual(check_release.history_problems('v1.2.3'), [])
+
+    def test_more_than_one_commit(self):
+        self.commit('临时提交')
+        self.commit('v1.2.3 统一限流')
+        self.git('tag', 'v1.2.3')
+        self.assertTrue(check_release.history_problems('v1.2.3'))
+
+    def test_another_commit_names_the_version(self):
+        self.commit('v1.2.3 统一限流')
+        self.git('tag', 'v1.2.3')
+        self.commit('v1.2.3 统一限流（重复）')
+        self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        self.assertTrue(check_release.history_problems('v1.2.3'))
+
+
+class ReleaseText(unittest.TestCase):
+    def release(self, **kw):
+        title, body = check_release.notes_title_body(NOTES)
+        value = {'tag_name': TAG, 'draft': False, 'prerelease': False, 'author': {'login': OWNER}}
+        value.update({'name': title, 'body': body, **kw})
+        return value
+
+    def test_matches_the_notes(self):
+        self.assertEqual(check_release.release_problems(TAG, self.release(), NOTES), [])
+
+    def test_english_title_or_description(self):
+        self.assertTrue(
+            check_release.release_problems(
+                TAG, self.release(name='v1.2.3 · Rate limiting and resource protection'), NOTES
+            )
+        )
+        english = 'Normal upgrades work as before and nothing needs to change.'
+        self.assertTrue(check_release.release_problems(TAG, self.release(body=english)))
+        self.assertTrue(
+            check_release.release_problems(TAG, self.release(body='已修改的说明。'), NOTES)
+        )
+
+
+class Branches(unittest.TestCase):
+    def test_only_main_after_a_release(self):
+        self.assertEqual(check_release.branch_problems(['main'], 'v1.2.3'), [])
+        self.assertEqual(
+            check_release.branch_problems(['main', 'dev/v1.2.4', 'release/v1.2.4'], 'v1.2.3'), []
+        )
+
+    def test_left_behind(self):
+        for name in (
+            'dev/v1.2.3',
+            'release/v1.2.3',
+            'dev/v1.2.0',
+            'release/v1.2.3-r2',
+            'experiment',
+            'keep/release/v1.2.3',
+        ):
+            self.assertTrue(check_release.branch_problems(['main', name], 'v1.2.3'), name)
+        self.assertTrue(check_release.branch_problems(['dev/v1.2.4'], 'v1.2.3'))
 
 
 def commit(verified=True, reason='valid', author=OWNER, committer=OWNER):
@@ -67,7 +241,7 @@ class Identity(unittest.TestCase):
 class Published(unittest.TestCase):
     def release(self, **kw):
         value = {'tag_name': TAG, 'draft': False, 'prerelease': False, 'author': {'login': OWNER}}
-        value.update(kw)
+        value.update({'name': 'v1.2.3 · 统一限流', 'body': '- 登录限流。', **kw})
         return value
 
     def test_owner_release(self):
@@ -89,6 +263,23 @@ class Workflow(unittest.TestCase):
         self.assertNotIn('contents: write', text)
         self.assertIn('--require-checks', text)
         self.assertIn('--require-private', text)
+
+    def test_branches_are_checked_after_every_deletion(self):
+        text = (ROOT / '.github' / 'workflows' / 'branches.yml').read_text()
+        self.assertIn('delete:', text)
+        self.assertIn('schedule:', text)
+        self.assertIn('check-release.py --branches', text)
+        self.assertIn('contents: read', text)
+        self.assertNotIn('write', text)
+
+    def test_publication_cleans_up_only_what_the_tag_contains(self):
+        publish = (ROOT / 'tools' / 'publish-release.sh').read_text()
+        self.assertIn('tools/clean-release-branches.sh "$TAG"', publish)
+        clean = (ROOT / 'tools' / 'clean-release-branches.sh').read_text()
+        self.assertIn('^{tree}', clean)
+        self.assertIn('check-release.py --branches', clean)
+        self.assertNotIn('--force', clean)
+        self.assertNotIn('refs/tags/$TAG --delete', clean)
 
 
 if __name__ == '__main__':

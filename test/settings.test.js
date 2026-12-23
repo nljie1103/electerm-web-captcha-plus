@@ -194,6 +194,44 @@ test('hot activation invalidates old challenges and receipts, preserves admin se
   assert.equal((await f.req('/captcha-settings/api')).status, 200)
 })
 
+test('where Tianai is not supported, adding it is refused with its reason and a policy that has it can still be saved', async (t) => {
+  // An unverifiable location: Tianai is never treated as supported there.
+  const before = process.env.PLUS_DEPLOYMENT_DIR
+  process.env.PLUS_DEPLOYMENT_DIR = '/nonexistent/captcha-plus-location'
+  t.after(() => {
+    if (before === undefined) delete process.env.PLUS_DEPLOYMENT_DIR
+    else process.env.PLUS_DEPLOYMENT_DIR = before
+  })
+  const where = { TIANAI_URL: '', TIANAI_TOKEN: '' }
+  const f = await fixture(t, await temporary(t), {}, where)
+  f.setCookie(await f.req('/api/login', { password }))
+  const status = await (await f.req('/captcha-settings/api')).json()
+  assert.equal(status.tianaiService.support.state, 'unknown')
+  assert.equal(status.tianaiService.available, false)
+  const refused = await f.req('/captcha-settings/api/save', { revision: 0, patch: { CAPTCHA_TYPE: 'tianai,image' }, password })
+  assert.equal(refused.status, 422)
+  assert.equal((await refused.json()).error, 'tianai-not-supported-here')
+  assert.equal((await f.req('/captcha-settings/api/save', { revision: 0, patch: { CAPTCHA_TYPE: 'image' }, password })).status, 200)
+  // A deployment whose saved policy already has Tianai (it was moved into
+  // such a location): other settings are saved, Tianai stays restricted.
+  const dir = await temporary(t)
+  const g = await fixture(t, dir, {}, where)
+  g.setCookie(await g.req('/api/login', { password }))
+  const store = openSecurityStore(dir)
+  try {
+    store.save(0, { CAPTCHA_TYPE: 'tianai,image' })
+  } finally {
+    store.close()
+  }
+  const saved = await g.req('/captcha-settings/api/save', { revision: 1, patch: { TIANAI_IDLE_SLEEP: '0' }, password })
+  assert.equal(saved.status, 200)
+  const after = await (await g.req('/captcha-settings/api')).json()
+  assert.equal(after.settings.TIANAI_IDLE_SLEEP, '0')
+  assert.equal(after.settings.CAPTCHA_TYPE, 'tianai,image')
+  assert.equal(after.tianaiService.support.state, 'unknown')
+  assert.equal(after.tianaiService.available, false)
+})
+
 test('in-flight provider verdict cannot authorize after a settings revision changes', { timeout: 10000 }, async (t) => {
   const dir = await temporary(t)
   let release, entered

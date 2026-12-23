@@ -432,9 +432,11 @@ export default function SecuritySettings({ lang }) {
                 ? t('Invalid IP whitelist or missing trusted IP source. Check the addresses and server configuration.', 'IP 白名单地址或网段不合法，或服务器未配置可信 IP 来源，请检查后重试。')
                 : detail?.error === 'tianai-not-configured'
                   ? t('Tianai runtime unavailable. Check the built-in runtime or external service.', '天爱运行环境不可用，请检查内置组件或外部服务。')
-                  : ['email-proof-required', 'email-confirmation-required'].includes(detail?.error)
-                      ? t('Email verification is required or invalid. Check the code or resend. Restore cannot activate unverified email.', '邮箱验证码错误、过期或配置已改变，请重新发码验证。恢复旧版不能直接启用未经验证的邮箱。')
-                      : detail?.error === 'totp-confirmation-required' ? t('Authenticator confirmation required. Check the six-digit code.', '需要验证身份验证器，请检查六位动态码。') : messages[response.status] || t('Save failed.', '保存失败。')
+                  : detail?.error === 'tianai-not-supported-here'
+                    ? t('Built-in Tianai is not supported in this location (see Tianai runtime below). Choose another CAPTCHA, or move Electerm Web outside the BaoTa-managed directory.', '内置天爱不支持当前位置（见下方“天爱运行时”）。请选择其他验证码，或将 Electerm Web 移到宝塔管理目录之外。')
+                    : ['email-proof-required', 'email-confirmation-required'].includes(detail?.error)
+                        ? t('Email verification is required or invalid. Check the code or resend. Restore cannot activate unverified email.', '邮箱验证码错误、过期或配置已改变，请重新发码验证。恢复旧版不能直接启用未经验证的邮箱。')
+                        : detail?.error === 'totp-confirmation-required' ? t('Authenticator confirmation required. Check the six-digit code.', '需要验证身份验证器，请检查六位动态码。') : messages[response.status] || t('Save failed.', '保存失败。')
         })
         return
       }

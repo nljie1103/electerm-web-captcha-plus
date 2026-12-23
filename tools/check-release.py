@@ -6,8 +6,11 @@ python3 tools/check-release.py
     the stored rulesets against tools/ci/required-checks.txt, and (when
     tags are available) every released root helper file being recognized.
 python3 tools/check-release.py --tag vX.Y.Z
-    Also the annotated tag, the release commit subject, the owner identity
-    of its author, committer and tagger, and the release notes.
+    Also the annotated tag; the release commit message (`vX.Y.Z 中文变更摘要`,
+    a short Simplified Chinese body pointing to the release notes); that it
+    is the only commit of the version (exactly one commit after the previous
+    version tag); the owner identity of its author, committer and tagger;
+    and the release notes (Simplified Chinese title, headings and prose).
 python3 tools/check-release.py --tag vX.Y.Z --require-checks [--wait SECONDS]
     Also every required GitHub Actions check on the tagged commit
     (needs GH_TOKEN and GITHUB_REPOSITORY): the newest run of each must
@@ -15,10 +18,22 @@ python3 tools/check-release.py --tag vX.Y.Z --require-checks [--wait SECONDS]
     commit; --wait polls until none is in progress. Missing, failed or
     still unfinished checks fail: the release workflow must fail closed.
     GitHub must also report the commit's signature as verified and link
-    its author and committer to the owner's account.
+    its author and committer to the owner's account, and main must point
+    at exactly the tagged commit.
 python3 tools/check-release.py --tag vX.Y.Z --published
     After publication: the GitHub Release for the tag is stable (not a
-    draft or prerelease) and its author is the owner's account.
+    draft or prerelease), its author is the owner's account, and its title
+    and description are the release notes (Simplified Chinese).
+python3 tools/check-release.py --branches
+    The repository's branches (GH_TOKEN, GITHUB_REPOSITORY): main, plus
+    dev/vX.Y.Z and release/vX.Y.Z only for versions newer than the latest
+    published release. Anything else is a temporary branch left behind.
+
+Simplified Chinese is checked without guessing a language: the text must
+contain Chinese, and outside code (fenced blocks, `inline code`, URLs) no
+run of three or more Latin words with two lowercase words in it may appear
+(English prose). Product names, identifiers, commands, paths and variables
+stay as they are; put commands in backticks.
 """
 
 import argparse
@@ -52,8 +67,69 @@ GITHUB_ACTIONS_APP = 15368
 OWNER_NAME = 'Jiu Liu'
 OWNER_EMAIL = '59471244+nljie1103@users.noreply.github.com'
 OWNER_LOGIN = 'nljie1103'
-# `修复 <中文摘要> vX.Y.Z` or `更新 <中文摘要> vX.Y.Z`: one line, version last.
-SUBJECT_PREFIXES = ('修复', '更新', '新增', '发布')
+# The release commit (AGENTS.md, CONTRIBUTING.md): subject `vX.Y.Z 中文变更摘要`,
+# version first with nothing before it; a short Chinese body whose pointer
+# line names the release notes.
+NOTES_POINTER = '完整说明见 .github/releases/{tag}.md。'
+BODY_LINES_MAX = 8
+# Headings every release notes file has, as whole lines.
+NOTES_HEADINGS = ('## 新增与修复', '## 迁移', '## 验收与限制')
+# Historical exceptions, kept as published (no history is rewritten): the
+# commit messages of these releases do not follow the convention.
+HISTORICAL_SUBJECTS = {
+    'v0.10.0': '更新 验证码可用性与备用验证、天爱运行时、管理命令与 Nginx 作用域分析 v0.10.0',
+}
+CJK = re.compile(r'[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]')
+# Names that stay in English in Chinese text; longest first.
+NAMES = sorted(
+    (
+        'Electerm Web CAPTCHA Plus',
+        'Electerm Web',
+        'CAPTCHA Plus',
+        'GitHub Actions',
+        'GitHub Release',
+        'Docker Compose',
+        'Stage A',
+        'Stage B',
+        'BT Panel',
+        "Let's Encrypt",
+        'Google reCAPTCHA',
+        'Cloudflare Turnstile',
+        'Node.js',
+    ),
+    key=len,
+    reverse=True,
+)
+WORD = re.compile(r"[A-Za-z][A-Za-z'’]*")
+
+
+def english_prose(text):
+    """Snippets of English prose in Chinese text, outside code, URLs and names."""
+    text = re.sub(r'```.*?```', ' ', text, flags=re.DOTALL)
+    text = re.sub(r'`[^`\n]*`', ' ', text)
+    text = re.sub(r'\]\([^)]*\)', ']', text)
+    text = re.sub(r'<?https?://\S+', ' ', text)
+    for name in NAMES:
+        text = text.replace(name, ' ')
+    found = []
+    # A run: Latin words separated only by spaces and light punctuation.
+    run = re.compile(r"[A-Za-z][A-Za-z'’]*(?:[ \t]*[,;:()/&-]?[ \t]+[A-Za-z][A-Za-z'’]*)+")
+    for match in run.finditer(text):
+        words = WORD.findall(match.group(0))
+        lower = [w for w in words if len(w) > 1 and w == w.lower()]
+        if len(words) >= 3 and len(lower) >= 2:
+            found.append(match.group(0))
+    return found
+
+
+def chinese_problems(what, text):
+    """Problems with a text that must be Simplified Chinese."""
+    errors = []
+    if not CJK.search(text):
+        errors.append(f'{what} has no Simplified Chinese text')
+    for snippet in english_prose(text)[:5]:
+        errors.append(f'{what} contains English prose: {snippet!r}')
+    return errors
 
 
 def git(*args):
@@ -110,30 +186,127 @@ def tag_problems(tag, version):
             errors.append(f'tagger is {tagger!r}, expected {owner!r}')
     except subprocess.CalledProcessError:
         errors.append(tag + ' does not exist locally')
+    try:
+        errors += history_problems(tag)
+    except subprocess.CalledProcessError:
+        errors.append('cannot read the history of ' + tag)
     notes = ROOT / '.github/releases' / (tag + '.md')
     if not notes.is_file():
         return errors + [f'missing release notes {notes.relative_to(ROOT)}']
-    lines = notes.read_text().splitlines()
+    return errors + notes_problems(tag, notes.read_text())
+
+
+def notes_problems(tag, text):
+    """The release notes: `# vX.Y.Z · 中文摘要`, the headings, Chinese throughout."""
+    errors = []
+    lines = text.splitlines()
     if not lines or not re.fullmatch(r'# ' + re.escape(tag) + r' · \S.*', lines[0]):
         errors.append(f'release notes must start with "# {tag} · 中文摘要"')
+    else:
+        errors += chinese_problems('release title', lines[0][len('# ' + tag + ' · ') :])
     body = '\n'.join(lines[1:])
-    for heading in ('## 新增与修复', '## 验收与限制'):
-        if heading not in body:
-            errors.append(f'release notes lack "{heading}"')
+    headings = [line for line in lines[1:] if line.startswith('#')]
+    for heading in NOTES_HEADINGS:
+        if heading not in headings:
+            errors.append(f'release notes lack the heading line "{heading}"')
+    for heading in headings:
+        errors += chinese_problems(f'release notes heading {heading!r}', heading)
+    errors += chinese_problems('release notes', body)
     if re.search(r'\bTODO\b|\{\{', body):
         errors.append('release notes contain placeholders')
     return errors
 
 
+def notes_title_body(text):
+    """(title, body) of a GitHub Release made from a notes file."""
+    lines = text.splitlines()
+    return lines[0][2:].strip() if lines else '', '\n'.join(lines[1:]).strip()
+
+
+def version_key(tag):
+    return tuple(int(n) for n in tag[1:].split('.'))
+
+
+def previous_tag(tag):
+    tags = [t for t in git('tag', '-l', 'v*').split() if re.fullmatch(r'v\d+\.\d+\.\d+', t)]
+    older = sorted((t for t in tags if version_key(t) < version_key(tag)), key=version_key)
+    return older[-1] if older else None
+
+
+def history_problems(tag):
+    """Exactly one commit for the version: the tagged commit's parent is the
+    previous version's commit, and no other commit on main names the version."""
+    errors = []
+    sha = git('rev-parse', tag + '^{commit}')
+    previous = previous_tag(tag)
+    if previous:
+        base = git('rev-parse', previous + '^{commit}')
+        parents = git('rev-list', '--parents', '-n', '1', sha).split()[1:]
+        if parents != [base]:
+            count = git('rev-list', '--count', f'{base}..{sha}')
+            errors.append(
+                f'{tag} must be exactly one commit on top of {previous};'
+                f' found {count} commits since {previous}'
+            )
+    branch = 'refs/remotes/origin/main'
+    if subprocess.run(
+        ['git', '-C', str(ROOT), 'rev-parse', '-q', '--verify', branch],
+        stdout=subprocess.DEVNULL,
+    ).returncode:
+        branch = sha
+    pattern = re.compile(rf'(?:^|\s){re.escape(tag)}(?:\s|$)')
+    others = [
+        line.split(' ', 1)[0][:12]
+        for line in git('log', '--format=%H %s', branch).splitlines()
+        if line.split(' ', 1)[0] != sha
+        and pattern.search(line.split(' ', 1)[1] if ' ' in line else '')
+    ]
+    if others:
+        errors.append(f'other commits on main name {tag}: ' + ', '.join(others))
+    return errors
+
+
 def subject_problems(tag, message):
-    """The release commit message: `vX.Y.Z 中文变更摘要`, the version first."""
+    """The release commit message: `vX.Y.Z 中文变更摘要` and a short Chinese body.
+
+    The historical exception (HISTORICAL_SUBJECTS) is accepted only
+    with their exact published subject.
+    """
     lines = message.strip('\n').split('\n')
     subject, errors = lines[0], []
-    prefixes = '|'.join(SUBJECT_PREFIXES)
-    if not re.fullmatch(rf'{re.escape(tag)} (?!(?:{prefixes})\s)(?=.*[一-鿿])\S(?:.*\S)?', subject):
-        errors.append(f'release commit subject {subject!r} must be "{tag} <中文变更摘要>"')
     if re.search(r'^co-authored-by:', message, re.IGNORECASE | re.MULTILINE):
         errors.append('release commit must not carry Co-authored-by trailers')
+    if HISTORICAL_SUBJECTS.get(tag) == subject:
+        return errors
+    match = re.fullmatch(re.escape(tag) + r' (\S(?:.*\S)?)', subject)
+    if not match:
+        return errors + [
+            f'release commit subject {subject!r} must be "{tag} 中文变更摘要":'
+            ' the version first, nothing before it, then a space and the summary'
+        ]
+    summary = match.group(1)
+    if re.match(r'(?:更新|修复|新增|发布)\s|(?:fix|update|release|feat|chore)\b', summary, re.I):
+        errors.append(f'release commit subject {subject!r}: no prefix word before the summary')
+    errors += chinese_problems('release commit subject', summary)
+    words = WORD.findall(re.sub(r'`[^`]*`', ' ', summary))
+    if len([w for w in words if len(w) > 1 and w == w.lower()]) >= 2:
+        errors.append(
+            f'release commit subject {subject!r} is not Chinese: it has English words'
+            ' (names and identifiers may stay; put commands in backticks)'
+        )
+    if len(lines) < 3 or lines[1] != '':
+        return errors + [
+            f'release commit body is missing: a blank line, then "{NOTES_POINTER.format(tag=tag)}"'
+        ]
+    body = [line for line in lines[2:] if line.strip()]
+    if NOTES_POINTER.format(tag=tag) not in body:
+        errors.append(f'release commit body must contain "{NOTES_POINTER.format(tag=tag)}"')
+    if len(body) > BODY_LINES_MAX:
+        errors.append(
+            f'release commit body has {len(body)} lines; keep it short (at most'
+            f' {BODY_LINES_MAX}) and put the details in the release notes'
+        )
+    errors += chinese_problems('release commit body', '\n'.join(body))
     return errors
 
 
@@ -264,9 +437,22 @@ def identity_problems(commit):
     return errors
 
 
-def release_problems(tag, release):
-    """The published GitHub Release: stable, for this tag, by the owner."""
+def release_problems(tag, release, notes=None):
+    """The published GitHub Release: stable, for this tag, by the owner, and
+    its title and description are the release notes (Simplified Chinese)."""
     errors = []
+    title, body = release.get('name') or '', (release.get('body') or '').strip()
+    if notes is not None:
+        expected_title, expected_body = notes_title_body(notes)
+        if title != expected_title:
+            errors.append(f'release title {title!r} differs from the release notes title')
+        if body.replace('\r\n', '\n') != expected_body:
+            errors.append('release description differs from the release notes')
+    if not re.fullmatch(re.escape(tag) + r' · \S.*', title):
+        errors.append(f'release title {title!r} must be "{tag} · 中文摘要"')
+    else:
+        errors += chinese_problems('release title', title[len(tag + ' · ') :])
+    errors += chinese_problems('release description', body)
     if release.get('tag_name') != tag:
         errors.append(f'release is for {release.get("tag_name")!r}, expected {tag!r}')
     if release.get('draft') or release.get('prerelease'):
@@ -317,6 +503,9 @@ def check_problems(sha):
         if rule['type'] == 'required_status_checks'
         for c in rule['parameters']['required_status_checks']
     }
+    main = api('branches/main')['commit']['sha']
+    if main != sha:
+        errors.append(f'main points at {main[:12]}, not at the tested release commit {sha[:12]}')
     missing = [n for n in required_check_names() if (n, GITHUB_ACTIONS_APP) not in live]
     if missing:
         errors.append('main ruleset no longer requires: ' + ', '.join(missing))
@@ -332,6 +521,33 @@ def check_problems(sha):
     return errors
 
 
+def branch_problems(names, latest):
+    """Branches left behind: anything but main and the temporary branches of
+    versions newer than the latest published release."""
+    errors = []
+    for name in sorted(names):
+        if name == 'main':
+            continue
+        match = re.fullmatch(r'(?:dev|release)/(v\d+\.\d+\.\d+)', name)
+        if not match:
+            errors.append(f'branch {name} is not main or a dev/ or release/ version branch')
+        elif latest and version_key(match.group(1)) <= version_key(latest):
+            errors.append(f'branch {name} was left behind: {latest} is already published')
+    if 'main' not in names:
+        errors.append('branch main is missing')
+    return errors
+
+
+def remote_branches():
+    names, page = [], 1
+    while True:
+        batch = github_api(f'branches?per_page=100&page={page}')
+        names += [b['name'] for b in batch]
+        if len(batch) < 100:
+            return names
+        page += 1
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -339,6 +555,7 @@ def main():
     parser.add_argument('--tag')
     parser.add_argument('--require-checks', action='store_true')
     parser.add_argument('--published', action='store_true')
+    parser.add_argument('--branches', action='store_true')
     parser.add_argument(
         '--wait', type=int, default=0, help='Seconds to wait for required checks still running'
     )
@@ -358,7 +575,11 @@ def main():
     if args.published:
         if not args.tag:
             parser.error('--published needs --tag')
-        errors += release_problems(args.tag, github_api('releases/tags/' + args.tag))
+        notes = git('show', f'{args.tag}:.github/releases/{args.tag}.md')
+        errors += release_problems(args.tag, github_api('releases/tags/' + args.tag), notes)
+    if args.branches:
+        latest = github_api('releases/latest').get('tag_name')
+        errors += branch_problems(remote_branches(), latest)
     for error in errors:
         print('release check:', error, file=sys.stderr)
     if errors:

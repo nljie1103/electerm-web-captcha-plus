@@ -96,6 +96,8 @@ export function createRouteContext(requireSession, bootstrap, runtime, options) 
   function failed(res, error) {
     if (error.code === 'revision' || error.code === 'PLUS_REVISION_CONFLICT') return err(res, 409, 'revision-conflict')
     if (error.code === 'previous') return err(res, 409, 'no-previous')
+    if (error.code === 'tianai-not-supported-here') return err(res, 422, 'tianai-not-supported-here')
+    if (error.name === 'ProviderUnavailable' && error.provider === 'tianai') return err(res, 400, 'tianai-not-configured')
     if (error instanceof TypeError || error instanceof RangeError) return err(res, 400, 'invalid-configuration')
     // Provider/config constructors can throw plain Error; never send secrets in messages.
     return err(res, 400, 'invalid-or-unavailable-configuration')

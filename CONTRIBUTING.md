@@ -35,13 +35,13 @@ tools/ci/integration/run.sh all   # 一次性容器中的真实 systemd/sudo/Ngi
 - 提交前通过 ESLint（`npm run lint`）、Ruff 与 ShellCheck；不要为了通过检查而放宽断言或规则。纯格式调整单独提交，不与功能改动混在一起。
 - 配置字段只在 `settings/schema.js` 中声明，校验规则在 `settings/validation.js`；新增字段时同步更新 `.env.example` 与文档（参见架构说明中的“配置字段”）。
 - 改动 `scripts/proxy-root.py` 或 `scripts/proxy_config.py` 会改变主机上以 root 运行的代码，必须遵守 AGENTS.md 中“特权代码”一节，包括记录已发布修复器的摘要和协议版本规则。
-- 说明文档以简体中文为主，`README_en.md` 等英文文档须保持完整对应。
+- 说明文档以简体中文为主，`README_en.md` 等英文文档须保持完整对应。代码注释、内部技术文档与测试说明使用英文；标识符、命令与路径保持原样（见 AGENTS.md 的 “Language”）。
 - 不提交 `node_modules`、`.env`、密钥、数据库、备份或构建产物。
 - 不写入任何真实部署的信息：示例、测试与文档只用占位符（`<project>`、`/path/to/electerm-web`）、保留域名（`example.com`、`.example`、`.test`）与文档地址段（`192.0.2.0/24`、`198.51.100.0/24`、`203.0.113.0/24`）。`python3 tools/check-privacy.py` 检查文件与提交历史，“Privacy scan”是必需检查。
 
 ## 提交与发布
 
-日常开发在 `dev/vX.Y.Z` 分支进行；每个版本在 `main` 上只有一个提交，标题为 `vX.Y.Z 中文变更摘要`，只有通过全部必需检查的提交才会发布。外部贡献的拉取请求会在合入版本时被压缩，并在提交说明中保留作者署名。
+日常开发在 `dev/vX.Y.Z` 分支进行；每个版本在 `main` 上只有一个提交，标题为 `vX.Y.Z 中文变更摘要`（版本号在前，不加“更新”“修复”等前缀），正文为简短中文并包含 `完整说明见 .github/releases/vX.Y.Z.md。`；发布说明与 GitHub Release 的标题和正文全部使用简体中文。只有通过全部必需检查的提交才会发布，规则以 AGENTS.md 为准。外部贡献的拉取请求会在合入版本时被压缩，并在提交说明中保留作者署名。
 
 <a id="english"></a>
 
@@ -61,10 +61,10 @@ You need Node.js 24+, npm and Python 3.11+ (the installer itself supports the se
 - ESLint (`npm run lint`), Ruff and ShellCheck must pass; never relax an assertion or a rule to make a check pass. Commit pure formatting separately from functional changes.
 - Settings fields are declared only in `settings/schema.js`, with server rules in `settings/validation.js`; document every new field in `.env.example` and the guides (see "Settings fields" in the architecture overview).
 - Changing `scripts/proxy-root.py` or `scripts/proxy_config.py` changes code that runs as root on hosts: follow "Privileged code" in AGENTS.md, including the released-helper digests and protocol rules.
-- Documentation is Simplified Chinese first, with complete English equivalents.
+- Documentation is Simplified Chinese first, with complete English equivalents. Code comments, internal technical documents and test notes are English; identifiers, commands and paths stay unchanged (see "Language" in AGENTS.md).
 - Never commit `node_modules`, `.env`, keys, databases, backups or build outputs.
 - Never include details of a real deployment: examples, tests and documents use placeholders (`<project>`, `/path/to/electerm-web`), reserved domains (`example.com`, `.example`, `.test`) and documentation address ranges (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`). `python3 tools/check-privacy.py` checks the files and the commit history; "Privacy scan" is a required check.
 
 ## Commits and releases
 
-Development happens on `dev/vX.Y.Z` branches. Each version is exactly one commit on `main`, titled `vX.Y.Z 中文变更摘要`, and only commits that passed every required check are released. Pull requests from contributors are squashed into the version commit with their authorship credited in the commit message.
+Development happens on `dev/vX.Y.Z` branches. Each version is exactly one commit on `main`, titled `vX.Y.Z 中文变更摘要` (version first, no prefix word such as 更新 or 修复) with a short Chinese body containing `完整说明见 .github/releases/vX.Y.Z.md。`; release notes and GitHub Release titles and descriptions are entirely Simplified Chinese. Only commits that passed every required check are released; AGENTS.md is authoritative. Pull requests from contributors are squashed into the version commit with their authorship credited in the commit message.

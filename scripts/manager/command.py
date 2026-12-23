@@ -66,7 +66,33 @@ def load():
                     'destination': item['destination'],
                 }
             )
-    return out
+    return reconcile(out)
+
+
+def canonical(path):
+    """One spelling per file: links and relative parts resolved.
+
+    Records written before v0.11.0 kept the path as typed, so a Compose file
+    reached through a linked directory was recorded twice under two names.
+    """
+    return os.path.realpath(path)
+
+
+def key(entry):
+    """What makes two records the same deployment (never a domain or a container)."""
+    return (entry['kind'], canonical(entry['path']), entry.get('service'), entry.get('unit'))
+
+
+def reconcile(entries):
+    """Merge records of one deployment; the latest record of each one wins.
+
+    Records of different deployments, and records whose files are gone, are
+    kept as they are: nothing ambiguous is dropped.
+    """
+    latest = {}
+    for item in entries:
+        latest[key(item)] = {**item, 'path': canonical(item['path'])}
+    return list(latest.values())
 
 
 def _write_private(path, text, mode):
@@ -87,18 +113,13 @@ def save(entries):
 
 
 def same(a, b):
-    return (a['kind'], a['path'], a.get('service'), a.get('unit')) == (
-        b['kind'],
-        b['path'],
-        b.get('service'),
-        b.get('unit'),
-    )
+    return key(a) == key(b)
 
 
 def entry(kind, path, destination, service=None, project=None, unit=None):
     return {
         'kind': kind,
-        'path': str(Path(os.path.abspath(path))),
+        'path': canonical(path),
         'service': service,
         'project': project,
         'unit': unit,

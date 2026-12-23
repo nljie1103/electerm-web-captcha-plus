@@ -7,7 +7,7 @@ import { openSecurityStore } from './settings/store.js'
 import { existsSync } from 'node:fs'
 import { findJava, jar } from './runtime/java.js'
 import { createManagedTianai } from './runtime/managed-tianai.js'
-import { currentEnvironment } from './runtime/environment.js'
+import { currentEnvironment, environmentBlock } from './runtime/environment.js'
 import { resolve } from 'node:path'
 import { createLoginGuard, loginGuardPolicy } from './settings/login-guard.js'
 import { createIpSource, createIpWhitelist } from './settings/ip-whitelist.js'
@@ -131,7 +131,19 @@ export function createExtension(env = process.env, options) {
   const runtime = {
     revision: () => current.revision,
     prepare,
-    ready: async (effective) => { if (local && (effective.CAPTCHA_TYPE || '').split(',').includes('tianai')) await local.ensure() },
+    // Before a policy with Tianai is saved or tested, Tianai must start. In a
+    // location that does not support it (docs/compatibility.md), adding Tianai
+    // is refused with its own reason; a policy that already has it can still
+    // be saved, and Tianai stays restricted while the other providers work.
+    ready: async (effective, before) => {
+      const has = env => (env?.CAPTCHA_TYPE || '').split(',').includes('tianai')
+      if (!local || !has(effective)) return
+      if (environmentBlock(local.status().environment)) {
+        if (before && has(before)) return
+        throw Object.assign(new Error('tianai not supported here'), { code: 'tianai-not-supported-here' })
+      }
+      await local.ensure()
+    },
     proxyProbe: req => ipSource.mode === 'trusted-proxy' && ipSource.diagnose(req).authenticatedProxy && ipSource.resolve(req) === '127.0.0.2',
     ipStatus: req => ({ source: ipSource.mode, ...ipSource.diagnose(req), currentIp: ipSource.resolve(req), matched: !!current.whitelist.matches(req) }),
     testEngine: effective => createLoginMfa(effective, { ...options, securityState: { usedProofs: securityState.usedProofs } }),
