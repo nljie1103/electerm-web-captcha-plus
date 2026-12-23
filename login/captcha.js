@@ -314,16 +314,23 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
     const provider = servedBy(entry, part)
     if (provider === 'image') return verifyCharacterCaptcha(entry.answers[key], proof)
     if (provider === 'slider') return Number.isInteger(proof) && proof >= 0 && Number.isInteger(entry.answers[key]) && Math.abs(proof - entry.answers[key]) <= 4
+    // A provider token is recorded before its check, so the same token sent
+    // twice at once is checked once. Only a token the provider accepted stays
+    // recorded (until it is far past every provider's own lifetime): rejected
+    // tokens cost an attacker nothing, so keeping them would let garbage fill
+    // the bounded record and refuse every honest verification.
+    let hash = null
     if (cloudTypes.has(provider)) {
       const ticket = provider === 'tencent' ? proof?.ticket : provider === 'geetest' ? proof?.lot_number : proof?.token
       if (typeof ticket !== 'string' || !ticket || ticket.length > 4096) return false
       clean(usedProofs, now)
-      const hash = createHash('sha256').update(provider + ':' + ticket).digest('hex')
+      hash = createHash('sha256').update(provider + ':' + ticket).digest('hex')
       if (usedProofs.has(hash) || usedProofs.size >= 8192) return false
       usedProofs.set(hash, { expires: now + 10 * minute })
     }
+    let passed = false
     try {
-      const passed = provider === 'altcha'
+      passed = provider === 'altcha'
         ? await altcha.verify(entry.answers[key], proof)
         : provider === 'tianai'
           ? await tianai.verify(entry.answers[key], proof)
@@ -338,6 +345,8 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
         return 'unavailable'
       }
       return false
+    } finally {
+      if (hash && passed !== true) usedProofs.delete(hash)
     }
   }
 

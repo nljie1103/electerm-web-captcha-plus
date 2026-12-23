@@ -172,8 +172,14 @@ not count. A successful sign-in clears it. Allowlisted addresses are exempt
 from the account backoff, never from the per-client and global limits.
 
 The existing login guard (`ENABLE_LOGIN_IP_BAN`, `ENABLE_LOGIN_GLOBAL_PAUSE`)
-is unchanged and keeps its settings; its refusals are counted in the same
-statistics (`ip-ban`, `login-backoff`).
+keeps its settings; its refusals are counted in the same statistics
+(`ip-ban`, `login-backoff`). Since v0.13.0 it identifies clients the same way
+as these limits: an IPv6 client is its network (`RL_IPV6_PREFIX`, /64 by
+default), so rotating addresses inside one network no longer escapes a ban.
+It tracks at most 4096 clients; when that table is full, the client whose
+last failure is oldest and that is neither banned nor signing in gives way.
+Only a table made entirely of bans and attempts in flight refuses new
+clients (`login-busy`), so a ban is never dropped to make room.
 
 ## The host's own backoff
 
@@ -209,6 +215,12 @@ client used about 470 bytes of heap on the issuance path, and a full table of 81
 client and session table full at once (six client tables, two session tables), that comes to about 17 MB, a bound
 that the mandatory ceilings keep out of reach in practice. Numbers depend on the machine; run the script to measure
 yours.
+
+`node tools/bench/login-path.js <directory>` measures the rest of the sign-in path on the disk that holds
+`<directory>`. On the same machine (ext4, v0.13.0), the login guard admitted a client in 4.2 µs (median) with 4000
+clients tracked, down from 24.5 µs in v0.12.0. Every sign-in writes one audit entry; one entry in its own transaction
+took 1.2 ms (median), mostly waiting for the disk. Since v0.13.0 the entries of one event-loop turn are written in one
+transaction, so a burst of 20 sign-ins costs 1.0 ms instead of 19 ms.
 
 ## Restart and several instances
 

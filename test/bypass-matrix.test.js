@@ -124,6 +124,32 @@ test('a provider token is accepted once (replay is refused)', async (t) => {
   assert.notEqual(replay.status, 200)
 })
 
+// v0.13.0: rejected tokens used to stay in the bounded replay record for ten
+// minutes, so 8192 garbage tokens refused every honest verification.
+test('a rejected provider token is not kept in the replay record', async (t) => {
+  let accept = false
+  const f = await fixture(t, { CAPTCHA_TYPE: 'image,turnstile' }, { characterFactory: async () => image(), cloudProviders: { turnstile: { publicConfig: { sitekey: 'fixture' }, verify: async () => accept } } })
+  const rejected = await cloudAttempt(f, 'later-valid-token')
+  assert.notEqual(rejected.status, 200)
+  accept = true
+  const accepted = await cloudAttempt(f, 'later-valid-token')
+  assert.equal(accepted.status, 200)
+  const replay = await cloudAttempt(f, 'later-valid-token')
+  assert.notEqual(replay.status, 200)
+})
+
+test('the same provider token sent twice at once is accepted once', async (t) => {
+  let calls = 0
+  const f = await fixture(t, { CAPTCHA_TYPE: 'image,turnstile' }, { characterFactory: async () => image(), cloudProviders: { turnstile: { publicConfig: { sitekey: 'fixture' }, verify: async () => {
+    calls++
+    await new Promise(resolve => setTimeout(resolve, 50))
+    return true
+  } } } })
+  const results = await Promise.all([cloudAttempt(f, 'parallel-token'), cloudAttempt(f, 'parallel-token')])
+  assert.equal(results.filter(r => r.status === 200).length, 1)
+  assert.equal(calls, 1)
+})
+
 test('Tianai unavailable: no challenge, no sign-in', async (t) => {
   const f = await fixture(t, { CAPTCHA_TYPE: 'tianai' }, { tianaiProvider: { generate: async () => {
     throw new Error('ECONNREFUSED')

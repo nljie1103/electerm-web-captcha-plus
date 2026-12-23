@@ -1,3 +1,4 @@
+import { clientKey } from '../limits/identity.js'
 import { normalizeIp } from './ip-whitelist.js'
 import { loginGuardDefaults } from './schema.js'
 import { validateLoginGuardField } from './validation.js'
@@ -17,9 +18,21 @@ export function loginGuardPolicy(env) {
 // CAPTCHA costs nothing to send, so counting it would let anyone pause every
 // sign-in. An address on the allowlist, as verified by the trusted IP source,
 // is not held by the global pause; its own ban still applies.
+// The network prefix that identifies one IPv6 client, shared with the rate
+// limits (RL_IPV6_PREFIX, validated there; anything else means /64).
+function ipv6Prefix(env) {
+  const value = Number(env?.RL_IPV6_PREFIX)
+  return Number.isInteger(value) && value >= 32 && value <= 128 ? value : 64
+}
+
 export function createLoginGuard(env, { clock = Date.now, audit = () => {} } = {}) {
   let policy = loginGuardPolicy(env)
+  let prefix = ipv6Prefix(env)
+  // Rows by client: an IPv4 address, or an IPv6 network (v0.13.0: rotating
+  // addresses inside one network used to start a fresh failure count each
+  // time and could fill the table). Map order is least recently failed first.
   const ips = new Map()
+  let swept = -Infinity
   const global = []
   let globalUntil = 0
   let pending = 0
@@ -38,28 +51,52 @@ export function createLoginGuard(env, { clock = Date.now, audit = () => {} } = {
   }
   function configure(next) {
     policy = loginGuardPolicy(next)
+    prefix = ipv6Prefix(next)
+  }
+  const idle = (row, now) => !row.pending && !row.failures.length && row.until <= now
+  // Stale rows are dropped at most once a second, not on every attempt.
+  function sweep(now) {
+    if (now - swept < 1000 && ips.size < cap) return
+    swept = now
+    for (const [key, row] of ips) {
+      prune(row.failures, now)
+      if (idle(row, now)) ips.delete(key)
+    }
+  }
+  // A full table gives up the least recently failed client that is neither
+  // banned nor mid-attempt, so failures spread over many addresses cannot
+  // refuse every new client. Only a table of bans and attempts in flight is
+  // full.
+  function makeRoom(now) {
+    for (const [key, row] of ips) {
+      if (!row.pending && row.until <= now) {
+        ips.delete(key)
+        return true
+      }
+    }
+    return false
   }
   function status(ip, now = clock()) {
-    const row = ips.get(ip)
+    const row = ips.get(clientKey(normalizeIp(ip) || ip, prefix))
     const ipUntil = enabled('ENABLE_LOGIN_IP_BAN') ? row?.until || 0 : 0
     const pauseUntil = enabled('ENABLE_LOGIN_GLOBAL_PAUSE') ? globalUntil : 0
     return { ipUntil: ipUntil > now ? ipUntil : 0, globalUntil: pauseUntil > now ? pauseUntil : 0 }
   }
   function admit(req, trustedIp, { allowlisted = false } = {}) {
     const now = clock()
-    const ip = normalizeIp(trustedIp) || normalizeIp(req.socket?.remoteAddress) || 'unknown'
+    const ip = clientKey(normalizeIp(trustedIp) || normalizeIp(req.socket?.remoteAddress) || 'unknown', prefix)
     if (!enabled('ENABLE_LOGIN_IP_BAN') && !enabled('ENABLE_LOGIN_GLOBAL_PAUSE')) return { finish() {}, captchaRejected() {} }
     prune(global, now)
-    for (const [key, row] of ips) {
-      prune(row.failures, now)
-      if (!row.pending && !row.failures.length && row.until <= now) ips.delete(key)
-    }
+    sweep(now)
     let row = ips.get(ip)
-    const blocked = status(ip, now)
+    if (row) prune(row.failures, now)
+    const ipUntil = enabled('ENABLE_LOGIN_IP_BAN') ? row?.until || 0 : 0
+    const pauseUntil = enabled('ENABLE_LOGIN_GLOBAL_PAUSE') ? globalUntil : 0
+    const blocked = { ipUntil: ipUntil > now ? ipUntil : 0, globalUntil: pauseUntil > now ? pauseUntil : 0 }
     const paused = allowlisted ? 0 : blocked.globalUntil
     const until = Math.max(blocked.ipUntil, paused)
     if (until > now) return { retry: Math.max(1, Math.ceil((until - now) / 1000)), reason: paused >= blocked.ipUntil ? 'global-login-paused' : 'ip-login-banned' }
-    if ((!row && ips.size >= cap) || pending >= 128) return { retry: 1, reason: 'login-busy' }
+    if (pending >= 128 || (!row && ips.size >= cap && !makeRoom(now))) return { retry: 1, reason: 'login-busy' }
     row ??= { failures: [], pending: 0, until: 0 }
     if (enabled('ENABLE_LOGIN_IP_BAN') && recent(row.failures, now, 'LOGIN_IP_WINDOW_SECONDS') + row.pending >= +policy.LOGIN_IP_FAILURE_LIMIT && row.pending) return { retry: 1, reason: 'login-busy' }
     if (!allowlisted && enabled('ENABLE_LOGIN_GLOBAL_PAUSE') && recent(global, now, 'LOGIN_GLOBAL_WINDOW_SECONDS') + pending >= +policy.LOGIN_GLOBAL_FAILURE_LIMIT && pending) return { retry: 1, reason: 'login-busy' }
@@ -80,6 +117,11 @@ export function createLoginGuard(env, { clock = Date.now, audit = () => {} } = {
         if (failed) {
           prune(row.failures, at)
           row.failures.push(at)
+          // Most recently failed last, for makeRoom.
+          if (ips.get(ip) === row) {
+            ips.delete(ip)
+            ips.set(ip, row)
+          }
           if (row.failures.length > 100) row.failures.shift()
           if (enabled('ENABLE_LOGIN_IP_BAN') && row.until <= at && recent(row.failures, at, 'LOGIN_IP_WINDOW_SECONDS') >= +policy.LOGIN_IP_FAILURE_LIMIT) {
             row.until = at + seconds('LOGIN_IP_BAN_SECONDS')
@@ -97,7 +139,7 @@ export function createLoginGuard(env, { clock = Date.now, audit = () => {} } = {
             emit('login-global-pause')
           }
         }
-        if (!row.pending && !row.failures.length && row.until <= at) ips.delete(ip)
+        if (idle(row, at) && ips.get(ip) === row) ips.delete(ip)
       }
     }
   }

@@ -10,6 +10,7 @@ const validRecoveryCode = code => typeof code === 'string' && code.length === 32
 
 const healthEvent = /^captcha-(?:provider-unavailable|provider-restored|provider-config-error|recovery-attempt|recovery-failed|failover-active|fallback-js-active|fallback-failed):(?:tianai|image|slider|altcha|turnstile|hcaptcha|recaptcha|tencent|geetest|renderer:native|renderer:js)$/
 const auditEvents = new Set(['captcha-failover-enabled', 'captcha-failover-disabled', 'settings-save', 'settings-restore', 'recovery-generate', 'recovery-use', 'login-success', 'login-whitelist-success', 'login-failure', 'login-ip-ban', 'login-global-pause', 'logout', 'smtp-test-start', 'smtp-test-success', 'smtp-test-failure', 'provider-secret-reveal', 'deployment-field-reveal', 'credential-field-reveal', 'email-enrollment-send', 'email-enrollment-verified', 'rate-limit-engaged', 'resource-overload'])
+export const auditEvent = event => typeof event === 'string' && (auditEvents.has(event) || healthEvent.test(event))
 const maxAuditEntries = 10000
 const aad = Buffer.from('electerm-web-captcha-plus/security-settings/v1')
 function privatePath(path, directory = false) {
@@ -67,15 +68,24 @@ export function openSecurityStore(directory, { validateEffective } = {}) {
     const addAudit = db.prepare('INSERT INTO security_audit(at,event,revision) VALUES (?,?,?)')
     const trimAudit = db.prepare('DELETE FROM security_audit WHERE seq <= (SELECT MAX(seq) FROM security_audit) - ?')
     const getAudit = db.prepare('SELECT seq,at,event,revision FROM security_audit WHERE seq < ? ORDER BY seq DESC LIMIT ?')
-    function appendAudit(event, revision) {
-      if (!(auditEvents.has(event) || healthEvent.test(event)) || !Number.isSafeInteger(revision) || revision < 0) throw new TypeError('Invalid audit event')
-      addAudit.run(Date.now(), event, revision)
+    const validAudit = (event, revision, at) => auditEvent(event) && Number.isSafeInteger(revision) && revision >= 0 && Number.isSafeInteger(at) && at >= 0
+    function appendAudit(event, revision, at = Date.now()) {
+      if (!validAudit(event, revision, at)) throw new TypeError('Invalid audit event')
+      addAudit.run(at, event, revision)
       trimAudit.run(maxAuditEntries)
     }
     function recordAudit(event, revision) {
+      recordAudits([{ event, at: Date.now() }], revision)
+    }
+    // Several entries in one transaction (one disk sync), in order, each
+    // with the time it happened. All are checked before any is written.
+    function recordAudits(entries, revision) {
+      if (!Array.isArray(entries) || !entries.every(e => validAudit(e?.event, revision, e?.at))) throw new TypeError('Invalid audit event')
+      if (!entries.length) return
       db.exec('BEGIN IMMEDIATE')
       try {
-        appendAudit(event, revision)
+        for (const { event, at } of entries) addAudit.run(at, event, revision)
+        trimAudit.run(maxAuditEntries)
         db.exec('COMMIT')
       } catch (err) {
         db.exec('ROLLBACK')
@@ -173,7 +183,7 @@ export function openSecurityStore(directory, { validateEffective } = {}) {
     }
     // Authenticate existing data before allowing callers to proceed.
     read()
-    return Object.freeze({ read, readPrevious, publicSettings, recordAudit, listAudit, hasPrevious: () => !!previous.get(), generateRecoveryCodes, consumeRecoveryCode, consumeTotpStep, recoveryCount: () => countRecovery.get().count, save: (revision, patch) => update(revision, patch), restore: revision => update(revision, null, true), close: () => db.close() })
+    return Object.freeze({ read, readPrevious, publicSettings, recordAudit, recordAudits, listAudit, hasPrevious: () => !!previous.get(), generateRecoveryCodes, consumeRecoveryCode, consumeTotpStep, recoveryCount: () => countRecovery.get().count, save: (revision, patch) => update(revision, patch), restore: revision => update(revision, null, true), close: () => db.close() })
   } catch (err) {
     db.close()
     throw err

@@ -166,8 +166,9 @@ limits:
   never mixed with functional edits, and must be shown not to alter behavior
   (identical minified output for JavaScript, identical AST for Python).
 - `docs/architecture.md` describes the module boundaries; update it with any
-  change to them. Archived historical tools stay in `tools/legacy/` and are
-  never run.
+  change to them. The historical Electerm Web Plus synchronization tools
+  were removed in v0.13.0 (they exited at once and were never run); they
+  remain in Git history before that release.
 - Anything relied on in Electerm Web beyond the extension contract (the
   session cookie, the files that identify a host) is declared only in
   `host-compat.js` and `scripts/manager/host_compat.py`, and
@@ -506,6 +507,30 @@ Never bypass a failed or missing check to publish.
   no renderer works. Commercial probes stay behind the failover setting.
 - The root helper waits for a running operation (a bounded lock) instead of
   failing; callers must not add retries or sleeps around helper calls.
+
+## Sign-in path rules (learned in v0.13.0)
+
+- Any bounded record that refuses work when full (replay records, client
+  tables, queues) must only be fillable by input that cost the sender
+  something. Record what a provider accepted, not what anyone sent: a
+  record of rejected tokens let free garbage refuse every honest login.
+- Per-client state on the sign-in path uses `limits/identity.js`
+  `clientKey(ip, RL_IPV6_PREFIX)`, never the raw address, so rotating IPv6
+  addresses inside one network is one client everywhere.
+- A full client table gives up an idle, unbanned entry instead of refusing
+  every new client; it never drops a ban or an attempt in flight to make
+  room. Refusing everyone is acceptable only when nothing can be dropped.
+- No SQL is built from strings, including `VACUUM INTO` and code embedded
+  in Python for `node -e`: bind values as parameters.
+- The sign-in path does no synchronous disk sync per request: audit entries
+  are queued and written once per event-loop turn (`index.js`).
+- A performance change comes with a reproducible measurement in
+  `tools/bench/` and its numbers before and after, recorded in
+  `docs/rate-limiting.md` ("Cost"); a change without a measured gain is
+  not made.
+- Test addresses come from the documentation ranges (192.0.2.0/24,
+  198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32): the privacy scan
+  refuses any other literal address in tracked files.
 
 ## Delivery report
 

@@ -2,7 +2,7 @@
 // snapshot of the engine written atomically, owner-only, in the settings
 // directory. It holds limits, counts and recent rejection reasons, never an
 // address, a session or a secret.
-import { chmodSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 export const statusFileName = 'limits-status.json'
@@ -17,7 +17,11 @@ export function writeLimitStatus(dir, snapshot, now = Date.now()) {
     renameSync(temporary, target)
     return true
   } catch {
-    // Best effort: the status file never affects sign-in.
+    // Best effort: the status file never affects sign-in. A failed rename
+    // (v0.13.0) no longer leaves a temporary copy behind every 30 seconds.
+    try {
+      rmSync(temporary, { force: true })
+    } catch { /* nothing more to do */ }
     return false
   }
 }

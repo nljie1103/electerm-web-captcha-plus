@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { limitDefaults, limitFields, limitPairs, stateCeilings } from '../limits/catalog.js'
@@ -390,6 +390,14 @@ test('the status file is owner-only and holds no address', async () => {
     assert.equal(data.scope, 'process')
     assert.equal(text.includes('203.0.113'), false)
     assert.equal(writeLimitStatus(join(dir, 'missing'), {}), false, 'best effort')
+    // A target that cannot be replaced leaves no temporary file behind.
+    const blocked = mkdtempSync(join(tmpdir(), 'limits-status-blocked-'))
+    mkdirSync(join(blocked, statusFileName))
+    writeFileSync(join(blocked, statusFileName, 'keep'), '')
+    try {
+      assert.equal(writeLimitStatus(blocked, {}), false)
+      assert.deepEqual(readdirSync(blocked), [statusFileName])
+    } finally { rmSync(blocked, { recursive: true, force: true }) }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url'
 import { createLoginMfa } from './login/engine.js'
 import { readManagedSettings } from './settings/managed-settings.js'
 import { mountSettings } from './settings/routes.js'
-import { openSecurityStore } from './settings/store.js'
+import { auditEvent, openSecurityStore } from './settings/store.js'
 import { existsSync } from 'node:fs'
 import { findJava, jar } from './runtime/java.js'
 import { createManagedTianai } from './runtime/managed-tianai.js'
@@ -95,12 +95,29 @@ export function createExtension(env = process.env, options) {
   // Verified visitor address for per-client limits; behind an unrepaired
   // reverse proxy every visitor shares the proxy's peer address.
   const clientKey = req => ipSource.resolve(req) || req.socket?.remoteAddress
+  // Audit entries from the sign-in path are written after the current turn
+  // of the event loop, all those of one turn in one transaction: each write
+  // waits for the disk (about 1.4 ms on ext4, tools/bench/login-path.js), so
+  // a burst of attempts no longer stalls every connection once per attempt.
+  // An unknown event is refused at once, as before.
+  let auditQueue = []
+  const flushAudit = () => {
+    const entries = auditQueue
+    auditQueue = []
+    try {
+      const store = openSecurityStore(bootstrap.CAPTCHA_SETTINGS_DIR)
+      try {
+        store.recordAudits(entries, store.read().revision)
+      } finally { store.close() }
+    } catch (e) { logFailure('settings', 'audit-write-failed', e) }
+  }
   const audit = (event) => {
     if (managed.revision === null) return
-    const store = openSecurityStore(bootstrap.CAPTCHA_SETTINGS_DIR)
-    try {
-      store.recordAudit(event, store.read().revision)
-    } finally { store.close() }
+    if (!auditEvent(event)) throw new TypeError('Invalid audit event')
+    if (!auditQueue.length) setImmediate(flushAudit)
+    auditQueue.push({ event, at: Date.now() })
+    // A long burst is written in bounded transactions.
+    if (auditQueue.length >= 256) flushAudit()
   }
   const guard = createLoginGuard(managed.env, { audit })
   const prepare = (effective, revision) => {

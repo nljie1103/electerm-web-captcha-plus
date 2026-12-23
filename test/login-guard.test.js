@@ -86,6 +86,47 @@ test('attempts in flight are reserved against the limits', () => {
   assert.equal(guard.admit(req('192.0.2.7'), '192.0.2.7', { allowlisted: true }).retry, undefined)
 })
 
+// v0.13.0: one IPv6 client is its network (RL_IPV6_PREFIX, default /64), as
+// for the rate limits; rotating addresses inside it no longer escapes a ban.
+test('rotating IPv6 addresses inside one network share one ban', () => {
+  const { attempt } = guardWith(ban)
+  for (let i = 1; i <= 3; i++) attempt('2001:db8:1:2::' + i)
+  assert.equal(attempt('2001:db8:1:2::ffff').reason, 'ip-login-banned')
+  assert.equal(attempt('2001:db8:1:3::1').retry, undefined, 'the next network is not banned')
+  const { attempt: wide } = guardWith({ ...ban, RL_IPV6_PREFIX: '128' })
+  for (let i = 1; i <= 3; i++) wide('2001:db8:1:2::' + i)
+  assert.equal(wide('2001:db8:1:2::ffff').retry, undefined, 'a /128 prefix keeps addresses apart')
+})
+
+// One client per IPv6 documentation network.
+const flooded = i => '2001:db8:' + i.toString(16) + '::1'
+
+// v0.13.0: failures from 4096 addresses used to refuse every new client for
+// up to an hour ('login-busy'). The least recently failed unbanned client
+// now gives way; bans and attempts in flight are kept.
+test('a table full of failures still admits new clients and keeps bans', () => {
+  const { attempt, advance } = guardWith(ban)
+  for (let i = 0; i < 3; i++) attempt('192.0.2.1')
+  assert.equal(attempt('192.0.2.1').reason, 'ip-login-banned')
+  for (let i = 0; i < 4096; i++) {
+    advance(0.001)
+    attempt(flooded(i))
+  }
+  assert.equal(attempt('203.0.113.9', { failed: false }).retry, undefined, 'a new client is admitted')
+  assert.equal(attempt('192.0.2.1').reason, 'ip-login-banned', 'the ban survived the flood')
+})
+
+test('a table full of bans refuses new clients rather than dropping a ban', () => {
+  const { attempt } = guardWith({ ...ban, LOGIN_IP_FAILURE_LIMIT: '2' })
+  for (let i = 0; i < 4096; i++) {
+    const ip = flooded(i)
+    attempt(ip)
+    attempt(ip)
+  }
+  assert.equal(attempt('203.0.113.9', { failed: false }).reason, 'login-busy')
+  assert.equal(attempt(flooded(1)).reason, 'ip-login-banned')
+})
+
 // Through the extension: the allowlist is matched on the verified client IP
 // only, and the CAPTCHA stage is told apart from later failures.
 const env = {

@@ -5,7 +5,6 @@
 # compatible with Python 3.8.
 target-version = "py38"
 line-length = 100
-extend-exclude = ["tools/legacy"]
 # Respect exclusions even when an editor passes a file path explicitly.
 force-exclude = true
 

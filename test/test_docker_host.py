@@ -602,3 +602,61 @@ class RetireOverride(unittest.TestCase):
             kept = list((home / 'backups').glob('compose.override.json-backup-*'))
             self.assertEqual([k.read_text() for k in kept], ['{}'])
             docker_install.retire_override(home)
+
+
+def _node_sqlite():
+    import shutil
+    import subprocess
+
+    node = shutil.which('node')
+    if not node:
+        return None
+    probe = subprocess.run([node, '-e', "require('node:sqlite')"], capture_output=True)
+    return node if probe.returncode == 0 else None
+
+
+@unittest.skipUnless(_node_sqlite(), 'needs Node with node:sqlite')
+class BackupScript(unittest.TestCase):
+    """The pre-update backup that runs inside the container (v0.13.0: the
+    copy path is a bound parameter, not text inside the SQL)."""
+
+    def run_script(self, home, *args):
+        import subprocess
+
+        return subprocess.run(
+            [_node_sqlite(), '-e', docker_agent.BACKUP_SCRIPT, *args],
+            env={'CAPTCHA_SETTINGS_DIR': str(home), 'PATH': os.environ.get('PATH', '')},
+            capture_output=True,
+            text=True,
+        )
+
+    def test_backup_and_prune_in_a_directory_with_a_quote(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "it's settings"
+            home.mkdir()
+            (home / 'settings.key').write_bytes(b'k' * 32)
+            subprocess.run(
+                [
+                    _node_sqlite(),
+                    '-e',
+                    "const {DatabaseSync}=require('node:sqlite');"
+                    'const d=new DatabaseSync(process.argv[1]);'
+                    "d.exec('CREATE TABLE t(x)');d.exec(\"INSERT INTO t VALUES ('kept')\");d.close()",
+                    str(home / 'settings.sqlite'),
+                ],
+                check=True,
+            )
+            names = []
+            for _ in range(3):
+                done = self.run_script(home, 'backup')
+                self.assertEqual(done.returncode, 0, done.stderr)
+                names.append(done.stdout.strip())
+                copy = home / 'update-backups' / names[-1]
+                self.assertEqual(stat.S_IMODE(os.stat(copy / 'settings.sqlite').st_mode), 0o600)
+                self.assertEqual((copy / 'settings.key').read_bytes(), b'k' * 32)
+                time.sleep(0.02)
+            pruned = self.run_script(home, 'prune', '2')
+            self.assertEqual(pruned.returncode, 0, pruned.stderr)
+            self.assertEqual(sorted(os.listdir(home / 'update-backups')), sorted(names[1:]))

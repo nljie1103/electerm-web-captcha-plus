@@ -13,7 +13,6 @@ export default [
       '.runtime/',
       'assets/',
       'services/tianai/target/',
-      'tools/legacy/',
       // Build outputs (see package.json "build").
       'form.js',
       'settings/native.js',

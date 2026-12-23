@@ -85,7 +85,7 @@ const target=fs.mkdtempSync(path.join(root,'before-'));
 fs.copyFileSync(path.join(dir,'settings.key'),path.join(target,'settings.key'),fs.constants.COPYFILE_EXCL);
 fs.chmodSync(path.join(target,'settings.key'),0o600);
 const db=new DatabaseSync(path.join(dir,'settings.sqlite'),{readOnly:true});
-db.exec("VACUUM INTO '"+path.join(target,'settings.sqlite')+"'");db.close();
+db.prepare('VACUUM INTO ?').run(path.join(target,'settings.sqlite'));db.close();
 fs.chmodSync(path.join(target,'settings.sqlite'),0o600);
 console.log(path.basename(target))"""
 

@@ -33,12 +33,12 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 | 安装器 | `bootstrap.sh`、`scripts/quick_install.py`、`scripts/install.py`、`scripts/manager/`、`scripts/manage-host.js` | 源码宿主与官方 Docker Compose 部署的一键安装、升级、查询与卸载，带暂存、备份与回滚。`install.py` 是命令行入口，每个操作都按同一顺序执行：只读检测（`manager/preflight.py` 以及 `provision_updater` 与 `proxy_repair/terminal_setup` 的 `assess` 函数）、一份执行计划与一次确认（`manager/consent.py`）、执行、结果清单（`manager/report.py`）。执行已计划操作的代码以将要操作的事实调用 `consent.approved()`：不在已确认计划中的操作不会执行，事实与计划不符则停止运行。`quick_install.py` 只负责识别部署并交给 `install.py`。`manager/` 还包含供置备、更新代理与代理修复共用的宿主管理模块（`common`、`host_env`、`host_compat`、`deploy`、`systemd`、`source_install`、`docker_install`）。 |
 | 宿主任务 | `scripts/update-agent.py`、`scripts/provision_updater.py`、`scripts/job_errors.py` | 可选的更新服务（以部署用户运行的 systemd 服务）处理控制台发起的在线更新与反向代理修复。 |
 | 反向代理修复 | `scripts/proxy_repair/`、`scripts/proxy-root.py`、`scripts/proxy_config.py`、`scripts/proxy_web.py` | 识别宿主前的 Nginx 站点，授权并调用 root 修复器，修改宿主 `.env`。`proxy_repair/` 是部署用户一侧：`root_helper`（已安装修复器的文件、摘要与调用）、`repair_plan`、`nginx_route`（HTTPS 站点与运行中的 Nginx master）、`sudo_rule`、`terminal_setup`（评估并执行授权、修复与迁移）、`web_job`（网页修复任务、日志、恢复与撤销）与 `env_file`。`proxy-root.py` 与 `proxy_config.py` 是 root 修复器本身；两侧以同一方式识别 Nginx master（`proxy_config.select_master`：服务的主进程，没有主进程的服务则取其控制组中唯一的 root master；宝塔/aaPanel 面板在服务之外重启 Nginx 时，由 `proxy_config.panel_master` 依据程序文件身份、命名空间、编译时配置与属主识别该 master）。`proxy_web.py` 只保留 v0.7.5 及更早版本的更新代理在线更新后会导入的名称。 |
-| 工具 | `tools/`、`.github/` | 代码检查工具（`tools/lint/`）与仅测试使用的依赖（`tools/test/`）各有独立锁文件，不进入主机安装。版本一致性、许可证与必需检查校验，CI、CodeQL、发布流程及一次性集成测试环境。历史 Electerm Web Plus 同步工具已归档在 `tools/legacy/`，不再对源码树运行。 |
+| 工具 | `tools/`、`.github/` | 代码检查工具（`tools/lint/`）与仅测试使用的依赖（`tools/test/`）各有独立锁文件，不进入主机安装。版本一致性、许可证与必需检查校验，CI、CodeQL、发布流程及一次性集成测试环境。历史 Electerm Web Plus 同步工具已在 v0.13.0 删除，仅保留在 Git 历史中。 |
 
 ## 登录流程
 
 1. 登录表单向 `challenge` 请求已配置的各验证码部分。每部分在服务端生成，并绑定浏览器 Cookie 与 TCP 对端；通过验证后获得一次性回执。
-2. `beforePassword` 先执行登录防护（临时 IP 封禁、全局暂停）与登录限流（按客户端、全局、并发及按账号退避；被拒绝时返回 429 与 `Retry-After`），再要求每个已配置部分都有有效且未使用的回执，之后宿主才校验密码。在这一步被拒绝的请求计入该地址的封禁，但不计入全局暂停；白名单地址不受全局暂停影响（见 docs/install.zh-CN.md 的“登录保护”）。宿主自带的退避按 TCP 对端统计所有拒绝（见该文档的已知限制）。
+2. `beforePassword` 先执行登录防护（临时 IP 封禁、全局暂停；IPv6 访问者与限流一样按 `RL_IPV6_PREFIX` 网段计算）与登录限流（按客户端、全局、并发及按账号退避；被拒绝时返回 429 与 `Retry-After`），再要求每个已配置部分都有有效且未使用的回执，之后宿主才校验密码。在这一步被拒绝的请求计入该地址的封禁，但不计入全局暂停；白名单地址不受全局暂停影响（见 docs/install.zh-CN.md 的“登录保护”）。宿主自带的退避按 TCP 对端统计所有拒绝（见该文档的已知限制）。
 3. 密码正确后执行 `verify`。启用邮箱 OTP 或 TOTP 时开始第二步，只有第二步通过宿主才签发会话。白名单地址跳过验证码与二次验证，但不跳过密码。
 4. 保存配置时先完整准备新策略再原子替换；旧策略下未完成的挑战、回执及第二步全部失效。已有宿主会话不会被撤销，因为会话归宿主管理（见 [host-extension-api.md](host-extension-api.md)）。
 
@@ -65,7 +65,7 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 
 | 数据 | 位置 | 保护方式 |
 |:---|:---|:---|
-| 策略、加密凭据、审计日志、恢复码摘要、已用 TOTP 步长 | 配置目录（默认 `DB_PATH/captcha-plus`）中的 `settings.sqlite` | 目录权限 0700；密钥字段以 `settings.key` 进行 AES-256-GCM 加密；常规接口不返回 |
+| 策略、加密凭据、审计日志、恢复码摘要、已用 TOTP 步长 | 配置目录（默认 `DB_PATH/captcha-plus`）中的 `settings.sqlite` | 目录权限 0700；密钥字段以 `settings.key` 进行 AES-256-GCM 加密；常规接口不返回。登录审计记录在每个事件循环轮次中以一个事务写入 |
 | 挑战、回执、限流计数 | 进程内存，有上限（8192 个客户端、4096 个会话） | 自动过期，重启即清空（见 docs/rate-limiting.zh-CN.md） |
 | 限流状态（`limits-status.json`） | 设置目录 | 0600；只含计数与限制，不含任何地址 |
 | 服务端失败日志（`failure-log.js`） | 宿主进程的标准错误输出（systemd 日志或容器日志） | 每行只含模块、固定代码以及错误类型和系统代码（如 `EACCES`、`ECONNREFUSED`），不含错误消息或任何值；一分钟内的重复只计数、不逐条输出 |
