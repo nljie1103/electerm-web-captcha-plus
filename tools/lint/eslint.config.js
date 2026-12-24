@@ -15,6 +15,7 @@ export default [
       'services/tianai/target/',
       // Build outputs (see package.json "build").
       'form.js',
+      'client/',
       'settings/native.js',
       'settings/isolated-test.js'
     ]
@@ -45,7 +46,7 @@ export default [
   },
   {
     // Browser bundles, and browser-side callbacks in the Playwright tests.
-    files: ['form.jsx', 'ui/**', 'settings/**/*.jsx', 'settings/test-bridge.js', 'test/browser*.js'],
+    files: ['form.jsx', 'ui/**', 'settings/**/*.jsx', 'settings/test-bridge.js', 'test/browser*.js', 'tools/bench/login-page.js'],
     languageOptions: { globals: { ...globals.browser } }
   }
 ]

@@ -1,29 +1,15 @@
-/**
- * Copy for the pre-login screens (hero + footer ported from electerm.org, plus
- * the login form's own strings).
- *
- * The login screen renders before the user's config - and therefore before
- * their language preference - is loaded, so window.translate() would resolve
- * to en_us here no matter what the visitor actually reads. It carries its own
- * two languages instead, and the strings are the en/zh-cn ones from
- * electerm.org's own data (src/data/{en,zh-cn}.json) so both sites keep
- * saying the same thing.
- */
+// The login form's own texts, English and Simplified Chinese. The login page
+// is shown before the host's configuration (and its language) is loaded, so
+// they cannot come from the host.
 
 const en = {
-  heroTitle: 'electerm — Free Open-Source Terminal/SSH/SFTP/Telnet/Serial Port/RDP/VNC/Spice/FTP Client',
-  heroTagline: 'Terminal/ssh/sftp/ftp/telnet/serialport/RDP/VNC/Spice client for Linux, Mac, Windows, Android, HarmonyOS, iOS',
-  heroSupports: 'Besides mainstream Windows/macOS/Linux/Android/HarmonyOS/iOS, electerm also supports older systems — Ubuntu 18, Windows 7, macOS 10+, and special Chinese Linux distributions such as UOS, Kylin, and LoongArch (both old-world and new-world), as well as RISC-V (riscv64) and PowerPC 64-bit little-endian (ppc64le) Linux.',
-  darkMode: 'Dark mode',
-  version: 'Version',
-  loadFailed: 'Could not load the app.',
-  retry: 'Retry',
   signIn: 'Sign in',
   password: 'Password',
   passwordRequired: 'Enter your password.',
   incorrectPassword: 'Incorrect password. Try again.',
   tooManyAttempts: 'Too many sign-in attempts. Wait a moment and try again.',
   loginFailed: 'Could not complete sign-in. Please try again.',
+  loginTimeout: 'The network is slow and sign-in timed out. Please try again.',
   refreshCaptcha: 'Refresh verification',
   captchaRateLimited: 'Too many requests. Please wait a moment before trying again.',
   serverBusy: 'The server is busy. Please wait a moment before trying again.',
@@ -39,44 +25,17 @@ const en = {
   incorrectCaptcha: 'CAPTCHA incorrect or expired. Complete a new verification.',
   incorrectMfa: 'Two-factor code incorrect or expired. Retry or restart sign-in.',
   loadingCaptcha: 'Loading verification…',
-  backToLogin: 'Back to password sign-in',
-
-  brandDesc: 'Free and open-source terminal/SSH/SFTP/Telnet/Serial port/RDP/VNC/Spice client for Linux, macOS, Windows, and Android.',
-  product: 'Product',
-  about: 'About',
-  dl: 'Download',
-  online: 'Electerm Online',
-  videoGuides: 'Video Guides',
-  blog: 'Blog',
-  documentation: 'Documentation',
-  sponsor: 'Sponsor',
-  community: 'Community',
-  discussions: 'Discussions',
-  reportIssues: 'Report Issues',
-  translations: 'Translations',
-  related: 'Related',
-  contact: 'Contact',
-  faq: 'FAQ',
-  terms: 'Terms & Conditions',
-  privacyPolicy: 'Privacy Policy',
-  author: 'Author',
-  resume: 'Resume'
+  backToLogin: 'Back to password sign-in'
 }
 
 const zh = {
-  heroTitle: 'electerm — 免费开源终端/SSH/SFTP/Telnet/串口/RDP/VNC/Spice/FTP客户端',
-  heroTagline: '终端/SSH/SFTP/FTP/Telnet/串口/RDP/VNC/Spice客户端(支持Linux、Mac、Win、Android、HarmonyOS、iOS)',
-  heroSupports: '除主流的 Windows/macOS/Linux/Android/HarmonyOS/iOS 外，electerm 还支持较旧的系统 —— Ubuntu 18、Windows 7、macOS 10+，以及统信 UOS、银河麒麟等国产 Linux 发行版和龙芯 LoongArch（新旧世界均支持），以及 RISC-V（riscv64）和 PowerPC 64 位小端（ppc64le）Linux。',
-  darkMode: '深色模式',
-  version: '版本',
-  loadFailed: '无法加载应用。',
-  retry: '重试',
   signIn: '登录',
   password: '密码',
   passwordRequired: '请输入密码。',
   incorrectPassword: '密码错误，请重试。',
   tooManyAttempts: '登录尝试过于频繁，请稍后再试。',
   loginFailed: '登录未成功，请重试。',
+  loginTimeout: '网络较慢，登录请求超时，请重试。',
   refreshCaptcha: '刷新验证码',
   captchaRateLimited: '请求过于频繁，请稍后再试。',
   serverBusy: '服务器繁忙，请稍后再试。',
@@ -92,28 +51,7 @@ const zh = {
   incorrectCaptcha: '验证码错误或已过期，请重新验证。',
   incorrectMfa: '二次验证码错误或已过期，请重试或重新登录。',
   loadingCaptcha: '正在加载验证码…',
-  backToLogin: '返回密码登录',
-
-  brandDesc: '适用于 Linux、macOS、Windows 和 Android 的终端/SSH/SFTP/Telnet/串口/RDP/VNC/Spice 客户端。',
-  product: '产品',
-  about: '关于',
-  dl: '下载',
-  online: 'Electerm 在线版',
-  videoGuides: '视频教程',
-  blog: '博客',
-  documentation: '文档',
-  sponsor: '赞助',
-  community: '社区',
-  discussions: '讨论',
-  reportIssues: '报告问题',
-  translations: '翻译',
-  related: '相关',
-  contact: '联系我们',
-  faq: '常见问题',
-  terms: '条款',
-  privacyPolicy: '隐私政策',
-  author: '作者',
-  resume: '简历'
+  backToLogin: '返回密码登录'
 }
 
 const LANGS = { en, zh }

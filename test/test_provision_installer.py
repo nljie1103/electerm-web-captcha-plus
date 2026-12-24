@@ -75,6 +75,8 @@ class ProvisionTests(unittest.TestCase):
             def fake_run(*args, cwd=None, **kwargs):
                 if args[0] == 'sh' and args[2].startswith('npm ci'):
                     (cwd / 'form.js').touch()
+                    (cwd / 'client').mkdir()
+                    (cwd / 'client/form-ABCDEFGH.js').touch()
                     (cwd / 'settings').mkdir()
                     (cwd / 'settings/native.js').touch()
                     (cwd / 'settings/isolated-test.js').touch()

@@ -25,7 +25,7 @@ addEventListener('message', event => {
       if (id !== config.challenge.id || !track || typeof track !== 'object') return send('error')
       send('proof', track)
     }
-    const tac = new TAC(tacConfig, { logoUrl: new URL('images/logo.png', location.href).href })
+    const tac = new TAC(tacConfig, { logoUrl: document.documentElement.dataset.logo })
     Promise.resolve(tac.init()).then(() => send('ready'), () => send('error'))
   } catch { send('error') }
 })

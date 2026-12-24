@@ -11,6 +11,11 @@ export class ProviderUnavailable extends Error {
   }
 }
 
+// The code an adapter's verify() reports to its caller (diagnose) when the
+// provider gave no answer: the proof is still refused, but the visitor
+// is not told that the answer was wrong.
+export const UNAVAILABLE = 'captcha-unavailable'
+
 // What a probe sees in an HTTP answer from a verification API.
 export function probeHttp(response) {
   if (response.status === 429) return { result: 'rate-limited', code: 'http-429' }

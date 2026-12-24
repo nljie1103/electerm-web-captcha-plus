@@ -156,7 +156,8 @@ export async function manifestOf(dir) {
 
 async function digest(path) {
   const hash = createHash('sha256')
-  for await (const chunk of createReadStream(path)) hash.update(chunk)
+  // Larger reads than the default hash the 160 MB runtime about a fifth faster.
+  for await (const chunk of createReadStream(path, { highWaterMark: 256 * 1024 })) hash.update(chunk)
   return hash.digest('hex')
 }
 

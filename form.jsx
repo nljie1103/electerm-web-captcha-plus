@@ -3,11 +3,30 @@ import React, { setHost, useState, useEffect, useRef, Button, Input, Radio, Spin
 import { ArrowRightOutlined, EyeOutlined, EyeInvisibleOutlined } from './ui/icons.jsx'
 import CaptchaGroup from './ui/captcha-group.jsx'
 import useCaptchaVerification from './ui/use-captcha-verification.js'
-import { turnstileErrorText } from './ui/turnstile-errors.js'
-import { loginText } from './ui/login-i18n.js'
+import { captchaErrorText } from './ui/captcha-errors.js'
+import { captchaParts } from './ui/captcha-parts.js'
+import { loginLang, loginText } from './ui/login-i18n.js'
 import { canRefreshVerification, mfaExpiresAt, loginServiceError } from './ui/login-state.js'
+import { deadlines, postJson } from './ui/request.js'
+import { prefetchSdks } from './ui/sdk-loader.js'
+import { loadAltcha } from './ui/altcha-widget.js'
+import { preloadFrame } from './ui/tianai-frame.js'
 import styles from './ui/login.css'
-export function createForm(host) {
+
+// What a challenge will need, fetched as soon as the challenge is known:
+// nothing here waits for another part, and nothing is fetched for a provider
+// the challenge does not name.
+function prefetch(challenge, lang) {
+  const parts = captchaParts(challenge)
+  prefetchSdks(parts, lang)
+  if (parts.some(part => part.type === 'altcha')) loadAltcha(lang).catch(() => {})
+}
+
+// early: the first challenge, already requested by ui/entry.js (a promise of
+// an answer as ui/request.js gives it). It is used once, by the first form.
+export function createForm(host, early = null) {
+  let first = early
+  early?.then(({ ok, data }) => ok && prefetch(data, loginLang())).catch(() => {})
   return function PlusLogin({ lang, busy, url }) {
     setHost({ ...host, url })
     const [sending, setSending] = useState(false)
@@ -26,19 +45,18 @@ export function createForm(host) {
     }, [])
     async function signIn(body) {
       try {
-        const r = await fetch(url('/api/login'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+        const { status, ok, data: detail, retryAfter: seconds } = await postJson(url('/api/login'), body, { timeoutMs: deadlines.login })
         captchaConsumed.current = false
-        if (r.status === 202) return await r.json()
-        if (!r.ok) {
-          const detail = await r.json().catch(() => ({}))
+        if (status === 202) return detail || 'loginFailed'
+        if (!ok) {
           captchaConsumed.current = detail?.captchaConsumed === true
-          if (r.status === 429) {
-            retryAfter.current = Math.max(1, Math.min(86400, Number(r.headers.get('Retry-After')) || 1))
+          if (status === 429) {
+            retryAfter.current = Math.max(1, Math.min(86400, seconds || 1))
             return 'tooManyAttempts'
           }
-          if (r.status === 401) return detail?.error === 'mfa-expired' ? 'mfaExpired' : body.challengeId ? 'incorrectMfa' : 'incorrectPassword'
-          if (r.status === 503) {
-            if (detail?.error === 'server-busy') retryAfter.current = Math.max(1, Math.min(3600, Number(r.headers.get('Retry-After')) || 5))
+          if (status === 401) return detail?.error === 'mfa-expired' ? 'mfaExpired' : body.challengeId ? 'incorrectMfa' : 'incorrectPassword'
+          if (status === 503) {
+            if (detail?.error === 'server-busy') retryAfter.current = Math.max(1, Math.min(3600, seconds || 5))
             return loginServiceError(detail?.error)
           }
           return 'loginFailed'
@@ -46,7 +64,7 @@ export function createForm(host) {
         pendingPassword.current = ''
         window.location.reload()
         return ''
-      } catch { return 'loginFailed' }
+      } catch (error) { return error.name === 'TimeoutError' ? 'loginTimeout' : 'loginFailed' }
     }
     const [passwordVisible, setPasswordVisible] = useState(false)
     const [error, setError] = useState('')
@@ -99,25 +117,25 @@ export function createForm(host) {
       setCaptcha(null)
       setCaptchaAnswer({})
       try {
-        const response = await window.fetch(url('/api/login/challenge'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ browser: true, refresh: true })
-        })
-        const busy = response.status === 503 && (await response.clone().json().catch(() => null))?.error === 'server-busy'
-        if (response.status === 429 || busy) {
-          setRetryAt(Date.now() + Math.max(1, Math.min(3600, Number(response.headers.get('Retry-After')) || 60)) * 1000)
+        const pendingFirst = first
+        first = null
+        const { status, ok, data, retryAfter: seconds } = await (pendingFirst || postJson(url('/api/login/challenge'), { browser: true, refresh: true }, { timeoutMs: deadlines.challenge }))
+        const busy = status === 503 && data?.error === 'server-busy'
+        if (status === 429 || busy) {
+          setRetryAt(Date.now() + Math.max(1, Math.min(3600, seconds || 60)) * 1000)
           setCaptchaError(busy ? 'serverBusy' : 'captchaRateLimited')
           setCaptchaLoadFailed(true)
           return
         }
-        if (!response.ok) throw new Error('CAPTCHA')
-        const data = await response.json()
+        if (!ok || typeof data?.type !== 'string') throw new Error('CAPTCHA')
+        prefetch(data, lang)
+        const tianai = captchaParts(data).find(part => part.type === 'tianai')
+        if (tianai) preloadFrame(tianai)
         setCaptcha(data)
         setCaptchaAnswer({})
-      } catch {
+      } catch (error) {
         setCaptchaLoadFailed(true)
-        setCaptchaError('captchaUnavailable')
+        setCaptchaError(error.name === 'TimeoutError' ? 'request-timeout' : 'captchaUnavailable')
       } finally {
         refreshing.current = false
         setCaptchaLoading(false)
@@ -317,7 +335,7 @@ export function createForm(host) {
                     mode={mode}
                     onError={(code) => {
                       setCaptchaLoadFailed(true)
-                      setCaptchaError(turnstileErrorText(code, lang) || (typeof code === 'string' && /^tencent-10[0-9]{2}$/.test(code)) ? code : code === 'recaptcha-widget-error' ? code : 'captchaUnavailable')
+                      setCaptchaError(captchaErrorText(code, lang) ? code : 'captchaUnavailable')
                     }}
                     onRefresh={() => refreshCaptcha()}
                     disabled={captchaLoading || logining}
@@ -334,7 +352,7 @@ export function createForm(host) {
         )}
         {captchaError && (
           <div id="captcha-error" role="alert">
-            <Typography.Text type="danger">{turnstileErrorText(captchaError, lang) || (captchaError === 'recaptcha-widget-error' ? (lang === 'zh' ? '谷歌组件加载失败，请核对 Checkbox 密钥及网络。' : 'Google widget failed. Check the Checkbox key and network.') : /^tencent-10[0-9]{2}$/.test(captchaError) ? (lang === 'zh' ? '腾讯验证码加载失败（' + captchaError.slice(8) + '），请刷新重试。' : 'Tencent verification failed (' + captchaError.slice(8) + '). Retry.') : t[captchaError])}</Typography.Text>
+            <Typography.Text type="danger">{captchaErrorText(captchaError, lang) || t[captchaError] || t.captchaUnavailable}</Typography.Text>
           </div>
         )}
       </div>

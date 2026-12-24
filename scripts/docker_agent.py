@@ -48,7 +48,13 @@ from pathlib import Path
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 from job_errors import JobError, failing_as  # noqa: E402
-from manager import common, compose_registration, docker_host, docker_install  # noqa: E402
+from manager import (  # noqa: E402
+    common,
+    compose_registration,
+    docker_host,
+    docker_install,
+    signature,
+)
 
 _spec = importlib.util.spec_from_file_location(
     'update_agent', Path(__file__).resolve().parent / 'update-agent.py'
@@ -66,8 +72,8 @@ SEEN_LIMIT = 64
 # environment, never from a request.
 TEST_REPO = 'CAPTCHA_PLUS_TEST_RELEASE_REPO'
 TEST_LATEST = 'CAPTCHA_PLUS_TEST_RELEASE_LATEST'
-# The extension's annotated release tags carry this message.
-TAG_MESSAGE = 'Electerm Web CAPTCHA Plus '
+# The key that signs the test source's tags; the release key never does.
+TEST_KEY = 'CAPTCHA_PLUS_TEST_RELEASE_KEY'
 
 BACKUP_SCRIPT = r"""const fs=require('node:fs'),path=require('node:path');
 const {DatabaseSync}=require('node:sqlite');
@@ -170,11 +176,13 @@ class Release:
     def __init__(self):
         self.test_repo = os.environ.get(TEST_REPO)
         self.test_latest = os.environ.get(TEST_LATEST)
+        self.keys = signature.RELEASE_KEYS
         if self.test_repo or self.test_latest:
             path = Path(self.test_repo or '')
             if not (path.is_absolute() and self.test_latest and TAG.fullmatch(self.test_latest)):
                 raise ValueError('Invalid test release source')
             docker_host.root_dir(path)
+            self.keys = ((os.environ.get(TEST_KEY, ''), 'v0.0.0', None),)
             print(
                 'WARNING: test release source in use; never configure this in production',
                 flush=True,
@@ -219,9 +227,9 @@ def git(*args, env):
 def fetch_release(release, tag, work, state):
     """Check out an exact annotated release tag; return (repo, commit).
 
-    Authenticity rests on HTTPS to the fixed repository, GitHub's tag rules
-    (release tags cannot be moved or deleted) and a pin of every tag this
-    host has seen: a tag that later points elsewhere is refused.
+    Authenticity rests on the tag's signature (manager/signature.py) with a
+    key the installed release trusts. A pin of every tag this host has seen
+    additionally refuses a tag that later points elsewhere, even if signed.
     """
     env = {**os.environ, 'GIT_TERMINAL_PROMPT': '0', 'GIT_CONFIG_NOSYSTEM': '1', 'HOME': str(work)}
     repo = Path(work) / 'repo'
@@ -239,17 +247,9 @@ def fetch_release(release, tag, work, state):
             'refs/tags/' + tag + ':refs/tags/' + tag,
             env=env,
         )
+    with failing_as('release-signature'):
+        commit = signature.verify_release(repo, tag, release.keys, env=env)
     with failing_as('release-integrity'):
-        kind = git('-C', str(repo), 'cat-file', '-t', 'refs/tags/' + tag, env=env).strip()
-        common.require(kind == 'tag', 'Release tags are annotated')
-        body = git('-C', str(repo), 'cat-file', 'tag', 'refs/tags/' + tag, env=env)
-        header, _, message = body.partition('\n\n')
-        common.require('\ntag ' + tag + '\n' in '\n' + header + '\n', 'Tag name mismatch')
-        common.require(message.splitlines()[:1] == [TAG_MESSAGE + tag], 'Unexpected tag message')
-        commit = git(
-            '-C', str(repo), 'rev-parse', 'refs/tags/' + tag + '^{commit}', env=env
-        ).strip()
-        common.require(re.fullmatch(r'[a-f0-9]{40}', commit), 'Invalid commit')
         pinned = state['releases'].get(tag)
         common.require(pinned in (None, commit), 'Release tag moved since this host last saw it')
     with failing_as('download-failed'):
@@ -261,7 +261,7 @@ def fetch_release(release, tag, work, state):
             'checkout',
             '--quiet',
             '--detach',
-            'refs/tags/' + tag + '^{commit}',
+            commit,
             env=env,
         )
     if 'v' + json.loads((repo / 'package.json').read_text())['version'] != tag:

@@ -12,13 +12,25 @@ import { requireTool } from './tools.js'
 
 const { chromium } = requireTool('playwright')
 
-// The sandboxed test frame runs out of process. A click dispatched in the same
-// frame as Playwright's automatic scroll can reach Chromium before the frame's
-// hit-test region moves, and is then lost. Scroll and let layout settle first.
+// The sandboxed test frame runs out of process. After Playwright's automatic
+// scroll, Chromium can still route a click to the <iframe> element instead of
+// into the frame. Only a click the frame never received is sent again.
 async function clickInFrame(page, locator) {
   await locator.scrollIntoViewIfNeeded()
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-  await locator.click()
+  const target = await locator.elementHandle()
+  await target.evaluate((element) => {
+    element.addEventListener('pointerdown', () => {
+      element.dataset.pointer = '1'
+    }, { once: true })
+  })
+  for (let attempt = 0; attempt < 10; attempt++) {
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    await target.click()
+    await page.waitForTimeout(100)
+    // The frame may be gone: the click arrived and ended the test.
+    if (await target.evaluate(element => element.dataset.pointer === '1').catch(() => true)) return
+  }
+  throw new Error('No click reached the frame')
 }
 
 for (const type of ['image', 'slider', 'image,altcha']) {
@@ -701,7 +713,7 @@ test('commercial test is isolated from admin form and permits saving without rel
   for (const name of ['dist', 'package.json', 'node_modules']) await symlink(join(host, name), join(dir, name), name === 'package.json' ? 'file' : 'dir')
   await mkdir(join(dir, 'home'), { mode: 0o700 })
   await mkdir(join(dir, 'db'), { mode: 0o700 })
-  await writeFile(join(dir, 'config.js'), 'import {createExtension} from ' + JSON.stringify(new URL('../index.js', import.meta.url).href) + '; const original=globalThis.fetch;globalThis.fetch=(url,options)=>String(url)==="https://challenges.cloudflare.com/turnstile/v0/siteverify"?Promise.resolve(new Response(JSON.stringify({success:true,hostname:"fixture.example",action:"login",cdata:options.body.get("response")}))):original(url,options);export const extensions=[createExtension()]')
+  await writeFile(join(dir, 'config.js'), 'import {createExtension} from ' + JSON.stringify(new URL('../index.js', import.meta.url).href) + '; const vendorRequest=async(url,options)=>{if(url!=="https://challenges.cloudflare.com/turnstile/v0/siteverify")throw new Error("Unexpected vendor request");return new Response(JSON.stringify({success:true,hostname:"fixture.example",action:"login",cdata:options.body.get("response")}))};export const extensions=[createExtension(process.env,{vendorRequest})]')
   const password = 'isolated-test-fixture-password'
   const child = fork(new URL('./serve.js', import.meta.url), [], {cwd: dir, env: {
     ...process.env,
@@ -804,7 +816,7 @@ test('Google checkbox test accepts absent action and default score', { timeout: 
   for (const name of ['dist', 'package.json', 'node_modules']) await symlink(join(host, name), join(dir, name), name === 'package.json' ? 'file' : 'dir')
   await mkdir(join(dir, 'home'), { mode: 0o700 })
   await mkdir(join(dir, 'db'), { mode: 0o700 })
-  await writeFile(join(dir, 'config.js'), 'import {createExtension} from ' + JSON.stringify(new URL('../index.js', import.meta.url).href) + '; const original=globalThis.fetch;globalThis.fetch=(url,options)=>String(url)==="https://recaptchaenterprise.googleapis.com/v1/projects/fixture-project/assessments"?Promise.resolve(new Response(JSON.stringify({tokenProperties:{valid:true,hostname:"fixture.example"},riskAnalysis:{score:0.5}}))):original(url,options);export const extensions=[createExtension()]')
+  await writeFile(join(dir, 'config.js'), 'import {createExtension} from ' + JSON.stringify(new URL('../index.js', import.meta.url).href) + '; const vendorRequest=async(url)=>{if(url!=="https://recaptchaenterprise.googleapis.com/v1/projects/fixture-project/assessments")throw new Error("Unexpected vendor request");return new Response(JSON.stringify({tokenProperties:{valid:true,hostname:"fixture.example"},riskAnalysis:{score:0.5}}))};export const extensions=[createExtension(process.env,{vendorRequest})]')
   const password = 'isolated-test-fixture-password'
   const child = fork(new URL('./serve.js', import.meta.url), [], {cwd: dir, env: {
     ...process.env,

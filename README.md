@@ -7,7 +7,7 @@
 面向自托管 Electerm Web 的部署管理员，
 在保留官方终端与登录界面的同时，按需增加验证码、二次验证和访问防护。
 
-[![Version](https://img.shields.io/badge/version-v0.13.0-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.13.0)
+[![Version](https://img.shields.io/badge/version-v0.14.0-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.14.0)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -77,7 +77,7 @@
 确认信任本项目的 [安装脚本](bootstrap.sh) 后，在服务器终端复制以下一条命令（需要 curl）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.13.0/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.0/bootstrap.sh | bash
 ```
 
 自动下载固定版本并进入安装菜单：先只读检测常见宿主路径和官方 Compose 项目（唯一匹配时直接选中），显示部署、版本、服务状态与组件。每次更改都先显示一份完整计划，**只确认一次**；确认前不做任何更改：
@@ -169,6 +169,7 @@ node scripts/manage-host.js install /opt/electerm-web
 ```text
 ├── index.js          # 官方扩展入口
 ├── login/            # 登录引擎：验证码挑战与二次验证
+├── ui/               # 登录表单组件（form.jsx），构建到 form.js 与 client/
 ├── limits/           # 限流与资源保护引擎
 ├── captcha/          # 验证码适配器
 ├── settings/         # 安全控制台、路由与存储
@@ -203,7 +204,7 @@ npm ci --prefix tools/lint && npm run lint
 
 ## 🗺️ 路线图
 
-统一限流与资源保护已在 v0.12.0 发布，见[限流与资源保护](docs/rate-limiting.zh-CN.md)；v0.13.0 是一次质量版本，修复了登录路径上的安全与性能问题并清理了仓库。后续计划见[路线图](docs/roadmap.zh-CN.md)。
+统一限流与资源保护已在 v0.12.0 发布，见[限流与资源保护](docs/rate-limiting.zh-CN.md)；v0.13.0 是一次质量版本，修复了登录路径上的安全与性能问题并清理了仓库；v0.14.0 加快了验证码加载，并在安装与更新前校验发布签名，见[性能说明](docs/performance.zh-CN.md)与[发布签名](docs/install.zh-CN.md#发布签名)。后续计划见[路线图](docs/roadmap.zh-CN.md)。
 
 ---
 

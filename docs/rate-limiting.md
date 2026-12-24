@@ -238,14 +238,18 @@ keep a limit at the reverse proxy as well, for example with Nginx:
 
 ```nginx
 limit_req_zone $binary_remote_addr zone=electerm_login:10m rate=5r/s;
-location /api/login {
+location ~ ^/api/login(/challenge)?$ {
   limit_req zone=electerm_login burst=10 nodelay;
   proxy_pass http://127.0.0.1:8082;  # the address Electerm Web listens on
 }
 ```
 
 Keep the proxy's limits above CAPTCHA Plus's per-client limits, so that a
-visitor sees CAPTCHA Plus's answer and its `Retry-After`.
+visitor sees CAPTCHA Plus's answer and its `Retry-After`. The pattern leaves
+out the login page's own files under `/api/login/client/` (since v0.14.0):
+public, cacheable and served from memory. A limit on all of `/api/login`, as
+this page suggested before, still works; a first visit asks for up to three
+of these files.
 
 ## Migration from v0.11
 

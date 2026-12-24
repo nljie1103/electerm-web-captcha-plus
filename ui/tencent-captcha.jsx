@@ -1,41 +1,11 @@
 import React from './host.js'
-import { useEffect, useRef } from './host.js'
+import { useEffect, useRef, useState } from './host.js'
+import CaptchaStatus from './captcha-status.jsx'
+import { loadSdk } from './sdk-loader.js'
 
-let loadingSdk
-let loadedRegion
-function loadSdk(region) {
-  window.__plusNativeCaptchaLoaded = true
-  if (!['cn', 'intl'].includes(region)) return Promise.reject(new Error('Invalid Tencent region'))
-  if (loadedRegion && loadedRegion !== region) return Promise.reject(new Error('tencent-region-reload'))
-  if (loadedRegion === region && typeof window.TencentCaptcha === 'function') return Promise.resolve(window.TencentCaptcha)
-  if (loadingSdk) return loadingSdk
-  loadedRegion = region
-  loadingSdk = new Promise((resolve, reject) => {
-    const script = document.createElement('script')
-    const fail = () => {
-      clearTimeout(timer)
-      script.remove()
-      reject(new Error('Tencent SDK unavailable'))
-    }
-    const timer = setTimeout(fail, 15000)
-    script.async = true
-    script.src = region === 'intl' ? 'https://ca.turing.captcha.qcloud.com/TJNCaptcha-global.js' : 'https://turing.captcha.qcloud.com/TJCaptcha.js'
-    script.onerror = fail
-    script.onload = () => {
-      if (typeof window.TencentCaptcha !== 'function') return fail()
-      clearTimeout(timer)
-      resolve(window.TencentCaptcha)
-    }
-    document.head.appendChild(script)
-  }).catch((err) => {
-    loadingSdk = null
-    loadedRegion = null
-    throw err
-  })
-  return loadingSdk
-}
 export default function TencentCaptcha({ challenge, lang, disabled, onProof, onError }) {
   const root = useRef(null)
+  const [loading, setLoading] = useState(true)
   const callbacks = useRef({ onProof, onError })
   callbacks.current = { onProof, onError }
   useEffect(() => {
@@ -49,8 +19,10 @@ export default function TencentCaptcha({ challenge, lang, disabled, onProof, onE
       console.warn('[Tencent CAPTCHA]', code)
       callbacks.current.onError(code)
     }
-    loadSdk(challenge.tencentRegion ?? 'cn').then((SDK) => {
+    setLoading(true)
+    loadSdk('tencent', { region: challenge.tencentRegion }).then((SDK) => {
       if (disposed || !root.current) return
+      setLoading(false)
       widget = new SDK(root.current, challenge.captchaAppId, (result) => {
         if (disposed || settled) return
         const errorCode = Number(result?.errorCode)
@@ -68,7 +40,7 @@ export default function TencentCaptcha({ challenge, lang, disabled, onProof, onE
       // show() is invoked, the native SDK owns its waiting UI and errors.
       // Never destroy an interactive widget because ready() has not fired.
       widget.show()
-    }).catch(err => fail(err.message === 'tencent-region-reload' ? err.message : 'tencent-1001'))
+    }).catch(err => fail(['tencent-region-reload', 'sdk-timeout', 'sdk-unavailable'].includes(err.message) ? err.message : 'tencent-1001'))
     return () => {
       disposed = true
       try {
@@ -78,6 +50,7 @@ export default function TencentCaptcha({ challenge, lang, disabled, onProof, onE
   }, [challenge, lang])
   return (
     <div className="plus-tencent-native" inert={disabled ? true : undefined}>
+      {loading && <CaptchaStatus type="tencent" lang={lang} state="loading" />}
       <div className="plus-tencent-embed" ref={root} />
     </div>
   )

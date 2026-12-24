@@ -54,7 +54,7 @@ if (exists(config)) {
 }
 
 function built() {
-  if (!existsSync(new URL('./form.js', entry)) || !existsSync(new URL('./settings/native.js', entry))) throw new Error('Run npm ci in the extension directory first')
+  if (!['./form.js', './client', './settings/native.js'].every(name => existsSync(new URL(name, entry)))) throw new Error('Run npm ci in the extension directory first')
 }
 
 function write() {

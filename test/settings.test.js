@@ -58,6 +58,32 @@ async function fixture(t, dir, options = {}, overrides = {}) {
   }
   return { req, setCookie }
 }
+test('the host starts, and signs in with other providers, while Tianai is still starting or fails to', async (t) => {
+  for (const ensure of [() => new Promise(() => {}), () => Promise.reject(new Error('Java does not run'))]) {
+    let starts = 0
+    const managedTianai = {
+      configure() {},
+      stop() {},
+      status: () => ({ environment: { state: 'supported' }, support: { state: 'supported' } }),
+      state: () => 'starting',
+      running: () => false,
+      sleeping: () => false,
+      probe: async () => ({ result: 'sleeping' }),
+      ensure: () => {
+        starts++
+        return ensure()
+      }
+    }
+    const f = await fixture(t, await temporary(t), { managedTianai }, { CAPTCHA_TYPE: 'image,tianai' })
+    assert.equal(starts, 1, 'started with the host')
+    const challenge = await f.req('/api/login/challenge', { browser: true })
+    assert.equal(challenge.status, 200)
+    const { challenges } = await challenge.json()
+    assert.deepEqual(challenges.map(p => p.type), ['image', 'tianai'])
+    assert.match(challenges[0].image, /^data:image\//)
+    assert.equal((await f.req('/api/login', { password })).status, 401, 'nothing is waived meanwhile')
+  }
+})
 test('settings requires host auth; CSRF, wrong password, bad keys and concurrent revision rejected; saved values encrypted', async (t) => {
   const dir = await temporary(t)
   const f = await fixture(t, dir)

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react'
 import { Alert, Button } from 'antd'
 import CaptchaGroup from '../ui/captcha-group.jsx'
 import useCaptchaVerification from '../ui/use-captcha-verification.js'
-import { turnstileErrorText } from '../ui/turnstile-errors.js'
+import { captchaErrorText } from '../ui/captcha-errors.js'
 
 export default function NativeTest({ challenge, lang, transport }) {
   const [answers, setAnswers] = useState({})
@@ -14,7 +14,7 @@ export default function NativeTest({ challenge, lang, transport }) {
     alive.current = false
   }, [])
   const zh = lang === 'zh'
-  const failure = code => setMessage(turnstileErrorText(code, lang) || (zh ? '验证失败或过期，请取消后重新测试' : 'Verification failed or expired. Cancel and start again.'))
+  const failure = code => setMessage(captchaErrorText(code, lang) || (zh ? '验证失败或过期，请取消后重新测试' : 'Verification failed or expired. Cancel and start again.'))
   const request = (_url, options) => {
     const body = JSON.parse(options.body)
     return (transport || fetch)('api/test/action', { ...options, credentials: 'same-origin', body: JSON.stringify({ ...body, revision: challenge.revision, requestId: challenge.requestId, action: body.action || (body.retryPart !== undefined ? 'retry' : 'finish') }) })

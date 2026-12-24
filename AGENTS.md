@@ -526,11 +526,54 @@ Never bypass a failed or missing check to publish.
   are queued and written once per event-loop turn (`index.js`).
 - A performance change comes with a reproducible measurement in
   `tools/bench/` and its numbers before and after, recorded in
-  `docs/rate-limiting.md` ("Cost"); a change without a measured gain is
-  not made.
+  `docs/performance.md` (rate limiting: `docs/rate-limiting.md`, "Cost"); a
+  change without a measured gain is not made. Say what was simulated.
 - Test addresses come from the documentation ranges (192.0.2.0/24,
   198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32): the privacy scan
   refuses any other literal address in tracked files.
+
+## Login page and vendor requests (learned in v0.14.0)
+
+- `form.js` is sent uncompressed and uncached on every visit: only what must
+  run before the form loads belongs in `ui/entry.js` and `ui/early.js`.
+  Everything else is built into `client/` under hashed names.
+- One loader for vendor SDKs (`ui/sdk-loader.js`), one place for the login
+  page's requests (`ui/request.js`), one HTTP client for verification APIs
+  (`captcha/vendor-http.js`). Do not add a second fetch, timeout or retry
+  next to them.
+- Nothing of a provider is loaded, preconnected or contacted unless it is in
+  the visitor's challenge. SDKs come unmodified from the vendor, straight to
+  the browser; never proxy, mirror or simulate them.
+- A request that may have arrived is repeated only when the vendor documents
+  an idempotency key for it. Connections are shared; tokens, answers and
+  receipts never are.
+- Parts of a challenge are independent: state that blocks one part must be
+  kept per part (`entry.busy`), never per challenge or per page.
+- "The provider gave no answer" (`captcha-unavailable`) and "the answer was
+  wrong" stay different everywhere, and neither relaxes anything.
+- Browsers cache no subresource of an opaque-origin frame: whatever the
+  Tianai frame needs is inside its document (`scripts/tianai-frame.js`).
+- A click into the out-of-process test frame can be lost by Chromium:
+  browser tests use `clickInFrame`.
+
+## Release signature rules (learned in v0.14.0)
+
+- `scripts/manager/signature.py` is the only verifier. It runs before
+  anything of a download is executed, with keys from the copy that runs,
+  never from the download. A failure stops the operation; there is no
+  option to continue.
+- `bootstrap.sh` pins the key and the SHA-256 of `signature.py`; after any
+  change to that file update `local verifier=`. `tools/check-release.py`
+  checks both, and that the fingerprint is in both installation guides and
+  `SECURITY.md`; with `--tag` it verifies the tag as installers will.
+- A release tag must have exactly the documented message and an Ed25519 SSH
+  signature, or no installation accepts it. Check a new tag with
+  `python3 -I scripts/manager/signature.py . vX.Y.Z` before pushing it.
+- Key rotation: see the comment on `RELEASE_KEYS`. The new key ships in a
+  release signed with the old one, never in the first release it signs.
+- Test releases are signed with a throwaway key
+  (`test/release_signing.py`); `CAPTCHA_PLUS_TEST_RELEASE_KEY` works only
+  together with a test release source.
 
 ## Delivery report
 

@@ -2,8 +2,9 @@
 # Real Docker Compose deployment of the official image, administered without
 # root: install (registered in the Compose file itself), recreation from the
 # Compose file alone keeps CAPTCHA Plus, upgrades with retention, uninstall
-# gives back the Compose file as it was; each with one confirmation on a
-# pseudo-terminal (one upgrade accepts its plan with --yes and no terminal).
+# gives back the Compose file as it was, and an upgrade from v0.13.0; each
+# with one confirmation on a pseudo-terminal (one upgrade accepts its plan
+# with --yes and no terminal).
 # The uniquely named project is removed at exit.
 set -euo pipefail
 repo=${1:?usage: docker-compose.sh <repository>}
@@ -81,3 +82,21 @@ expect_status 404 "http://127.0.0.1:$port/captcha-settings/"
 cmp -s "$compose" "$work/compose.before" || { diff "$compose" "$work/compose.before"; fail 'the Compose file was not given back as it was'; }
 [ ! -e "$HOME/.local/bin/electerm-captcha" ] || fail 'management command left behind after uninstall'
 pass 'extension removed; Compose file as before; official service running; command removed'
+
+step 'Upgrade from v0.13.0 (the last release without signature verification)'
+previous=$work/captcha-plus-v0.13.0
+git -C "$repo" rev-parse -q --verify 'refs/tags/v0.13.0^{commit}' >/dev/null || fail 'tag v0.13.0 missing from the checkout'
+git clone -q --branch v0.13.0 "$repo" "$previous" 2>/dev/null
+with_tty y bash "$previous/install.sh" docker install --compose-file "$compose" >"$work/v0130.log" 2>&1 || { cat "$work/v0130.log"; fail 'v0.13.0 install failed'; }
+wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
+expect_status 404 "http://127.0.0.1:$port/api/login/client/form.js"
+settings_id() { docker compose -f "$compose" exec -T electerm-web sh -c 'sha256sum /home/electerm/data/captcha-plus/settings.key'; }
+key_before=$(settings_id)
+with_tty y bash "$repo/install.sh" docker upgrade --compose-file "$compose" >"$work/from-v0130.log" 2>&1 || { cat "$work/from-v0130.log"; fail 'upgrade from v0.13.0 failed'; }
+expect_confirmations 1 "$(cat "$work/from-v0130.log")" 'docker upgrade from v0.13.0'
+wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
+[ "$key_before" = "$(settings_id)" ] || fail 'the upgrade changed the settings key'
+file=$(curl -fsS --noproxy '*' "http://127.0.0.1:$port/api/login/form" | grep -oE 'client/form-[A-Z0-9]{8}\.js') || fail 'the login form names no built file'
+headers=$(curl -fsS --noproxy '*' -D - -o /dev/null -H 'Accept-Encoding: gzip' "http://127.0.0.1:$port/api/login/$file") || fail "$file is not served"
+grep -qi '^cache-control: public, max-age=31536000, immutable' <<<"$headers" && grep -qi '^content-encoding: gzip' <<<"$headers" || { echo "$headers"; fail 'login files not cacheable or not compressed'; }
+pass "settings kept; the official image serves $file, cacheable and compressed"

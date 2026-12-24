@@ -34,12 +34,12 @@ async function attempt(fn, code) {
 const cache = new WeakMap()
 // Commercial adapters per settings object; a configuration error is itself
 // the probe result, never an outage.
-function commercial(env, provider) {
+function commercial(env, provider, request) {
   let byEnv = cache.get(env)
   if (!byEnv) cache.set(env, byEnv = new Map())
   if (!byEnv.has(provider)) {
     try {
-      byEnv.set(provider, { turnstile: createTurnstile, hcaptcha: createHCaptcha, recaptcha: createRecaptcha }[provider](env))
+      byEnv.set(provider, { turnstile: createTurnstile, hcaptcha: createHCaptcha, recaptcha: createRecaptcha }[provider](env, request))
     } catch { byEnv.set(provider, null) }
   }
   const adapter = byEnv.get(provider)
@@ -48,9 +48,10 @@ function commercial(env, provider) {
 
 /**
  * env: the active settings. tianai: the managed runtime (probe, restart) or
- * the external adapter (probe); renderers: { native, js } for tests.
+ * the external adapter (probe); renderers: { native, js } and request (the
+ * vendors' HTTP client) for tests.
  */
-export function healthProviders(env, { tianai, failover = false, renderers = { native: generateCharacterCaptcha, js: generateCharacterCaptchaJs }, slider = () => makeCaptcha('slider'), altcha } = {}) {
+export function healthProviders(env, { tianai, failover = false, renderers = { native: generateCharacterCaptcha, js: generateCharacterCaptchaJs }, slider = () => makeCaptcha('slider'), altcha, request } = {}) {
   let types = []
   try {
     types = parseCaptchaTypes(env.CAPTCHA_TYPE)
@@ -68,7 +69,7 @@ export function healthProviders(env, { tianai, failover = false, renderers = { n
     } else if (type === 'altcha') {
       list.push({ id: 'altcha', probe: () => attempt(() => (altcha || createAltcha()).generate(), 'generate-failed') })
     } else if (['turnstile', 'hcaptcha', 'recaptcha'].includes(type)) {
-      list.push({ id: type, commercial: true, probe: commercial(env, type) })
+      list.push({ id: type, commercial: true, probe: commercial(env, type, request) })
     } else {
       // Tencent and GeeTest: no documented health signal; never failed over.
       list.push({ id: type, commercial: true })

@@ -1,5 +1,5 @@
 import React from './host.js'
-import { turnstileErrorText } from './turnstile-errors.js'
+import { captchaErrorText } from './captcha-errors.js'
 import { useState } from './host.js'
 import { Button, Input } from './host.js'
 import AltchaCaptcha from './altcha-captcha.jsx'
@@ -10,21 +10,9 @@ import GeeTestCaptcha from './geetest-captcha.jsx'
 import CaptchaStatus from './captcha-status.jsx'
 import { ReloadOutlined, CloseCircleOutlined } from './icons.jsx'
 import Slider from './legacy-slider.jsx'
-import { providers } from './security-form-fields.js'
+import { providers } from './provider-names.js'
+import { answerKey, captchaParts, partComplete } from './captcha-parts.js'
 import { captchaDisplay } from './captcha-display.js'
-
-export function captchaParts(challenge) {
-  if (!challenge || challenge.type === 'none') return []
-  return challenge.type === 'multiple' ? challenge.challenges : [challenge]
-}
-
-export const answerKey = part => part.answerKey || part.type
-
-export function partComplete(part, answers) {
-  if (part.type === 'slider') return Number.isInteger(answers.slider) && answers.slider >= 0 && answers.slider <= part.width - part.pieceWidth
-  if (part.type === 'image') return typeof answers[answerKey(part)] === 'string' && /^[A-HJ-NP-Z2-9]{5}$/i.test(answers[answerKey(part)])
-  return Object.hasOwn(answers, answerKey(part)) && !!answers[answerKey(part)] && typeof answers[answerKey(part)] === 'object'
-}
 
 const tianaiNames = {
   SLIDER: ['Slider puzzle', '滑块拼图'],
@@ -67,7 +55,7 @@ export default function CaptchaGroup({ challenge, answers, setAnswers, lang, onE
         <div className="plus-captcha-progress" role="status">{lang === 'zh' ? '必须完成全部验证码' : 'Complete every CAPTCHA'} · {(progress ? progress.verified.length : parts.filter(p => partComplete(p, answers)).length)}/{parts.length}</div>
       )}
       {progress?.failed
-        ? <div className="plus-captcha-failed" role="alert"><CloseCircleOutlined /> {turnstileErrorText(progress.error, lang) || (lang === 'zh' ? '验证码错误或已过期，请刷新重试' : 'Verification failed or expired. Refresh to retry.')}</div>
+        ? <div className="plus-captcha-failed" role="alert"><CloseCircleOutlined /> {captchaErrorText(progress.error, lang) || (lang === 'zh' ? '验证码错误或已过期，请刷新重试' : 'Verification failed or expired. Refresh to retry.')}</div>
         : parts.map((part) => {
             const key = answerKey(part)
             const display = captchaDisplay(part.type, progress, key, partComplete(part, answers))
@@ -95,8 +83,8 @@ export default function CaptchaGroup({ challenge, answers, setAnswers, lang, onE
                                 type={part.type}
                                 lang={lang}
                                 state="failed"
-                                detail={turnstileErrorText(progress.partErrors?.[answerKey(part)], lang) || (progress.partErrors?.[answerKey(part)] && /^tencent-10[0-9]{2}$/.test(progress.partErrors[answerKey(part)]) ? (lang === 'zh' ? '腾讯 SDK 返回错误（' : 'Tencent SDK error (') + progress.partErrors[answerKey(part)].slice(8) + ')' : lang === 'zh' ? '此项验证失败或过期' : 'This verification failed or expired')}
-                                disabled={disabled || !!progress.pending || !!progress.retrying || progress.retryAt > Date.now()}
+                                detail={captchaErrorText(progress.partErrors?.[key], lang) || (lang === 'zh' ? '此项验证失败或过期' : 'This verification failed or expired')}
+                                disabled={disabled || progress.retrying?.length > 0 || progress.retryAt > Date.now()}
                                 onClick={() => {
                                   if (part.type === 'image') setImageDraft(key, '')
                                   if (part.type === 'slider') setSliderDraft(null)
@@ -105,7 +93,7 @@ export default function CaptchaGroup({ challenge, answers, setAnswers, lang, onE
                               />
                             )
                           : part.deferred && ['tianai', 'slider'].includes(part.type)
-                            ? <CaptchaStatus type={part.type} lang={lang} state="waiting" disabled={disabled || !progress?.retryPart || !!progress?.pending || !!progress?.retrying || progress?.retryAt > Date.now()} onClick={() => progress.retryPart(answerKey(part))} />
+                            ? <CaptchaStatus type={part.type} lang={lang} state="waiting" disabled={disabled || !progress?.retryPart || progress.retrying?.length > 0 || progress.retryAt > Date.now()} onClick={() => progress.retryPart(answerKey(part))} />
                             : part.type === 'slider'
                               ? <><Slider part={part} lang={lang} disabled={disabled} value={progress ? sliderDraft : answers.slider} setValue={v => progress ? setSliderDraft(v) : update('slider', v)} />{progress && <Button disabled={disabled || !partComplete(part, { slider: sliderDraft })} onClick={() => update('slider', sliderDraft)}>{lang === 'zh' ? '验证' : 'Verify slider'}</Button>}</>
                               : part.type === 'image'
@@ -117,7 +105,7 @@ export default function CaptchaGroup({ challenge, answers, setAnswers, lang, onE
                                     </div>
                                   )
                                 : part.type === 'altcha'
-                                  ? <AltchaCaptcha challenge={part} lang={lang} disabled={disabled} onProof={proof => update(answerKey(part), proof)} onError={() => error(answerKey(part))} />
+                                  ? <AltchaCaptcha challenge={part} lang={lang} disabled={disabled} onProof={proof => update(answerKey(part), proof)} onError={code => error(answerKey(part), code)} />
                                   : part.type === 'tencent'
                                     ? <TencentCaptcha challenge={part} lang={lang} disabled={widgetDisabled} onProof={proof => update(answerKey(part), proof)} onError={code => error(answerKey(part), code)} />
                                     : part.type === 'geetest'

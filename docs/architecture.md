@@ -13,6 +13,7 @@ boundaries, the main flows, where data lives and the privilege model.
 Browser                    Electerm Web host (Node.js)              Server
 ───────                    ───────────────────────────              ──────
 login form (form.js) ───▶  login hooks ──▶ index.js ─▶ login/engine.js
+  └ its files (client/) ─▶ appExtend ──────────────────▶ login/client-files.js
                                                      ├─ limits/*         (admission before any work)
                                                      ├─ captcha/*        ─▶ vendor APIs
                                                      └─ runtime/*        ─▶ Tianai JAR (loopback)
@@ -26,14 +27,14 @@ console (settings/native.js) ▶ appExtend ─▶ settings/routes.js
 |:---|:---|:---|
 | Extension entry | `index.js` | Implements the host's `login` (`challenge`, `beforePassword`, `verify`, `clientFile`), `settings` and `appExtend` contracts; owns the active policy and swaps it atomically after a save. |
 | Host compatibility | `host-compat.js`, `scripts/manager/host_compat.py` | What the extension relies on in Electerm Web beyond its extension contract: the session cookie the management API binds to and the files that identify a compatible host. `test/host-compat.test.js` checks each item against every pinned host. |
-| Login engine | `login/` | `engine.js` composes `captcha.js` (one-time CAPTCHA challenges and receipts, per-client issuance limits) and `second-factor.js` (email OTP, TOTP with replay protection, recovery codes); `legacy-captcha.js` renders the local image and slider challenges and `smtp.js` sends mail. All state is in process memory. |
+| Login engine | `login/` | `engine.js` composes `captcha.js` (one-time CAPTCHA challenges and receipts, per-client issuance limits) and `second-factor.js` (email OTP, TOTP with replay protection, recovery codes); `legacy-captcha.js` renders the local image and slider challenges and `smtp.js` sends mail. All state is in process memory. `client-files.js` serves the login page's built files. |
 | Rate limiting | `limits/` | One protection engine (`engine.js`, created once per process in `index.js`) used by every protected path: CAPTCHA issuance, regeneration and verification, sign-in, MFA, recovery codes, email and health probes. `catalog.js` lists every limit with its default, range and the mandatory ceilings that stay on when rate limiting is switched off; `window.js` holds bounded sliding windows, `gate.js` concurrency with bounded FIFO queues, `identity.js` the client, IPv6-prefix and session keys, `policy.js` validation, `outcomes.js` the 429 and 503 answers, `stats.js` aggregate counters and `status-file.js` the file read by `electerm-captcha limits`. See [rate-limiting.md](rate-limiting.md). |
-| Providers | `captcha/` | One adapter per CAPTCHA type (`image`, `altcha`, `tianai`, `tencent`, `geetest`, `turnstile`, `hcaptcha`, `recaptcha`), each verifying on the server. `health.js` and `health-probes.js` monitor their availability; `character-js.js` is the pure JavaScript fallback renderer; `errors.js` separates an unavailable provider from a rejected answer. |
+| Providers | `captcha/` | One adapter per CAPTCHA type (`image`, `altcha`, `tianai`, `tencent`, `geetest`, `turnstile`, `hcaptcha`, `recaptcha`), each verifying on the server. `health.js` and `health-probes.js` monitor their availability; `character-js.js` is the pure JavaScript fallback renderer; `errors.js` separates an unavailable provider from a rejected answer; `vendor-http.js` is the one HTTP client of the commercial verification APIs (see below). |
 | Settings server | `settings/routes.js`, `settings/routes/`, `schema.js`, `validation.js`, `field-status.js`, `managed-settings.js`, `store.js`, `login-guard.js`, `ip-whitelist.js`, `updates.js`, `update-queue.js` | Authenticated management API under `/captcha-settings` (one module per route group sharing `routes/context.js`), the settings schema and its validation, what the console may learn about each field, the encrypted settings store, login guard (IP ban, global pause), trusted IP source and whitelist, release checks and the update request queue. |
 | Console UI | `settings/native-security.jsx`, `settings/console/`, `settings/*.jsx`, `settings/*.css` | React and Ant Design security console, built by esbuild into `settings/native.js`. `native-security.jsx` owns the draft, the shared password and every API request; each section (`console/sections/`) renders from `ConsoleContext`, and `console/save-rules.js` decides when a draft may be saved. Vendor SDK tests run in a separate sandboxed page (`isolated-test`). |
-| Login UI | `form.jsx`, `ui/` | Login form components, bundled into `form.js` and served through the host's `clientFile`. |
-| Tianai runtime | `runtime/`, `services/tianai/`, `assets/tianai/` | Starts the checksum-verified bundled JAR on loopback with an ephemeral port and a per-process token; one shared, budgeted start with warm-up, idle sleep that waits for outstanding challenges, crash recovery and keep-alive (see below). The SDK is served from fixed local assets. |
-| Installer | `bootstrap.sh`, `scripts/quick_install.py`, `scripts/install.py`, `scripts/manager/`, `scripts/manage-host.js` | One-command install, upgrade, status and uninstall for source hosts and official Docker Compose deployments, with staging, backups and rollback. `install.py` is the command line and runs every action in one order: read-only inspection (`manager/preflight.py` and the `assess` functions of `provision_updater` and `proxy_repair/terminal_setup`), one execution plan and one confirmation (`manager/consent.py`), execution, and a result list (`manager/report.py`). Code that performs a planned operation asks `consent.approved()` with the facts it is about to act on; an operation outside the accepted plan is not performed, and facts that differ from it stop the run. `quick_install.py` only finds the deployment and hands over to `install.py`. `manage_cli.py` is the persistent `electerm-captcha` command (launcher and records in `manager/command.py`); it reuses the menu (`tui.py`) and `install.py`, and runs installs and upgrades from an installed copy through an exact release downloaded by `manager/release.py`. `manager/` also holds the shared host management (`common`, `host_env`, `host_compat`, `deploy`, `systemd`, `source_install`, `docker_install`) that provisioning, the update agent and proxy repair use. |
+| Login UI | `form.jsx`, `ui/`, `scripts/build.js` | Login form components. `form.js` is only a loader (`ui/entry.js`), which the host serves through `clientFile`; it requests the challenge while the form itself loads from `client/`. `ui/sdk-loader.js` is the one loader of the vendor SDKs, `ui/request.js` the one place that sends requests (see [The login page's files and requests](#the-login-pages-files-and-requests)). |
+| Tianai runtime | `runtime/`, `services/tianai/`, `assets/tianai/` | Starts the checksum-verified bundled JAR on loopback with an ephemeral port and a per-process token; one shared, budgeted start with warm-up, idle sleep that waits for outstanding challenges, crash recovery and keep-alive (see below). The SDK is built into one self-contained document for its sandboxed frame. |
+| Installer | `bootstrap.sh`, `scripts/quick_install.py`, `scripts/install.py`, `scripts/manager/`, `scripts/manage-host.js` | One-command install, upgrade, status and uninstall for source hosts and official Docker Compose deployments, with staging, backups and rollback. `install.py` is the command line and runs every action in one order: read-only inspection (`manager/preflight.py` and the `assess` functions of `provision_updater` and `proxy_repair/terminal_setup`), one execution plan and one confirmation (`manager/consent.py`), execution, and a result list (`manager/report.py`). Code that performs a planned operation asks `consent.approved()` with the facts it is about to act on; an operation outside the accepted plan is not performed, and facts that differ from it stop the run. `quick_install.py` only finds the deployment and hands over to `install.py`. `manage_cli.py` is the persistent `electerm-captcha` command (launcher and records in `manager/command.py`); it reuses the menu (`tui.py`) and `install.py`, and runs installs and upgrades from an installed copy through an exact release downloaded by `manager/release.py`. `manager/signature.py` verifies a release's signature before anything from it runs, for `bootstrap.sh`, the command and the update agents. `manager/` also holds the shared host management (`common`, `host_env`, `host_compat`, `deploy`, `systemd`, `source_install`, `docker_install`) that provisioning, the update agent and proxy repair use. |
 | Host jobs | `scripts/update-agent.py`, `scripts/provision_updater.py`, `scripts/job_errors.py` | The opt-in update agent (a systemd service running as the deployment user) processes online updates and proxy repairs requested from the console. |
 | Proxy repair | `scripts/proxy_repair/`, `scripts/proxy-root.py`, `scripts/proxy_config.py`, `scripts/proxy_web.py` | Detects the Nginx site in front of the host, authorizes and runs the root helper, and edits the host `.env`. `proxy_repair/` holds the deployment-user side: `root_helper` (installed helper files, digests, calls), `repair_plan`, `nginx_route` (the HTTPS site and the running Nginx master), `sudo_rule`, `terminal_setup` (assessing and applying authorization, repair and migration), `web_job` (web repair job, journal, recovery, revoke) and `env_file`. `proxy-root.py` with `proxy_config.py` is the root helper itself; both sides identify the Nginx master the same way (`proxy_config.select_master`: the unit's main process, or for a unit without one the only root master in its control group; when the BT/aaPanel panel restarted Nginx outside the unit, `proxy_config.panel_master` identifies that master by its binary's identity, namespaces, compiled configuration and ownership). `proxy_web.py` only keeps the names that update agents of v0.7.5 and earlier import after an online update. |
 | Tooling | `tools/`, `.github/` | Lint tooling (`tools/lint/`) and test-only packages (`tools/test/`) with their own lockfiles, kept out of host installations. Release consistency, license and required-check verification, CI, CodeQL, the release workflow and the disposable integration harness. The historical Electerm Web Plus synchronization tools were removed in v0.13.0 and remain only in Git history. |
@@ -61,6 +62,49 @@ console (settings/native.js) ▶ appExtend ─▶ settings/routes.js
    atomically; outstanding challenges, receipts and pending second steps from
    the old policy become invalid. Existing host sessions are not revoked,
    because the host owns them (see [host-extension-api.md](host-extension-api.md)).
+
+## The login page's files and requests
+
+The host serves `form.js` uncompressed and uncached on every visit, so it is
+a loader of about one kilobyte. `scripts/build.js` puts everything else in
+`client/` under names that contain the hash of their content;
+`login/client-files.js` reads that fixed list once at startup and serves it
+under `/api/login/client/`, compressed and cacheable for good. An upgrade
+changes the names, so old and new files never mix. A missing build stops the
+start instead of serving a page without a form. Challenges, answers, tokens
+and settings are always answered with `no-store` and never pass through this
+path.
+
+1. The loader sends the first `challenge` request, opens connections to the
+   vendors that challenge names, and imports the form, all at once.
+2. When the challenge is known, the form starts what its providers need: the
+   vendor SDKs (each from its vendor, unmodified, once per document), the
+   ALTCHA code, the Tianai frame. Nothing is loaded or contacted for a
+   provider that is not in the challenge.
+3. Parts are independent. The browser verifies at most two at a time and
+   asks for one new challenge at a time; the server allows one request per
+   part (`entry.busy`) and numbers its answers (`sequence`), so the page
+   keeps the newest state when answers cross. A slow or starting provider
+   never holds up another part, and the receipt still needs every part.
+4. Every request has a deadline and none is repeated without the visitor.
+   Only a vendor script that could not be fetched is requested once more.
+
+The Tianai SDK runs in a sandboxed frame of opaque origin, for which
+browsers cache no subresource. Its document therefore contains the SDK, and
+the document itself is cached. Its Content-Security-Policy names its two
+scripts by hash and allows no network access.
+
+`captcha/vendor-http.js` keeps connections to the verification APIs open for
+45 s and opens one when a challenge with a commercial part is issued, so the
+verification does not start with DNS, TCP and TLS. Only connections are
+shared: a token is sent in its own request and its answer is used once. A
+request is repeated once, and only when it never left this server or the
+vendor documents an idempotency key (Turnstile). A redirect, an oversized
+answer, a timeout or a network error is never a success. With
+`NODE_USE_ENV_PROXY` or `--use-env-proxy` the requests go through Node's own
+`fetch`, as before v0.14.0.
+
+Measurements are in [performance.md](performance.md).
 
 ## Availability and fallback
 
@@ -90,7 +134,8 @@ challenge (answer, ID, deadline) from the first healthy renderer, native then
 pure JavaScript; none means the challenge is refused (fail closed). The
 server records which method serves each key (`entry.effective`), and
 verification uses only that record. A provider that cannot answer during
-verification yields 503 `captcha-unavailable`, never a rejected answer.
+verification yields 503 `captcha-unavailable`, never a rejected answer
+(401 with the same code when the challenge has only that part).
 
 ## The managed Tianai runtime
 
@@ -114,7 +159,11 @@ failure, and is ready only after the process reports its port, passes
 timeout) and the JAR checksum is verified asynchronously. With idle sleep on,
 the process stops after the idle time, but never while a call is running or a
 challenge it issued may still be verified (Java keeps challenges for 120 s).
-With sleep off, an unexpected exit is restarted with growing delays. A
+With sleep off, an unexpected exit is restarted with growing delays. The
+host never waits for Java: its own start runs beside this one, and opening a
+login page that shows Tianai starts a sleeping service (`login/captcha.js`),
+so it is usually ready when the visitor clicks. A request that needs the
+starting service waits without holding its rate limit permits. A
 challenge whose process exited is reported as `state-lost` (unavailable), not
 as a wrong answer. `probe()` never wakes the service.
 
@@ -161,8 +210,9 @@ The web process runs as the deployment user and never gains general sudo.
 
 - **Update agent.** Installed only with the installer's consent, as a systemd
   service of the same user. It accepts fixed request types from a private
-  queue, downloads only stable tagged releases of this repository and runs
-  the installer from that release. Stopping and starting a source host uses
+  queue, downloads only stable tagged releases of this repository, verifies
+  their signature with the key of the installed release
+  (`manager/signature.py`) and runs the installer from that release. Stopping and starting a source host uses
   sudoers entries for exactly those `systemctl` commands.
 - **Root helper.** `proxy-root.py` and `proxy_config.py` are installed
   root-owned with explicit consent in a terminal and updated only by a

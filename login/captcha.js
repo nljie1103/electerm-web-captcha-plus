@@ -5,7 +5,7 @@ import { createHash, randomInt } from 'node:crypto'
 import { createAltcha } from '../captcha/altcha.js'
 import { generateCharacterCaptcha, verifyCharacterCaptcha } from '../captcha/character.js'
 import { generateCharacterCaptchaJs } from '../captcha/character-js.js'
-import { ProviderUnavailable } from '../captcha/errors.js'
+import { ProviderUnavailable, UNAVAILABLE } from '../captcha/errors.js'
 import { createGeeTest, createTencent, validateTencentConfig } from '../captcha/cloud.js'
 import { createHCaptcha } from '../captcha/hcaptcha.js'
 import { createRecaptcha } from '../captcha/recaptcha.js'
@@ -40,7 +40,7 @@ export function parseCaptchaPolicy(env) {
   return { types, tianaiTypes, tianaiMode, tianaiAll, type }
 }
 
-export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, type }, { captchaFactory, characterFactory = captchaFactory ? () => captchaFactory('image') : generateCharacterCaptcha, altchaProvider, cloudProvider, cloudProviders = {}, tianaiProvider, securityState = {}, clientKey = peerKey, health = null, protection = null, sessionKey = browserKey => browserKey, fallbackRenderers = { native: generateCharacterCaptcha, js: generateCharacterCaptchaJs } } = {}) {
+export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, type }, { captchaFactory, characterFactory = captchaFactory ? () => captchaFactory('image') : generateCharacterCaptcha, altchaProvider, cloudProvider, cloudProviders = {}, tianaiProvider, securityState = {}, clientKey = peerKey, health = null, protection = null, sessionKey = browserKey => browserKey, vendorRequest, tianaiFrame = () => null, fallbackRenderers = { native: generateCharacterCaptcha, js: generateCharacterCaptchaJs } } = {}) {
   const cloudTypes = new Set(['tencent', 'geetest', 'turnstile', 'hcaptcha', 'recaptcha'])
   const idleCloud = types.length > 0 && types.every(p => cloudTypes.has(p))
   const idleLifetime = 30 * minute
@@ -50,16 +50,21 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
   for (const provider of types.filter(p => cloudTypes.has(p))) {
     const supplied = cloudProviders[provider] || (types.length === 1 ? cloudProvider : null)
     if (supplied) adapters.set(provider, supplied)
-    else if (provider === 'geetest') adapters.set(provider, createGeeTest(env))
-    else if (provider === 'turnstile') adapters.set(provider, createTurnstile(env))
-    else if (provider === 'hcaptcha') adapters.set(provider, createHCaptcha(env))
-    else if (provider === 'recaptcha') adapters.set(provider, createRecaptcha(env))
+    else if (provider === 'geetest') adapters.set(provider, createGeeTest(env, vendorRequest))
+    else if (provider === 'turnstile') adapters.set(provider, createTurnstile(env, vendorRequest))
+    else if (provider === 'hcaptcha') adapters.set(provider, createHCaptcha(env, vendorRequest))
+    else if (provider === 'recaptcha') adapters.set(provider, createRecaptcha(env, vendorRequest))
     else validateTencentConfig(env)
   }
   async function getCloud(provider) {
     if (!adapters.has(provider) && provider === 'tencent') adapters.set(provider, await createTencent(env))
     return adapters.get(provider)
   }
+  // Commercial adapters are ready, and connected to their verification API,
+  // before the visitor finishes: opening the connection only then would add
+  // several round trips to the wait after the last click. At most one idle
+  // connection per provider (captcha/vendor-http.js); no token is involved.
+  const warmCloud = provider => getCloud(provider).then(adapter => adapter.warm?.()).catch(() => {})
   const usedProofs = securityState.usedProofs ??= new Map()
   // One engine per process: its counters outlive policy changes.
   const limits = protection || (securityState.protection ??= createProtection({ env }))
@@ -119,7 +124,7 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
                 const challenge = await altcha.generate()
                 return { answer: challenge, publicData: { type: provider, challenge } }
               })()
-    return { answer, part: { ...publicData, id: partId, ...(key !== provider ? { answerKey: key } : {}), ...(provider === 'turnstile' ? { cdata: id } : {}) } }
+    return { answer, part: { ...publicData, ...frameOf(provider), id: partId, ...(key !== provider ? { answerKey: key } : {}), ...(provider === 'turnstile' ? { cdata: id } : {}) } }
   }
 
   // Independent browser combinations keep local challenge freshness separate
@@ -134,10 +139,13 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
       delete entry.answers[key]
     }
   }
+  // Requests for different parts run side by side and their answers may
+  // arrive in any order; sequence lets the browser keep the newest state.
   function partState(entry, now) {
     if (!entry.independent) return {}
     return {
       independent: true,
+      sequence: ++entry.sequence,
       verifiedParts: [...(entry.verified || [])],
       failedParts: [...entry.failed],
       partExpiresInMs: Object.fromEntries([...entry.deadlines].map(([key, expires]) => [key, Math.max(0, expires - now)]))
@@ -148,6 +156,9 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
   // widgets, which only return public configuration, and for parts the
   // browser renders on demand).
   const resourceOf = (requirement, useFallback) => useFallback ? 'native' : localResource[requirement.provider] || null
+  // What the browser shows for a Tianai part: its sandboxed document
+  // (login/client-files.js), named so that it can be fetched in advance.
+  const frameOf = provider => provider === 'tianai' && tianaiFrame() ? { frame: tianaiFrame() } : {}
   // A generation refused by the engine after admission (a full queue, a
   // provider budget for an unplanned fallback renderer).
   const limitedBy = e => e instanceof LimitError
@@ -159,25 +170,39 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
     expireParts(entry, now)
     if (!entry.independent || entry.receipt || entry.verified?.has(key)) return res.sendStatus(409)
     const requirement = entry.requirements.find(p => p.key === key)
-    if (!requirement || entry.verifying || entry.retrying) return res.sendStatus(409)
+    // One request at a time for a part; other parts are not affected by a
+    // provider that is slow to verify or to start.
+    if (!requirement || entry.busy.has(key)) return res.sendStatus(409)
     // A widget can fail before delivering a proof. Only unverified parts may
     // be replaced, and every replacement is admitted by the engine as a
     // regeneration (its own limits plus the client's issuance budget).
     const useFallback = failover(requirement.provider)
     const cloud = cloudTypes.has(requirement.provider) && !useFallback
     const resource = resourceOf(requirement, useFallback)
-    entry.retrying = true
+    entry.busy.add(key)
     const ticket = await limits.issue({ ip: clientKey(req), session: sessionKey(browserKey), resources: resource ? [resource] : [], regenerate: true })
     if (!ticket.ok) {
-      entry.retrying = false
+      entry.busy.delete(key)
       return refused(res, ticket)
     }
     pending++
     try {
       const partId = token()
+      // The managed Tianai service may still be starting: wait for the one
+      // shared start without holding this client's permits, so its other
+      // requests (another part, a new page) are not refused meanwhile.
+      if (requirement.provider === 'tianai' && !useFallback && tianai.running?.() === false) {
+        await ticket.wait(() => tianai.ensure()).catch((e) => {
+          if (!limitedBy(e)) health?.signal('tianai')
+          throw e
+        })
+      }
       const { part, answer } = await generatePart(requirement, partId, partId, useFallback, ticket.render)
       if (captchas.get(captchaId) !== entry || !bound(entry, req, Date.now())) return res.sendStatus(410)
-      if (cloud) part.waiting = true
+      if (cloud) {
+        part.waiting = true
+        warmCloud(requirement.provider)
+      }
       if (cloud) entry.deadlines.delete(key)
       else entry.deadlines.set(key, Math.min(entry.expires, Date.now() + 2 * minute))
       if (useFallback) entry.effective[key] = 'image'
@@ -192,7 +217,7 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
       logFailure('login', 'captcha-unavailable', e)
       res.sendStatus(503)
     } finally {
-      entry.retrying = false
+      entry.busy.delete(key)
       pending--
       ticket.release()
     }
@@ -212,7 +237,7 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
     if (browserKey) {
       for (const [oldId, entry] of captchas) {
         if (entry.browserKey !== browserKey || !bound(entry, req, now)) continue
-        if (req.body?.refresh === true || entry.receipt || entry.verified?.size || entry.verifying) {
+        if (req.body?.refresh === true || entry.receipt || entry.verified?.size || entry.busy.size) {
           captchas.delete(oldId)
           continue
         }
@@ -247,7 +272,7 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
     if (!ticket.ok) return refused(res, ticket)
     if (captchas.size + pending >= maxEntries) {
       for (const [oldId, entry] of captchas) {
-        if ((entry.idle || (entry.independent && !entry.verified?.size && !entry.receipt)) && !entry.verifying && !entry.retrying) {
+        if ((entry.idle || (entry.independent && !entry.verified?.size && !entry.receipt)) && !entry.busy.size) {
           captchas.delete(oldId)
           break
         }
@@ -267,9 +292,14 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
       // The browser gets a lightweight Tianai waiting descriptor. The
       // authenticated settings test and legacy API keep eager generation.
       const independent = !!browserKey && (requirements.length > 1 || (types.includes('tianai') || types.includes('slider')))
+      // This page will ask for a Tianai challenge as soon as the visitor
+      // clicks. A sleeping service starts now, within its own start budget
+      // (runtime/managed-tianai.js), and sleeps again after its idle time.
+      const starting = requirements.some(r => r.provider === 'tianai' && deferred(r)) && tianai.running?.() === false
+      if (starting && tianai.sleeping?.()) tianai.ensure().catch(e => logFailure('captcha', 'tianai-start-failed', e))
       for (const requirement of requirements) {
         if (deferred(requirement)) {
-          parts.push({ type: requirement.provider, id: token(), deferred: true, ...(requirement.key !== 'tianai' ? { answerKey: requirement.key, subtype: requirement.subtype } : {}), ...(requirement.provider === 'tianai' && tianai?.sleeping?.() ? { waking: true } : {}) })
+          parts.push({ type: requirement.provider, id: token(), deferred: true, ...(requirement.key !== 'tianai' ? { answerKey: requirement.key, subtype: requirement.subtype } : {}), ...frameOf(requirement.provider), ...(requirement.provider === 'tianai' && starting ? { waking: true } : {}) })
           continue
         }
         const { part, answer } = await generatePart(requirement, id, requirements.length === 1 ? id : id + '-' + requirement.key, fallback.has(requirement.key), ticket.render)
@@ -289,8 +319,9 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
       const single = requirements.length === 1 && !independent
       const publicData = single ? parts[0] : { type: 'multiple', id, challenges: parts, ...(fallback.size ? { fallback: true } : {}) }
       const effective = Object.fromEntries([...fallback].map(key => [key, 'image']))
-      const entry = { answers, requirements, effective, ip, origin: req.headers.origin, browserKey, publicData, idle, independent, deadlines, failed: new Set(), expires: created + lifetime }
+      const entry = { answers, requirements, effective, ip, origin: req.headers.origin, browserKey, publicData, idle, independent, deadlines, failed: new Set(), busy: new Set(), sequence: 0, expires: created + lifetime }
       captchas.set(id, entry)
+      for (const { provider, key } of requirements) if (cloudTypes.has(provider) && !fallback.has(key)) warmCloud(provider)
       res.json(browserKey ? { ...publicData, expiresInMs: lifetime, verifiedParts: [], ...(idle ? { waiting: true } : {}), ...partState(entry, created) } : publicData)
     } catch (e) {
       if (limitedBy(e)) return refused(res, e.answer)
@@ -369,15 +400,15 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
     expireParts(entry, now)
     const part = entry.requirements.find(item => item.key === key)
     if (!part || entry.receipt || entry.verified?.has(key)) return { status: 409 }
-    if (entry.verifying || entry.retrying) return { status: 409 }
+    if (entry.busy.has(key)) return { status: 409 }
     if (entry.failed.has(key)) return { status: entry.independent ? 422 : 409 }
     const widget = entry.independent ? entry.publicData.challenges[entry.requirements.indexOf(part)] : null
     if (widget && (widget.deferred || req.body?.partId !== widget.id)) return { status: 409 }
     // Admission before any state changes: a refused verification leaves the
     // part, its answer and its deadline exactly as they were.
-    entry.verifying = true
+    entry.busy.add(key)
     const admitted = await limits.verify({ ip: clientKey(req), session: sessionKey(browserKey), resource: verifyResource(servedBy(entry, part)) })
-    entry.verifying = false
+    entry.busy.delete(key)
     if (!admitted.ok) return { status: admitted.status, error: admitted.error, retryAfter: admitted.retryAfter }
     if (captchas.get(id) !== entry || entry.verified?.has(key) || entry.failed.has(key)) {
       admitted.release()
@@ -388,18 +419,22 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
       entry.expires = now + 2 * minute
     }
     entry.verified ??= new Set()
-    entry.verifying = true
+    entry.busy.add(key)
     let diagnostic
+    let unavailable = false
     let passed
     try {
       passed = await verifyPart(entry, part, proof, req, widget?.cdata || id, now, (code) => {
+        if (code === UNAVAILABLE) unavailable = true
         if (part.provider === 'turnstile' && ['turnstile-rejected', 'turnstile-config', 'turnstile-expired', 'turnstile-service-unavailable'].includes(code)) diagnostic = code
         if (part.provider === 'recaptcha' && /^recaptcha-(token-invalid|hostname-mismatch|action-mismatch|risk-score-rejected|configuration|rate-limited|service-unavailable)$/.test(code)) diagnostic = code
       })
     } finally {
-      entry.verifying = false
+      entry.busy.delete(key)
       admitted.release()
     }
+    // The provider gave no answer: still refused, but not as a wrong answer.
+    if (unavailable && passed !== true) passed = 'unavailable'
     if (captchas.get(id) !== entry || !bound(entry, req, Date.now())) {
       captchas.delete(id)
       return { status: entry.independent ? 410 : 401 }
@@ -432,7 +467,7 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
     if (type === 'none') return true
     const id = req.body?.captchaId
     const entry = captchas.get(id)
-    if (!bound(entry, req, now) || (entry.browserKey && entry.browserKey !== browserKey) || entry.verifying || entry.retrying) return false
+    if (!bound(entry, req, now) || (entry.browserKey && entry.browserKey !== browserKey) || entry.busy.size) return false
     expireParts(entry, now)
     // A staged batch can only be consumed with the secret receipt, not the
     // public challenge ID or a client-reported success flag.

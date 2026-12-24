@@ -10,6 +10,7 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 浏览器                      Electerm Web 宿主（Node.js）              服务器
 ──────                      ────────────────────────────              ──────
 登录表单 (form.js) ──────▶  登录钩子 ──▶ index.js ─▶ login/engine.js
+  └ 其文件 (client/) ────▶ appExtend ──────────────▶ login/client-files.js
                                                    ├─ limits/*         （先准入，再执行任何工作）
                                                    ├─ captcha/*        ─▶ 厂商接口
                                                    └─ runtime/*        ─▶ 天爱 JAR（回环地址）
@@ -23,14 +24,14 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 |:---|:---|:---|
 | 扩展入口 | `index.js` | 实现宿主的 `login`（`challenge`、`beforePassword`、`verify`、`clientFile`）、`settings` 与 `appExtend` 接口；持有当前策略，保存后原子替换。 |
 | 宿主兼容 | `host-compat.js`、`scripts/manager/host_compat.py` | 扩展在扩展接口之外依赖 Electerm Web 的内容：管理接口绑定的会话 Cookie，以及识别兼容宿主的文件。`test/host-compat.test.js` 在每个固定宿主版本上逐项核对。 |
-| 登录引擎 | `login/` | `engine.js` 组合 `captcha.js`（一次性验证码挑战与回执、按客户端的签发限流）与 `second-factor.js`（邮箱 OTP、带防重放的 TOTP、恢复码）；`legacy-captcha.js` 生成本地字符与滑块验证码，`smtp.js` 负责发信。状态只保存在进程内存。 |
+| 登录引擎 | `login/` | `engine.js` 组合 `captcha.js`（一次性验证码挑战与回执、按客户端的签发限流）与 `second-factor.js`（邮箱 OTP、带防重放的 TOTP、恢复码）；`legacy-captcha.js` 生成本地字符与滑块验证码，`smtp.js` 负责发信。状态只保存在进程内存。`client-files.js` 提供登录页的构建文件。 |
 | 限流 | `limits/` | 每个进程一个保护引擎（`engine.js`，由 `index.js` 创建），所有受保护路径共用：验证码签发、刷新与校验、登录、二次验证、恢复码、邮件与健康探测。`catalog.js` 列出每项限制的默认值、范围以及关闭限流后仍生效的强制上限；`window.js` 为有界滑动窗口，`gate.js` 为并发控制与有界先进先出队列，`identity.js` 生成客户端、IPv6 前缀与会话标识，`policy.js` 负责校验，`outcomes.js` 生成 429 与 503 响应，`stats.js` 为聚合计数，`status-file.js` 写入 `electerm-captcha limits` 读取的状态文件。见 [rate-limiting.zh-CN.md](rate-limiting.zh-CN.md)。 |
-| 验证码适配 | `captcha/` | 每种验证码一个适配器（`image`、`altcha`、`tianai`、`tencent`、`geetest`、`turnstile`、`hcaptcha`、`recaptcha`），全部由服务端核验。 |
+| 验证码适配 | `captcha/` | 每种验证码一个适配器（`image`、`altcha`、`tianai`、`tencent`、`geetest`、`turnstile`、`hcaptcha`、`recaptcha`），全部由服务端核验。`health.js` 与 `health-probes.js` 监测其可用性，`errors.js` 区分供应商不可用与答案被拒绝，`vendor-http.js` 是商业校验接口唯一的 HTTP 客户端（见下文）。 |
 | 设置服务 | `settings/routes.js`、`settings/routes/`、`schema.js`、`validation.js`、`field-status.js`、`managed-settings.js`、`store.js`、`login-guard.js`、`ip-whitelist.js`、`updates.js`、`update-queue.js` | `/captcha-settings` 下需认证的管理接口（每组路由一个模块，共用 `routes/context.js`）、配置模式与校验、控制台可获知的字段状态、加密配置存储、登录防护（IP 封禁、全局暂停）、可信 IP 来源与白名单、版本检查及更新请求队列。 |
 | 控制台界面 | `settings/native-security.jsx`、`settings/console/`、`settings/*.jsx`、`settings/*.css` | React 与 Ant Design 安全控制台，由 esbuild 构建为 `settings/native.js`。`native-security.jsx` 持有草稿、共用密码与全部接口请求；各栏目（`console/sections/`）通过 `ConsoleContext` 渲染，`console/save-rules.js` 判断草稿能否保存。厂商 SDK 测试在独立沙箱页面（`isolated-test`）中运行。 |
-| 登录界面 | `form.jsx`、`ui/` | 登录表单组件，打包为 `form.js`，通过宿主的 `clientFile` 提供。 |
-| 天爱运行 | `runtime/`、`services/tianai/`、`assets/tianai/` | 在回环地址、随机端口上以独立令牌启动经过校验的内置 JAR，空闲时退出；SDK 从固定的本地资源提供。 |
-| 安装器 | `bootstrap.sh`、`scripts/quick_install.py`、`scripts/install.py`、`scripts/manager/`、`scripts/manage-host.js` | 源码宿主与官方 Docker Compose 部署的一键安装、升级、查询与卸载，带暂存、备份与回滚。`install.py` 是命令行入口，每个操作都按同一顺序执行：只读检测（`manager/preflight.py` 以及 `provision_updater` 与 `proxy_repair/terminal_setup` 的 `assess` 函数）、一份执行计划与一次确认（`manager/consent.py`）、执行、结果清单（`manager/report.py`）。执行已计划操作的代码以将要操作的事实调用 `consent.approved()`：不在已确认计划中的操作不会执行，事实与计划不符则停止运行。`quick_install.py` 只负责识别部署并交给 `install.py`。`manager/` 还包含供置备、更新代理与代理修复共用的宿主管理模块（`common`、`host_env`、`host_compat`、`deploy`、`systemd`、`source_install`、`docker_install`）。 |
+| 登录界面 | `form.jsx`、`ui/`、`scripts/build.js` | 登录表单组件。`form.js` 只是一个加载器（`ui/entry.js`），由宿主通过 `clientFile` 提供；它在从 `client/` 加载表单的同时请求挑战。`ui/sdk-loader.js` 是厂商 SDK 唯一的加载器，`ui/request.js` 是唯一发送请求的位置（见[登录页的文件与请求](#登录页的文件与请求)）。 |
+| 天爱运行 | `runtime/`、`services/tianai/`、`assets/tianai/` | 在回环地址、随机端口上以独立令牌启动经过校验的内置 JAR，空闲时退出；SDK 构建为沙箱框架使用的一个自包含文档。 |
+| 安装器 | `bootstrap.sh`、`scripts/quick_install.py`、`scripts/install.py`、`scripts/manager/`、`scripts/manage-host.js` | 源码宿主与官方 Docker Compose 部署的一键安装、升级、查询与卸载，带暂存、备份与回滚。`install.py` 是命令行入口，每个操作都按同一顺序执行：只读检测（`manager/preflight.py` 以及 `provision_updater` 与 `proxy_repair/terminal_setup` 的 `assess` 函数）、一份执行计划与一次确认（`manager/consent.py`）、执行、结果清单（`manager/report.py`）。`manager/signature.py` 在执行下载版本的任何内容之前校验其发布签名，供 `bootstrap.sh`、管理命令与更新服务使用。执行已计划操作的代码以将要操作的事实调用 `consent.approved()`：不在已确认计划中的操作不会执行，事实与计划不符则停止运行。`quick_install.py` 只负责识别部署并交给 `install.py`。`manager/` 还包含供置备、更新代理与代理修复共用的宿主管理模块（`common`、`host_env`、`host_compat`、`deploy`、`systemd`、`source_install`、`docker_install`）。 |
 | 宿主任务 | `scripts/update-agent.py`、`scripts/provision_updater.py`、`scripts/job_errors.py` | 可选的更新服务（以部署用户运行的 systemd 服务）处理控制台发起的在线更新与反向代理修复。 |
 | 反向代理修复 | `scripts/proxy_repair/`、`scripts/proxy-root.py`、`scripts/proxy_config.py`、`scripts/proxy_web.py` | 识别宿主前的 Nginx 站点，授权并调用 root 修复器，修改宿主 `.env`。`proxy_repair/` 是部署用户一侧：`root_helper`（已安装修复器的文件、摘要与调用）、`repair_plan`、`nginx_route`（HTTPS 站点与运行中的 Nginx master）、`sudo_rule`、`terminal_setup`（评估并执行授权、修复与迁移）、`web_job`（网页修复任务、日志、恢复与撤销）与 `env_file`。`proxy-root.py` 与 `proxy_config.py` 是 root 修复器本身；两侧以同一方式识别 Nginx master（`proxy_config.select_master`：服务的主进程，没有主进程的服务则取其控制组中唯一的 root master；宝塔/aaPanel 面板在服务之外重启 Nginx 时，由 `proxy_config.panel_master` 依据程序文件身份、命名空间、编译时配置与属主识别该 master）。`proxy_web.py` 只保留 v0.7.5 及更早版本的更新代理在线更新后会导入的名称。 |
 | 工具 | `tools/`、`.github/` | 代码检查工具（`tools/lint/`）与仅测试使用的依赖（`tools/test/`）各有独立锁文件，不进入主机安装。版本一致性、许可证与必需检查校验，CI、CodeQL、发布流程及一次性集成测试环境。历史 Electerm Web Plus 同步工具已在 v0.13.0 删除，仅保留在 Git 历史中。 |
@@ -41,6 +42,21 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 2. `beforePassword` 先执行登录防护（临时 IP 封禁、全局暂停；IPv6 访问者与限流一样按 `RL_IPV6_PREFIX` 网段计算）与登录限流（按客户端、全局、并发及按账号退避；被拒绝时返回 429 与 `Retry-After`），再要求每个已配置部分都有有效且未使用的回执，之后宿主才校验密码。在这一步被拒绝的请求计入该地址的封禁，但不计入全局暂停；白名单地址不受全局暂停影响（见 docs/install.zh-CN.md 的“登录保护”）。宿主自带的退避按 TCP 对端统计所有拒绝（见该文档的已知限制）。
 3. 密码正确后执行 `verify`。启用邮箱 OTP 或 TOTP 时开始第二步，只有第二步通过宿主才签发会话。白名单地址跳过验证码与二次验证，但不跳过密码。
 4. 保存配置时先完整准备新策略再原子替换；旧策略下未完成的挑战、回执及第二步全部失效。已有宿主会话不会被撤销，因为会话归宿主管理（见 [host-extension-api.md](host-extension-api.md)）。
+
+## 登录页的文件与请求
+
+宿主每次访问都以不压缩、不缓存的方式提供 `form.js`，因此它只是一个约 1 KB 的加载器。其余内容由 `scripts/build.js` 放入 `client/`，文件名包含内容哈希；`login/client-files.js` 在启动时一次性读取这份固定列表，在 `/api/login/client/` 下以压缩、可长期缓存的方式提供。升级会改变文件名，新旧文件不会混用。缺少构建产物时扩展拒绝启动，而不是提供没有表单的页面。挑战、答案、令牌与配置始终以 `no-store` 响应，从不经过这条路径。
+
+1. 加载器同时发送首个 `challenge` 请求、向该挑战列出的厂商建立连接，并导入表单。
+2. 得知挑战内容后，表单立即开始加载所需部分：厂商 SDK（各自从厂商加载原版，每个页面一次）、ALTCHA 代码、天爱框架。挑战中没有的供应商不会加载任何内容，也不会联系其域名。
+3. 各部分相互独立。浏览器最多同时核验两项，每次只请求一个新挑战；服务端对每一部分只允许一个进行中的请求（`entry.busy`），并为响应编号（`sequence`），响应乱序到达时页面保留最新状态。响应慢或正在启动的供应商不会拖住其他部分，回执仍要求全部部分通过。
+4. 每个请求都有时限，未经访客操作不会重复发送；只有厂商脚本获取失败时会再请求一次。
+
+天爱 SDK 运行在不透明源的沙箱框架中，浏览器不会缓存这类框架的子资源。因此其文档直接包含 SDK，由文档自身缓存。其内容安全策略以哈希指定两段脚本，不允许任何网络访问。
+
+`captcha/vendor-http.js` 将到校验接口的连接保持 45 秒，并在签发含商业验证码的挑战时预先建立一条连接，校验因此不必从 DNS、TCP 与 TLS 开始。共享的只有连接：每个令牌在自己的请求中发送，结果只使用一次。只有请求从未离开本机，或厂商提供幂等键（Turnstile）时，才重试一次。重定向、过大的响应、超时与网络错误从不视为成功。设置 `NODE_USE_ENV_PROXY` 或 `--use-env-proxy` 时，请求与 v0.14.0 之前一样经 Node 自带的 `fetch` 发送。
+
+测量结果见 [performance.zh-CN.md](performance.zh-CN.md)。
 
 ## 可用性与备用验证
 
@@ -55,7 +71,7 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 
 ## 内置天爱运行时
 
-`runtime/managed-tianai.js` 是一个小状态机：sleeping、starting、running、stopping、error、restricted、disabled。每次启动前（以及每次健康检测时）它会通过 `runtime/environment.js` 判定部署所在位置，最多每分钟一次：只有 `supported` 位置允许天爱启动；宝塔受管目录（`protected_environment`）或无法确认的位置（`unknown`）会停止天爱，并将其报告为 RESTRICTED，不计失败、不做恢复尝试（见[支持范围](compatibility.zh-CN.md)）。Docker 容器读取由安装器与宿主代理为其容器 ID 写入的 `host/environment.json`（`scripts/manager/environment.py` 与 `docker_host.write_environment`）；源码部署自行判定其目录。除非设置 `TIANAI_ALLOW_SYSTEM_JAVA=1`，只运行内置 Java；启动前按 `.runtime/jre.manifest.json` 检查，运行时不修改任何文件权限。`ensure()` 让所有调用者共享同一次启动；启动有预算（10 分钟内 5 次），失败后退避 3 秒，只有在进程报告端口、通过 `/health` 并为每个已配置类型生成一次挑战之后才算就绪，整体上限 45 秒。Java 路径只查找一次（`java -version` 超时 20 秒），JAR 校验异步进行。开启空闲休眠时，进程在空闲时间后停止，但调用进行中、或其发出的挑战仍可能被核验时（Java 保留 120 秒）不会停止。关闭休眠时，意外退出会以逐步加长的间隔重启。进程退出后的挑战报告为 `state-lost`（不可用），而不是答错。`probe()` 从不唤醒服务。
+`runtime/managed-tianai.js` 是一个小状态机：sleeping、starting、running、stopping、error、restricted、disabled。每次启动前（以及每次健康检测时）它会通过 `runtime/environment.js` 判定部署所在位置，最多每分钟一次：只有 `supported` 位置允许天爱启动；宝塔受管目录（`protected_environment`）或无法确认的位置（`unknown`）会停止天爱，并将其报告为 RESTRICTED，不计失败、不做恢复尝试（见[支持范围](compatibility.zh-CN.md)）。Docker 容器读取由安装器与宿主代理为其容器 ID 写入的 `host/environment.json`（`scripts/manager/environment.py` 与 `docker_host.write_environment`）；源码部署自行判定其目录。除非设置 `TIANAI_ALLOW_SYSTEM_JAVA=1`，只运行内置 Java；启动前按 `.runtime/jre.manifest.json` 检查，运行时不修改任何文件权限。`ensure()` 让所有调用者共享同一次启动；启动有预算（10 分钟内 5 次），失败后退避 3 秒，只有在进程报告端口、通过 `/health` 并为每个已配置类型生成一次挑战之后才算就绪，整体上限 45 秒。Java 路径只查找一次（`java -version` 超时 20 秒），JAR 校验异步进行。开启空闲休眠时，进程在空闲时间后停止，但调用进行中、或其发出的挑战仍可能被核验时（Java 保留 120 秒）不会停止。关闭休眠时，意外退出会以逐步加长的间隔重启。宿主从不等待 Java：两者同时启动；打开含天爱的登录页会唤醒休眠的服务（`login/captcha.js`），访客点击时通常已经就绪。需要等待启动的请求在等待期间不占用限流并发许可。进程退出后的挑战报告为 `state-lost`（不可用），而不是答错。`probe()` 从不唤醒服务。
 
 ## 管理命令
 
@@ -80,7 +96,7 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 
 网页进程以部署用户运行，永远不获得通用 sudo 权限。
 
-- **更新服务**：仅在安装器征得同意后安装，作为同一用户的 systemd 服务。只接受私有队列中的固定请求类型，只下载本仓库的正式版本标签，并运行该版本中的安装器。源码宿主的停启只通过精确授权这两条 `systemctl` 命令的 sudoers 规则完成。
+- **更新服务**：仅在安装器征得同意后安装，作为同一用户的 systemd 服务。只接受私有队列中的固定请求类型，只下载本仓库的正式版本标签，用已安装版本中的密钥校验其签名（`manager/signature.py`），再运行该版本中的安装器。源码宿主的停启只通过精确授权这两条 `systemctl` 命令的 sudoers 规则完成。
 - **root 修复器**：`proxy-root.py` 与 `proxy_config.py` 经管理员在终端明确同意后安装为 root 所有文件，只在终端安装或升级的同一份计划中更新，网页更新永远不会替换它们。只接受针对固定 root 所有计划的 `check`、`status`、`apply`、`rollback` 与 `commit`；`revoke` 需要管理员本人的 sudo。Nginx 以 root 解析任何配置前，修复器先校验整个 include 树；每次变更都有事务日志、备份与回滚。
 - **Docker 宿主代理**：在以 root 管理的 Docker 主机上，同一更新服务以 root 运行（`docker_agent.py`，由 `update-agent.py --docker-home` 启动），只服务一个已注册的 Compose 服务。它始终守护注册（见下文“持久化”）。其他能力（`agent/capabilities.json`：在线更新，以及限时、仅可使用一次的后台修复授权）在终端分别授予。容器唯一可写的宿主路径是请求目录（`queue/`，挂载在设置目录的 `online-update/` 上）；宿主代理从 root 所有的上级目录打开它一次，并通过不跟随链接的 `O_PATH` 描述符读取其中条目。更新只以 `--pull never` 重建该服务；修复复用 root 修复器，把代理信任写入 `host/proxy-trust.env`（root 所有，只读挂载），重启容器并端到端验证 HTTPS 链路。
 - **协议版本**：两个修复器文件中的 `PROTOCOL` 标识接口版本。兼容改动保持不变；安全修复或接口变化会递增，每台主机需要在终端重新授权一次。每个已发布修复器的摘要记录在 `RELEASED_HELPERS` 中，由 `tools/check-release.py` 校验。

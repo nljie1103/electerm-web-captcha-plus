@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url'
+import { mountClientFiles, readClientFiles } from './login/client-files.js'
 import { createLoginMfa } from './login/engine.js'
 import { readManagedSettings } from './settings/managed-settings.js'
 import { mountSettings } from './settings/routes.js'
@@ -25,7 +26,6 @@ const cookie = 'electerm_captcha_extension'
 // a client cannot pick its own per-session counters. Anything else counts
 // as no session; the browser is then issued a fresh one.
 const cookieValue = req => (req.headers.cookie || '').split(';').map(x => x.trim()).find(x => x.startsWith(cookie + '='))?.slice(cookie.length + 1)
-const assetRoot = fileURLToPath(new URL('./assets/tianai/tac/', import.meta.url))
 const healthAuditProviders = new Set(['tianai', 'image', 'slider', 'altcha', 'turnstile', 'hcaptcha', 'recaptcha', 'tencent', 'geetest', 'renderer:native', 'renderer:js'])
 // The managed runtime's settings for a policy (settings/schema.js defaults).
 function tianaiRuntimeSettings(env) {
@@ -37,15 +37,17 @@ function tianaiRuntimeSettings(env) {
     types: String(env.TIANAI_TYPE || 'SLIDER').split(',').filter(t => tianaiTypes.includes(t))
   }
 }
-const assets = ['css/tac.css', 'js/tac.min.js', 'images/logo.png', 'images/dun.jpeg', 'frame.html', 'frame.js']
 
 export function createExtension(env = process.env, options) {
   const bootstrap = { ...env }
   if (env === process.env && ['1', 'true'].includes(bootstrap.ENABLE_AUTH) && !bootstrap.CAPTCHA_SETTINGS_DIR) {
     bootstrap.CAPTCHA_SETTINGS_DIR = resolve(bootstrap.DB_PATH || 'data', 'captcha-plus')
   }
+  // The login page's built files, read once; a missing build stops the start.
+  let built = null
+  const clientFiles = () => built ??= readClientFiles()
   const external = !!(bootstrap.TIANAI_URL || bootstrap.TIANAI_TOKEN)
-  const local = !external && !options?.tianaiProvider ? createManagedTianai() : null
+  const local = !external && !options?.tianaiProvider ? options?.managedTianai || createManagedTianai() : null
   options = { ...options, ...(local ? { tianaiProvider: local } : {}) }
   const managed = readManagedSettings(bootstrap, options)
   const securityState = options?.securityState || {}
@@ -78,7 +80,7 @@ export function createExtension(env = process.env, options) {
   })
   const health = createHealthMonitor({
     policy: () => healthPolicy(current.env),
-    providers: () => healthProviders(current.env, { tianai: local || (options.tianaiProvider?.probe ? options.tianaiProvider : null) || externalTianai(current.env), failover: healthPolicy(current.env).failover }),
+    providers: () => healthProviders(current.env, { tianai: local || (options.tianaiProvider?.probe ? options.tianaiProvider : null) || externalTianai(current.env), failover: healthPolicy(current.env).failover, request: options.vendorRequest }),
     audit: (event, detail) => {
       if (!healthAuditProviders.has(detail?.provider)) return
       try {
@@ -141,7 +143,7 @@ export function createExtension(env = process.env, options) {
             return store.consumeTotpStep(secret, step)
           } finally { store.close() }
         }
-    const mfa = createLoginMfa(effective, { ...options, securityState, consumeRecoveryCode, consumeTotpStep, clientKey, health })
+    const mfa = createLoginMfa(effective, { ...options, securityState, consumeRecoveryCode, consumeTotpStep, clientKey, health, tianaiFrame: () => clientFiles().frame })
     if (mfa.totp && revision === null) throw new Error('TOTP requires persistent CAPTCHA_SETTINGS_DIR')
     return { env: effective, revision, whitelist: createIpWhitelist(effective, ipSource), mfa }
   }
@@ -153,6 +155,7 @@ export function createExtension(env = process.env, options) {
     local?.stop()
     return {}
   }
+  clientFiles()
   local?.configure(tianaiRuntimeSettings(current.env))
   health.start()
   if (managedMode) startLimitStatus(bootstrap.CAPTCHA_SETTINGS_DIR, () => protection.snapshot())
@@ -182,7 +185,7 @@ export function createExtension(env = process.env, options) {
     },
     proxyProbe: req => ipSource.mode === 'trusted-proxy' && ipSource.diagnose(req).authenticatedProxy && ipSource.resolve(req) === '127.0.0.2',
     ipStatus: req => ({ source: ipSource.mode, ...ipSource.diagnose(req), currentIp: ipSource.resolve(req), matched: !!current.whitelist.matches(req) }),
-    testEngine: effective => createLoginMfa(effective, { ...options, securityState: { usedProofs: securityState.usedProofs } }),
+    testEngine: effective => createLoginMfa(effective, { ...options, securityState: { usedProofs: securityState.usedProofs }, tianaiFrame: () => clientFiles().frame }),
     tianaiMode: local ? 'managed' : 'external',
     // Where this deployment lives (canonical path, BaoTa result and, for
     // Docker, the host's record of the container), for the console.
@@ -304,19 +307,13 @@ export function createExtension(env = process.env, options) {
         }
       : {}),
     async appExtend(app, requireSession) {
-      // A Tianai service that cannot start must not keep the host down:
-      // logins that need it fail closed and the health monitor takes over.
-      await runtime.ready(current.env).catch(e => logFailure('captcha', 'tianai-start-failed', e))
+      // Tianai starts beside the host, never before it: a slow or failing
+      // Java must not delay sign-in with the other providers or the console.
+      // Logins that need it wait for this start or fail closed, and the
+      // health monitor takes over.
+      runtime.ready(current.env).catch(e => logFailure('captcha', 'tianai-start-failed', e))
       mountSettings(app, requireSession, bootstrap, runtime, options)
-      // Only fixed public assets; no directory traversal or server files.
-      if (!managedMode && !(current.env.CAPTCHA_TYPE || '').split(',').includes('tianai')) return
-      for (const file of assets) {
-        app.get('/api/login/captcha-assets/' + file, (req, res) => {
-          res.set('Cache-Control', 'no-store').set('Access-Control-Allow-Origin', '*').set('X-Content-Type-Options', 'nosniff')
-          if (file === 'frame.html') res.set('Content-Security-Policy', 'sandbox allow-scripts; default-src \'none\'; script-src \'self\' \'wasm-unsafe-eval\'; style-src \'self\' \'unsafe-inline\'; img-src \'self\' data: blob:; worker-src blob:; connect-src \'none\'; base-uri \'none\'; form-action \'none\'; frame-ancestors \'self\'')
-          res.sendFile(assetRoot + file)
-        })
-      }
+      mountClientFiles(app, clientFiles())
     }
   }
 }

@@ -51,6 +51,8 @@ def tianai_skipped(place):
 
 def ref_for(version):
     if version:
+        from . import release
+
         common.require(
             re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', version),
             'Use an exact release tag, e.g. v0.5.6.',
@@ -64,7 +66,9 @@ def ref_for(version):
             REPO,
             f'refs/tags/{version}:refs/tags/{version}',
         )
-        return version
+        # The verified commit, not the tag name: what is staged is what was
+        # signed (manager/signature.py).
+        return release.verified_commit(common.ROOT, version)
     return 'HEAD'
 
 
@@ -166,7 +170,8 @@ def stage_release(destination, ref, docker_image=None, tianai=False, previous=No
             all(
                 (stage / name).is_file()
                 for name in ('form.js', 'settings/native.js', 'settings/isolated-test.js')
-            ),
+            )
+            and any((stage / 'client').glob('form-*.js')),
             'Extension build missing.',
         )
         (stage / MARKER).write_text('Electerm Web CAPTCHA Plus installer\n')

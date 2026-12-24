@@ -4,7 +4,8 @@ The installer stages a release with `git archive` from the checkout it runs
 from. An installed copy (what the electerm-captcha command runs) is a plain
 directory, so installs, upgrades and repairs started from it run the
 installer of an exact release tag fetched into a private temporary
-repository, the same way bootstrap.sh does.
+repository, the same way bootstrap.sh does. Nothing from a release is used
+before its signature is verified (manager/signature.py).
 """
 
 import re
@@ -14,7 +15,7 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import common, deploy
+from . import common, deploy, lang, signature
 
 TAG = re.compile(r'v([0-9]+)\.([0-9]+)\.([0-9]+)')
 
@@ -56,9 +57,24 @@ def newer(a, b):
     )
 
 
+def verified_commit(repo, tag, keys=signature.RELEASE_KEYS):
+    """The commit of a downloaded release tag, once its signature is verified."""
+    try:
+        return signature.verify_release(repo, tag, keys)
+    except signature.SignatureError as exc:
+        raise common.InstallError(
+            lang.t(
+                '发布签名校验失败，未执行也未安装任何内容：',
+                'The release signature could not be verified; nothing was run or installed: ',
+            )
+            + str(exc),
+            'release-signature',
+        ) from None
+
+
 @contextmanager
 def checkout(tag, timeout=300):
-    """A private, detached checkout of exactly `tag`; removed afterwards."""
+    """A private, detached checkout of exactly `tag`, verified; removed afterwards."""
     common.require(TAG.fullmatch(tag or ''), 'Use an exact release tag, e.g. v0.10.0.')
     work = Path(tempfile.mkdtemp(prefix='electerm-captcha-release-'))
     repo = work / 'repo'
@@ -80,6 +96,7 @@ def checkout(tag, timeout=300):
                 check=True,
                 timeout=timeout,
             )
+            commit = verified_commit(repo, tag)
             subprocess.run(
                 [
                     'git',
@@ -90,7 +107,7 @@ def checkout(tag, timeout=300):
                     'checkout',
                     '--quiet',
                     '--detach',
-                    f'refs/tags/{tag}^{{commit}}',
+                    commit,
                 ],
                 check=True,
                 timeout=timeout,

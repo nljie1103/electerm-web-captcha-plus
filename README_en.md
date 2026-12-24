@@ -7,7 +7,7 @@
 Add CAPTCHA, multi-factor authentication and access controls
 to a self-hosted Electerm Web without replacing its terminal or patching its authentication source.
 
-[![Version](https://img.shields.io/badge/version-v0.13.0-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.13.0)
+[![Version](https://img.shields.io/badge/version-v0.14.0-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.14.0)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -74,7 +74,7 @@ Stable versions are published through GitHub Releases. Before every release, Git
 After reviewing and trusting the [bootstrap script](bootstrap.sh), paste this single command in your server terminal (curl required):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.13.0/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.0/bootstrap.sh | bash
 ```
 
 The script fetches a pinned version and opens the installer menu. It first detects compatible source hosts and official Compose projects read-only (a unique match is selected directly) and shows the deployment, version, service state and components. Every change first shows one complete plan and asks **once**; nothing changes before you confirm.
@@ -166,6 +166,7 @@ The default settings directory is `DB_PATH/captcha-plus`. A custom `CAPTCHA_SETT
 ```text
 ├── index.js          # Official extension entry
 ├── login/            # Login engine: CAPTCHA challenges and second factor
+├── ui/               # Login form components (form.jsx), built into form.js and client/
 ├── limits/           # Rate limiting and resource protection engine
 ├── captcha/          # Provider adapters
 ├── settings/         # Console, routes and storage
@@ -200,7 +201,7 @@ Browser tests require Chromium and OpenSSL; commercial APIs use synthetic respon
 
 ## 🗺️ Roadmap
 
-Unified rate limiting and resource protection shipped in v0.12.0; see [rate limiting](docs/rate-limiting.md). v0.13.0 is a quality release that fixes security and performance issues on the sign-in path and cleans up the repository. Further plans are on the [roadmap](docs/roadmap.md).
+Unified rate limiting and resource protection shipped in v0.12.0; see [rate limiting](docs/rate-limiting.md). v0.13.0 is a quality release that fixes security and performance issues on the sign-in path and cleans up the repository. v0.14.0 loads CAPTCHAs faster and verifies the release signature before every installation and update; see [performance](docs/performance.md) and [release signatures](docs/install.md#release-signatures). Further plans are on the [roadmap](docs/roadmap.md).
 
 ---
 

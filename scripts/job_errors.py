@@ -24,6 +24,7 @@ CODES = frozenset(
         'health-check-failed',
         'service-inactive',
         'release-integrity',
+        'release-signature',
         'extension-missing',
         'update-not-authorized',
         # Proxy repair

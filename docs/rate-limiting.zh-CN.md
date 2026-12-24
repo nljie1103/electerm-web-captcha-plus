@@ -161,13 +161,14 @@ CAPTCHA Plus 保护的是它自己的工作。它无法防护不经过扩展的�
 
 ```nginx
 limit_req_zone $binary_remote_addr zone=electerm_login:10m rate=5r/s;
-location /api/login {
+location ~ ^/api/login(/challenge)?$ {
   limit_req zone=electerm_login burst=10 nodelay;
   proxy_pass http://127.0.0.1:8082;  # Electerm Web 的监听地址
 }
 ```
 
-代理的限制应高于 CAPTCHA Plus 的按访问者限制，这样访问者看到的是 CAPTCHA Plus 的应答及其 `Retry-After`。
+代理的限制应高于 CAPTCHA Plus 的按访问者限制，这样访问者看到的是 CAPTCHA Plus 的应答及其 `Retry-After`。上面的匹配规则不包含登录页自身的文件
+`/api/login/client/`（自 v0.14.0 起）：它们是公开、可缓存、从内存提供的文件。按本文之前的示例限制整个 `/api/login` 仍然可用，首次访问最多请求三个这样的文件。
 
 ## 从 v0.11 迁移
 

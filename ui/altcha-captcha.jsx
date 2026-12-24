@@ -1,6 +1,7 @@
 import React from './host.js'
 import CaptchaStatus from './captcha-status.jsx'
 import { useEffect, useRef, useState } from './host.js'
+import { loadAltcha } from './altcha-widget.js'
 
 export default function AltchaCaptcha({ challenge, lang, disabled, onProof, onError }) {
   const root = useRef(null)
@@ -23,8 +24,7 @@ export default function AltchaCaptcha({ challenge, lang, disabled, onProof, onEr
       }
     }
     async function mount() {
-      await import('altcha')
-      if (lang === 'zh') await import('altcha/i18n/zh-cn')
+      await loadAltcha(lang)
       if (disposed || !root.current) return
       widget = document.createElement('altcha-widget')
       widget.setAttribute('configuration', JSON.stringify({ challenge: challenge.challenge, auto: 'off', workers: 2, language: lang === 'zh' ? 'zh-cn' : 'en', humanInteractionSignature: false }))
@@ -32,8 +32,8 @@ export default function AltchaCaptcha({ challenge, lang, disabled, onProof, onEr
       root.current.appendChild(widget)
       setLoading(false)
     }
-    mount().catch(() => {
-      if (!disposed) callbacks.current.onError()
+    mount().catch((error) => {
+      if (!disposed) callbacks.current.onError(error.message === 'sdk-timeout' ? 'sdk-timeout' : 'sdk-unavailable')
     })
     return () => {
       disposed = true

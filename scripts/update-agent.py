@@ -22,6 +22,7 @@ from pathlib import Path
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 from job_errors import EXIT_HEALTH_CHECK, EXIT_INSTALLER_BUSY, JobError, failing_as
+from manager import signature
 
 REPO = 'https://github.com/nljie1103/electerm-web-captcha-plus.git'
 RELEASE = 'https://api.github.com/repos/nljie1103/electerm-web-captcha-plus/releases/latest'
@@ -241,6 +242,11 @@ def upgrade(tag, settings, destination, command, progress=lambda phase: None, ke
                 env=env,
                 stdin=subprocess.DEVNULL,
             )
+        # Before anything of the release runs: signed with the key this
+        # installed release trusts, for exactly this version.
+        with failing_as('release-signature'):
+            commit = signature.verify_release(repo, tag, env=env)
+        with failing_as('download-failed'):
             subprocess.run(
                 [
                     'git',
@@ -251,7 +257,7 @@ def upgrade(tag, settings, destination, command, progress=lambda phase: None, ke
                     'checkout',
                     '--quiet',
                     '--detach',
-                    'refs/tags/' + tag + '^{commit}',
+                    commit,
                 ],
                 check=True,
                 env=env,

@@ -3,6 +3,7 @@
 
 python3 tools/check-release.py
     Version consistency across package files, bootstrap.sh and the docs,
+    the release key and signature verifier bootstrap.sh pins,
     the stored rulesets against tools/ci/required-checks.txt, and (when
     tags are available) every released root helper file being recognized.
 python3 tools/check-release.py --tag vX.Y.Z
@@ -49,6 +50,9 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'scripts'))
+from manager import signature  # noqa: E402
+
 DOCS = ('README.md', 'README_en.md', 'docs/install.md', 'docs/install.zh-CN.md')
 # Every versioned reference users copy: installer URL, clone, pinned upgrade,
 # badge and release link.
@@ -56,6 +60,7 @@ REFERENCES = (
     r'/(v\d+\.\d+\.\d+)/bootstrap\.sh',
     r'--branch (v\d+\.\d+\.\d+)',
     r'--version (v\d+\.\d+\.\d+)',
+    r'tag -v (v\d+\.\d+\.\d+)',
     r'badge/version-(v\d+\.\d+\.\d+)',
     r'releases/tag/(v\d+\.\d+\.\d+)',
 )
@@ -152,6 +157,7 @@ def version_problems():
     match = re.search(r'local version=(\S+)', (ROOT / 'bootstrap.sh').read_text())
     if not match or match.group(1) != 'v' + version:
         errors.append('bootstrap.sh does not pin v' + version)
+    errors += signature_problems()
     for doc in DOCS:
         text = (ROOT / doc).read_text()
         found = [v for pattern in REFERENCES for v in re.findall(pattern, text)]
@@ -165,10 +171,32 @@ def version_problems():
     return version, errors
 
 
+def signature_problems():
+    """bootstrap.sh pins the verifier and the newest release key, and the
+    installation guides publish that key's fingerprint."""
+    errors = []
+    script = (ROOT / 'bootstrap.sh').read_text()
+    key = signature.RELEASE_KEYS[-1][0]
+    digest = hashlib.sha256((ROOT / 'scripts/manager/signature.py').read_bytes()).hexdigest()
+    for name, value in (('key', key), ('verifier', digest)):
+        if f'\n  local {name}={value}\n' not in script:
+            errors.append(f'bootstrap.sh does not pin the current release {name}: {value}')
+    for path in ('bootstrap.sh', 'docs/install.md', 'docs/install.zh-CN.md', 'SECURITY.md'):
+        if signature.fingerprint(key) not in (ROOT / path).read_text():
+            errors.append(f'{path} does not name the release key {signature.fingerprint(key)}')
+    return errors
+
+
 def tag_problems(tag, version):
     errors = []
     if tag != 'v' + version:
         return [f'tag {tag} does not match package version v{version}']
+    # What every installed copy will require of this tag. A release that fails
+    # here could not be installed by anyone.
+    try:
+        signature.verify_release(ROOT, tag)
+    except signature.SignatureError as exc:
+        errors.append('installers would refuse this release: ' + str(exc))
     try:
         if git('cat-file', '-t', 'refs/tags/' + tag) != 'tag':
             errors.append(tag + ' is not an annotated tag')

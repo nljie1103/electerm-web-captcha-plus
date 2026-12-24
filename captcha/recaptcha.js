@@ -1,11 +1,14 @@
 import { isIP } from 'node:net'
 import { probeError, probeHttp, probeSignal } from './errors.js'
+import { vendorRequest } from './vendor-http.js'
+
+const api = 'https://recaptchaenterprise.googleapis.com'
 
 const action = 'LOGIN'
 const key = value => typeof value === 'string' && value.length >= 20 && value.length <= 128 && !/[^A-Za-z0-9_-]/.test(value)
 const hostnameValid = host => typeof host === 'string' && host.length <= 253
   && host.split('.').every(label => label.length > 0 && label.length <= 63 && !/[^a-z0-9-]/.test(label) && !label.startsWith('-') && !label.endsWith('-'))
-export function createRecaptcha(env, request = globalThis.fetch) {
+export function createRecaptcha(env, request = vendorRequest) {
   const project = env.RECAPTCHA_PROJECT_ID
   const sitekey = env.RECAPTCHA_SITE_KEY
   const apiKey = env.RECAPTCHA_API_KEY
@@ -19,13 +22,14 @@ export function createRecaptcha(env, request = globalThis.fetch) {
     || /[^0-9.]/.test(threshold)) throw new TypeError('Invalid reCAPTCHA configuration')
   return Object.freeze({
     publicConfig: Object.freeze({ provider: 'recaptcha', sitekey }),
+    warm: () => request.warm?.(api),
     // Health: an assessment of a token that cannot be valid. The service
     // answers it with tokenProperties.valid false; credential and project
     // errors are configuration. (Assessments may be billed: the monitor
     // probes commercial providers only for failover, at most every 5 min.)
     async probe({ signal } = {}) {
       try {
-        const response = await request('https://recaptchaenterprise.googleapis.com/v1/projects/' + project + '/assessments', {
+        const response = await request(api + '/v1/projects/' + project + '/assessments', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
           body: JSON.stringify({ event: { token: 'health-probe-invalid', siteKey: sitekey } }),
@@ -52,7 +56,7 @@ export function createRecaptcha(env, request = globalThis.fetch) {
       const event = { token: proof.token, siteKey: sitekey }
       if (isIP(ip)) event.userIpAddress = ip
       try {
-        const response = await request('https://recaptchaenterprise.googleapis.com/v1/projects/' + project + '/assessments', {
+        const response = await request(api + '/v1/projects/' + project + '/assessments', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
           body: JSON.stringify({ event }),

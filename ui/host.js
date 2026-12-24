@@ -7,6 +7,7 @@ export default {
   get Fragment() { return host.React.Fragment }
 }
 export const useEffect = (...args) => host.React.useEffect(...args)
+export const useLayoutEffect = (...args) => host.React.useLayoutEffect(...args)
 export const useRef = (...args) => host.React.useRef(...args)
 export const useState = (...args) => host.React.useState(...args)
 export const useMemo = (...args) => host.React.useMemo(...args)
@@ -19,8 +20,9 @@ export function Input(props) {
 export function Spin() {
   return host.React.createElement('span', { role: 'status' }, '…')
 }
-export function assetUrl(path) {
-  return host.url('/api/login/captcha-assets/' + path)
+// A built file of the login page (login/client-files.js).
+export function assetUrl(file) {
+  return host.url('/api/login/client/' + file)
 }
 // Official 6.3.6 extension supplies React, Button and Input only.
 export const Typography = { Text: ({ type, children, ...props }) => host.React.createElement('span', { ...props, style: { color: type === 'danger' ? 'var(--error)' : type === 'secondary' ? 'var(--text-light)' : undefined } }, children) }

@@ -1,12 +1,16 @@
+import { randomUUID } from 'node:crypto'
 import { isIP } from 'node:net'
 import { probeError, probeHttp, probeSignal } from './errors.js'
+import { vendorRequest } from './vendor-http.js'
+
+const siteverify = 'https://challenges.cloudflare.com/turnstile/v0/siteverify'
 
 const action = 'login'
 const validKey = key => typeof key === 'string' && key.length >= 10 && key.length <= 256 && !/[^A-Za-z0-9_-]/.test(key)
 const validHostname = host => typeof host === 'string' && host.length <= 253 && !/[^a-z0-9.-]/.test(host)
   && host.split('.').every(label => label.length > 0 && label.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label))
 
-export function createTurnstile(env, request = globalThis.fetch) {
+export function createTurnstile(env, request = vendorRequest) {
   const sitekey = env.TURNSTILE_SITE_KEY
   const secret = env.TURNSTILE_SECRET_KEY
   const hostname = env.TURNSTILE_HOSTNAME
@@ -16,11 +20,12 @@ export function createTurnstile(env, request = globalThis.fetch) {
     || /^[123]x0{10,}/.test(sitekey) || /^[123]x0{10,}/.test(secret)) throw new TypeError('Invalid Turnstile configuration')
   return Object.freeze({
     publicConfig: Object.freeze({ provider: 'turnstile', sitekey, action }),
+    warm: () => request.warm?.(siteverify),
     // Health: siteverify with a token that cannot be valid. A reachable,
     // correctly configured service answers invalid-input-response.
     async probe({ signal } = {}) {
       try {
-        const response = await request('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+        const response = await request(siteverify, {
           method: 'POST',
           body: new URLSearchParams({ secret, response: 'health-probe-invalid' }),
           redirect: 'error',
@@ -47,12 +52,15 @@ export function createTurnstile(env, request = globalThis.fetch) {
         || typeof proof.token !== 'string' || !proof.token || proof.token.length > 2048
         || !/^[a-f0-9]{64}$/.test(challengeId || '')) return reject('turnstile-rejected', 'invalid-proof')
       try {
-        const body = new URLSearchParams({ secret, response: proof.token })
+        // With this key Cloudflare answers a repeated request for the same
+        // token with the first request's verdict ("idempotency_key").
+        const body = new URLSearchParams({ secret, response: proof.token, idempotency_key: randomUUID() })
         if (isIP(peerIp)) body.set('remoteip', peerIp)
-        const response = await request('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+        const response = await request(siteverify, {
           method: 'POST',
           body,
           redirect: 'error',
+          idempotent: true,
           signal: AbortSignal.timeout(8000)
         })
         if (!response.ok) return reject('turnstile-service-unavailable', 'siteverify-http')

@@ -1,52 +1,32 @@
 import React from './host.js'
-import { useEffect, useRef } from './host.js'
+import { useEffect, useRef, useState } from './host.js'
+import CaptchaStatus from './captcha-status.jsx'
+import { loadSdk } from './sdk-loader.js'
 
-let loadingSdk
-function loadSdk() {
-  window.__plusNativeCaptchaLoaded = true
-  if (typeof window.initGeetest4 === 'function') return Promise.resolve(window.initGeetest4)
-  if (loadingSdk) return loadingSdk
-  loadingSdk = new Promise((resolve, reject) => {
-    const script = document.createElement('script')
-    const fail = () => {
-      clearTimeout(timer)
-      script.remove()
-      reject(new Error('GeeTest SDK unavailable'))
-    }
-    const timer = setTimeout(fail, 15000)
-    script.async = true
-    script.src = 'https://static.geetest.com/v4/gt4.js'
-    script.onerror = fail
-    script.onload = () => {
-      if (typeof window.initGeetest4 !== 'function') return fail()
-      clearTimeout(timer)
-      resolve(window.initGeetest4)
-    }
-    document.head.appendChild(script)
-  }).catch((err) => {
-    loadingSdk = null
-    throw err
-  })
-  return loadingSdk
-}
+// How long a loaded SDK may take to show its widget (it fetches its own
+// resources first). Loading the SDK has its own deadline (sdk-loader.js).
+const readyMs = 20_000
 
 export default function GeeTestCaptcha({ challenge, lang, disabled, onProof, onError }) {
   const root = useRef(null)
+  const [loading, setLoading] = useState(true)
   const callbacks = useRef({ onProof, onError })
   callbacks.current = { onProof, onError }
   useEffect(() => {
     let disposed = false
     let settled = false
     let widget
-    const fail = () => {
+    let timer
+    const fail = (code) => {
       if (disposed || settled) return
       settled = true
       clearTimeout(timer)
-      callbacks.current.onError('challenge-error')
+      callbacks.current.onError(['sdk-timeout', 'sdk-unavailable'].includes(code) ? code : 'challenge-error')
     }
-    const timer = setTimeout(fail, 20000)
-    loadSdk().then((init) => {
+    setLoading(true)
+    loadSdk('geetest').then((init) => {
       if (disposed || settled || !root.current) return
+      timer = setTimeout(fail, readyMs)
       init({ captchaId: challenge.captchaId, product: 'popup', protocol: 'https://', language: lang === 'zh' ? 'zho' : 'eng' }, (captcha) => {
         if (disposed || settled) {
           captcha.destroy?.()
@@ -69,10 +49,11 @@ export default function GeeTestCaptcha({ challenge, lang, disabled, onProof, onE
         captcha.onReady(() => {
           if (disposed || settled) return
           clearTimeout(timer)
+          setLoading(false)
         })
         captcha.appendTo(root.current)
       })
-    }).catch(fail)
+    }).catch(err => fail(err.message))
     return () => {
       disposed = true
       clearTimeout(timer)
@@ -83,6 +64,7 @@ export default function GeeTestCaptcha({ challenge, lang, disabled, onProof, onE
   }, [challenge, lang])
   return (
     <div className="plus-geetest-native" inert={disabled ? true : undefined}>
+      {loading && <CaptchaStatus type="geetest" lang={lang} state="loading" />}
       <div ref={root} />
     </div>
   )

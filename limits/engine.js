@@ -214,6 +214,25 @@ export function createProtection({ env = {}, clock = () => performance.now(), lo
     let released = false
     return {
       ok: true,
+      // Wait for something that is not this request's own work (a service
+      // another caller is starting) without holding its permits. The counts
+      // stay; the permits are taken again before it goes on, or it is refused.
+      async wait(fn) {
+        releaseAll()
+        await fn()
+        if (released) return
+        const again = [() => perClient.issue.tryAcquire(id), ...(session ? [() => perClient.session.tryAcquire(session)] : [])]
+        for (const acquire of again) {
+          const release = acquire()
+          if (!release) {
+            const refusal = refuse(clock(), CONCURRENCY_LIMITED, 'concurrency', SECOND, operation)
+            releaseAll()
+            throw new LimitError(refusal.outcome, refusal.reason, refusal.retryMs)
+          }
+          held.push(release)
+        }
+        held.push(await permit('generation', signal))
+      },
       // Run one local generation of `resource` under its provider and shared
       // concurrency limits. A generation without a reservation from
       // admission (for example a fallback renderer chosen later) is admitted

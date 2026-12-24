@@ -13,6 +13,7 @@ const text = {
   'install-failed': ['Installation failed; the previous version was restored.', '安装失败，已恢复之前的版本。'],
   'health-check-failed': ['The service did not pass the health check; the previous version was restored.', '服务未通过健康检查，已恢复之前的版本。'],
   'service-inactive': ['The Electerm service is not running after the job.', '任务完成后 Electerm 服务未运行。'],
+  'release-signature': ['The release is not signed with the trusted release key; nothing was installed.', '发布版本未通过发布密钥的签名校验，未安装任何内容。'],
   'release-integrity': ['The release tag failed its integrity checks; nothing was installed.', '发布标签未通过完整性校验，未安装任何内容。'],
   'extension-missing': ['The container is running without CAPTCHA Plus; re-register it from the host terminal.', '容器正在不带 CAPTCHA Plus 的状态下运行，请在宿主终端重新注册扩展。'],
   'update-not-authorized': ['Online update is not enabled for this deployment.', '此部署未启用在线更新。'],

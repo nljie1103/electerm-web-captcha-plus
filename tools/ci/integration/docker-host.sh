@@ -52,11 +52,13 @@ step 'Two controlled releases in a local, root-owned release source'
 src=$WORK/src
 git clone -q /src "$src"
 git -C "$src" -c user.name=CI -c user.email=ci@example.test checkout -q -b controlled
+# Signed as releases are, with a throwaway key only this test source uses.
+test_key=
 make_release() {
   local version=$1
   node -e "const f='$src/package.json',p=require(f);p.version='$version';require('fs').writeFileSync(f,JSON.stringify(p,null,2)+'\n')"
   git -C "$src" -c user.name=CI -c user.email=ci@example.test commit -q -am "release $version"
-  git -C "$src" -c user.name=CI -c user.email=ci@example.test tag -a "v$version" -m "Electerm Web CAPTCHA Plus v$version"
+  test_key=$(python3 "$src/test/release_signing.py" "$src" "v$version" "$(git -C "$src" rev-parse HEAD)" integration)
 }
 make_release 90.0.0
 make_release 90.0.1
@@ -64,7 +66,8 @@ git init -q --bare "$release"
 git -C "$src" push -q "$release" v90.0.0 v90.0.1
 chmod -R go-w "$release"
 git -C "$src" -c advice.detachedHead=false checkout -q v90.0.0
-pass 'v90.0.0 and v90.0.1 tagged'
+[ -n "$test_key" ] || fail 'no test release key'
+pass 'v90.0.0 and v90.0.1 tagged and signed'
 
 step "Official image $ELECTERM_WEB_TAG under Compose in the panel's compose directory"
 mkdir -p "$compose_dir"
@@ -296,9 +299,27 @@ expect_status 404 "http://127.0.0.1:$port/captcha-settings/proxy-check" -H 'X-Fo
 
 step 'Online update between two controlled releases'
 mkdir -p "/etc/systemd/system/$unit.d"
-printf '[Service]\nEnvironment=CAPTCHA_PLUS_TEST_RELEASE_REPO=%s\nEnvironment=CAPTCHA_PLUS_TEST_RELEASE_LATEST=v90.0.1\n' "$release" > "/etc/systemd/system/$unit.d/test-release.conf"
-systemctl daemon-reload && systemctl restart "$unit"
-sleep 5
+# release_source <tag> <key>: the agent's newest release and the key it trusts.
+release_source() {
+  printf '[Service]\nEnvironment=CAPTCHA_PLUS_TEST_RELEASE_REPO=%s\nEnvironment=CAPTCHA_PLUS_TEST_RELEASE_LATEST=%s\nEnvironment=CAPTCHA_PLUS_TEST_RELEASE_KEY=%s\n' "$release" "$1" "$2" > "/etc/systemd/system/$unit.d/test-release.conf"
+  systemctl daemon-reload && systemctl restart "$unit"
+  sleep 5
+}
+installed_release() { dc exec -T electerm-web node -e "console.log(require('/opt/electerm-captcha-plus/package.json').version)"; }
+before_refusal=$(dc ps -q)
+release_source v90.0.1 "$(python3 - <<'PY'
+import sys
+sys.path.insert(0, '/src/test')
+import release_signing
+print(release_signing.public_key(b'somebody else'))
+PY
+)"
+console "q.enqueue('v90.0.1')" >/dev/null
+result=$(wait_job update)
+[ "$result" = 'failed release-signature' ] || { journalctl -u "$unit" --no-pager | tail -60; fail "release signed with an unknown key: $result"; }
+[ "$(installed_release)" = 90.0.0 ] && [ "$before_refusal" = "$(dc ps -q)" ] || fail 'a refused release changed the deployment'
+pass 'a release signed with another key is refused; nothing changed'
+release_source v90.0.1 "$test_key"
 console "q.enqueue('v90.0.1')" >/dev/null
 result=$(wait_job update)
 [ "${result%% *}" = succeeded ] || { journalctl -u "$unit" --no-pager | tail -60; fail "update: $result"; }

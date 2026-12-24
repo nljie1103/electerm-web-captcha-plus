@@ -4,6 +4,7 @@ node_modules/
 
 # Bundles built at installation (npm run build)
 /form.js
+/client/
 /settings/native.js
 /settings/isolated-test.js
 

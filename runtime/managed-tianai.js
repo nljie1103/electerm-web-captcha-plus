@@ -19,6 +19,10 @@ import { tianaiTypes } from '../captcha/tianai-policy.js'
 export const challengeTtlMs = 150_000
 export const startBudget = Object.freeze({ starts: 5, windowMs: 10 * 60_000 })
 const failureBackoffMs = 3000
+// A small, mostly idle service: with the serial collector and the first
+// compiler tier it holds about half the memory and starts with almost a third
+// less processor time than with the JVM's defaults (docs/performance.md).
+const javaOptions = ['-Djava.awt.headless=true', '-Xmx192m', '-XX:ActiveProcessorCount=2', '-XX:+UseSerialGC', '-XX:TieredStopAtLevel=1']
 const keepAliveDelays = [2000, 5000, 15_000, 30_000, 60_000]
 // How long an environment result is reused (runtime/environment.js): checks
 // are bounded, and a deployment moved out of a protected tree is picked up
@@ -213,7 +217,7 @@ export function createManagedTianai({ idleMs = 15 * 60_000, sleep = true, startu
       }
     }
     const token = randomBytes(32).toString('hex')
-    const proc = spawnProcess(javaPath, ['-Djava.awt.headless=true', '-Xmx192m', '-XX:ActiveProcessorCount=2', '-jar', jar], {
+    const proc = spawnProcess(javaPath, [...javaOptions, '-jar', jar], {
       env: { ...Object.fromEntries(['PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'TEMP', 'TMP', 'SystemRoot', 'WINDIR', 'USERPROFILE'].filter(k => process.env[k]).map(k => [k, process.env[k]])), TIANAI_TOKEN: token, TIANAI_BIND: '127.0.0.1', TIANAI_PORT: '0', TIANAI_MANAGED: '1', JAVA_TOOL_OPTIONS: '', JDK_JAVA_OPTIONS: '', _JAVA_OPTIONS: '' },
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true
