@@ -213,7 +213,7 @@ class QuickInstallTests(unittest.TestCase):
             self.assertIn('--tianai', run.call_args.args)
             env = (dest / '.env').read_text()
             self.assertNotIn('fixture-overridden', env)
-            self.assertIn('ELECTERM_WEB_TAG=6.3.6', env)
+            self.assertIn('ELECTERM_WEB_TAG=6.8.6', env)
             self.assertIn('ELECTERM_WEB_PORT=8090', env)
             self.assertEqual((dest / '.env').stat().st_mode & 0o777, 0o600)
             self.assertRegex(

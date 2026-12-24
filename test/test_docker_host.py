@@ -460,21 +460,48 @@ class PersistenceGuard(unittest.TestCase):
         )
         recreate.assert_called_once()
         self.assertIn(['docker', 'exec', 'c1'], calls)
-        self.assertNotIn(['docker', 'stop', '--time'], calls)
+        self.assertNotIn(['docker', 'stop', '-t'], calls)
         # Killed before the recreation: no graceful stop while it serves
         # sign-in with the password alone.
         self.assertEqual(calls[0], ['docker', 'kill', 'c1'])
 
+    def test_proxy_trust_follows_the_network_gateway(self):
+        # `docker compose down` and `up` can give the network another subnet:
+        # the repaired proxy then connects from an address nobody trusts.
+        from proxy_repair import docker_job
+
+        host = self.dep.home / 'host'
+        host.mkdir()
+        token = 'c' * 64
+        info = self.info(self.ours)
+        info['NetworkSettings'] = {'Networks': {'n': {'Gateway': '192.0.2.129'}}}
+        written, restarted = [], []
+        for trusted, expected in (('192.0.2.1', 1), ('192.0.2.129', 0), (None, 0)):
+            text = docker_host.trust_env(trusted, token) if trusted else None
+            with self.subTest(trusted=trusted), patch.object(
+                docker_host, 'read_host_file', return_value=text
+            ), patch.object(
+                docker_job, 'set_trust', lambda dep, value: written.append(value)
+            ), patch.object(docker_job, 'restart', restarted.append):
+                written.clear()
+                restarted.clear()
+                self.guard.verified = None
+                self.run_guard(('registered', True), [info])
+                self.assertEqual((len(written), len(restarted)), (expected, expected))
+                if expected:
+                    # Only the address changes; the private proof stays required.
+                    self.assertEqual(written, [docker_host.trust_env('192.0.2.129', token)])
+
     def test_container_is_stopped_when_captcha_plus_does_not_answer(self):
         _, _, calls = self.run_guard(('registered', True), [self.info(self.ours)], probe_ok=False)
-        self.assertIn(['docker', 'stop', '--time'], calls)
+        self.assertIn(['docker', 'stop', '-t'], calls)
         self.assertIsNone(self.guard.verified)
 
     def test_container_is_stopped_when_it_cannot_be_registered(self):
         _, recreate, calls = self.run_guard(('edited', None), [self.info([])])
         recreate.assert_not_called()
         self.assertEqual(calls[0], ['docker', 'kill', 'c1'])
-        self.assertIn(['docker', 'stop', '--time'], calls)
+        self.assertIn(['docker', 'stop', '-t'], calls)
 
     def test_a_container_with_captcha_plus_is_never_killed(self):
         _, _, calls = self.run_guard(('registered', True), [self.info(self.ours)])
@@ -567,7 +594,9 @@ class StartWatcher(unittest.TestCase):
         reader = os.fdopen(r)
         process = type('P', (), {'stdout': reader, 'poll': lambda self: None})()
         with patch.object(docker_agent.subprocess, 'Popen', return_value=process) as popen:
-            watcher = docker_agent.StartWatcher('proj', 'web')
+            watcher = docker_agent.StartWatcher(
+                docker_host.Deployment('/srv/compose.yaml', 'web', 'proj').filters()
+            )
             self.assertFalse(watcher.wait(0.05))
             os.write(w, b'abc\ndef\nabc\n')
             time.sleep(0.05)
@@ -588,7 +617,7 @@ class StartWatcher(unittest.TestCase):
         with patch.object(docker_agent.subprocess, 'Popen', side_effect=OSError), patch.object(
             docker_agent.time, 'sleep'
         ) as sleep:
-            self.assertEqual(docker_agent.StartWatcher('p', 'w').wait(3), [])
+            self.assertEqual(docker_agent.StartWatcher([]).wait(3), [])
         sleep.assert_called_once_with(3)
 
 

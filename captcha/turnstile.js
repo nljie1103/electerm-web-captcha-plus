@@ -1,22 +1,21 @@
 import { randomUUID } from 'node:crypto'
 import { isIP } from 'node:net'
 import { probeError, probeHttp, probeSignal } from './errors.js'
+import { validHostnames } from './hostnames.js'
 import { vendorRequest } from './vendor-http.js'
 
 const siteverify = 'https://challenges.cloudflare.com/turnstile/v0/siteverify'
 
 const action = 'login'
 const validKey = key => typeof key === 'string' && key.length >= 10 && key.length <= 256 && !/[^A-Za-z0-9_-]/.test(key)
-const validHostname = host => typeof host === 'string' && host.length <= 253 && !/[^a-z0-9.-]/.test(host)
-  && host.split('.').every(label => label.length > 0 && label.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label))
 
 export function createTurnstile(env, request = vendorRequest) {
   const sitekey = env.TURNSTILE_SITE_KEY
   const secret = env.TURNSTILE_SECRET_KEY
-  const hostname = env.TURNSTILE_HOSTNAME
+  const hostnames = validHostnames(env.TURNSTILE_HOSTNAME)
   // Official dummy keys deliberately do not enforce real hostname/action/cdata.
   // Never allow them to be configured as live login protection.
-  if (!validKey(sitekey) || !validKey(secret) || !validHostname(hostname)
+  if (!validKey(sitekey) || !validKey(secret) || !hostnames.length
     || /^[123]x0{10,}/.test(sitekey) || /^[123]x0{10,}/.test(secret)) throw new TypeError('Invalid Turnstile configuration')
   return Object.freeze({
     publicConfig: Object.freeze({ provider: 'turnstile', sitekey, action }),
@@ -40,7 +39,9 @@ export function createTurnstile(env, request = vendorRequest) {
         return errors.includes('invalid-input-response') ? { result: 'ok' } : { result: 'inconclusive', code: 'unexpected-answer' }
       } catch (e) { return probeError(e) }
     },
-    async verify(proof, peerIp, challengeId, diagnose = () => {}) {
+    // hostname: where the visitor is signing in. The token must have been
+    // issued on exactly that hostname, and it must be one of the configured.
+    async verify(proof, peerIp, challengeId, diagnose = () => {}, { hostname, confirm } = {}) {
       const reject = (category, reason) => {
         // Fixed categories only. Never log a token, secret, raw response or IP.
         console.warn('[Turnstile] assessment rejected:', reason)
@@ -72,7 +73,9 @@ export function createTurnstile(env, request = vendorRequest) {
           if (errors.includes('internal-error')) return reject('turnstile-service-unavailable', 'internal-error')
           return reject('turnstile-rejected', 'siteverify-denied')
         }
-        if (result.hostname !== hostname || result.action !== action || result.cdata !== challengeId) return reject('turnstile-rejected', 'binding-mismatch')
+        if (!hostnames.includes(result.hostname) || (hostname !== undefined && result.hostname !== hostname)) return reject('turnstile-hostname', 'hostname-mismatch')
+        if (result.action !== action || result.cdata !== challengeId) return reject('turnstile-rejected', 'binding-mismatch')
+        confirm?.(result.hostname)
         return true
       } catch { return reject('turnstile-service-unavailable', 'network-or-response') }
     }

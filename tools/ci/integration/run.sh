@@ -18,8 +18,11 @@ set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 repo=$(cd -- "$here/../../.." && pwd -P)
 scenario=${1:?usage: run.sh <scenario>|all}
-SCENARIOS='source-lifecycle nginx-repair helper-upgrade terminal-migration authorization-reuse nginx-repair-sudo-rs authorization-reuse-sudo-rs nginx-repair-panel nginx-repair-panel-sudo-rs login-limiter docker-compose docker-host'
+SCENARIOS='source-lifecycle nginx-repair helper-upgrade terminal-migration authorization-reuse nginx-repair-sudo-rs authorization-reuse-sudo-rs nginx-repair-panel nginx-repair-panel-sudo-rs proxy-topologies proxy-topologies-panel login-limiter docker-compose docker-host docker-standalone'
 containers=()
+# The newest official image tested, by digest (docs/compatibility.md).
+NEWEST_TAG=6.8.6
+NEWEST_DIGEST=sha256:60c3ec0436accf0c7fb8997761f9df63396e8843c81a6540864bc82866ac45fd
 
 cleanup() {
   for name in "${containers[@]}"; do
@@ -53,14 +56,20 @@ in_container() {
   docker exec --user deployer --workdir /home/deployer --env CI_ADMIN_PASSWORD --env STEPS --env "LAYOUT=$layout" "$name" bash "/it/$1.sh"
 }
 
-# docker_host: the panel host image as a root-administered Docker host. It
+# docker_host <script>: the panel host image as a root-administered Docker host. It
 # shares this machine's network and Docker engine, so the Compose project it
 # manages runs as a sibling container; WORK has the same path on both sides.
 # Nginx listens on loopback only, so nothing is exposed beyond this machine.
 docker_host() {
-  local name="captcha-plus-it-docker-host-$$" image="captcha-plus-integration:panel" work plugin state=
+  local name="captcha-plus-it-$1-$$" image="captcha-plus-integration:panel" work plugin state=
   plugin=$(docker info --format '{{range .ClientInfo.Plugins}}{{if eq .Name "compose"}}{{.Path}}{{end}}{{end}}')
   [ -x "$plugin" ] || { echo "docker compose plugin not found" >&2; exit 2; }
+  # v0.8.2, installed first in docker-host, knows no digest in an image name:
+  # there the tag is made to mean the pinned image.
+  local official=zxdong262/electerm-web tag=$NEWEST_TAG
+  docker image inspect "$official@$NEWEST_DIGEST" >/dev/null 2>&1 || docker pull -q "$official@$NEWEST_DIGEST"
+  docker tag "$official@$NEWEST_DIGEST" "$official:$NEWEST_TAG"
+  [ "$1" = docker-host ] || tag=$NEWEST_TAG@$NEWEST_DIGEST
   work=$(mktemp -d /tmp/captcha-plus-dh-XXXXXX)
   docker build --quiet --tag "$image" --file "$here/Dockerfile.panel" "$here" >/dev/null
   # Root-owned, loopback-only copy of the panel's main configuration.
@@ -82,7 +91,7 @@ docker_host() {
   done
   case $state in running|degraded) ;; *) echo "systemd did not start: $state" >&2; exit 1;; esac
   local status=0
-  docker exec --env "WORK=$work" --env ELECTERM_WEB_TAG "$name" bash /it/docker-host.sh || status=$?
+  docker exec --env "WORK=$work" --env "ELECTERM_WEB_TAG=$tag" "$name" bash "/it/$1.sh" || status=$?
   # Files the root container created; removed with the image's own root.
   docker run --rm --entrypoint find --volume "$work:/w" "$image" /w -mindepth 1 -delete 2>/dev/null || true
   rmdir "$work" 2>/dev/null || true
@@ -95,11 +104,11 @@ CI_ADMIN_PASSWORD=$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head
 run_one() {
   case $1 in
     docker-compose) bash "$here/docker-compose.sh" "$repo" ;;
-    docker-host) docker_host ;;
+    docker-host|docker-standalone) docker_host "$1" ;;
     *-panel-sudo-rs) in_container "${1%-panel-sudo-rs}" panel-ubuntu-26.04 ;;
     *-sudo-rs) in_container "${1%-sudo-rs}" ubuntu-26.04 ;;
     *-panel) in_container "${1%-panel}" panel ;;
-    source-lifecycle|nginx-repair|helper-upgrade|terminal-migration|authorization-reuse|login-limiter) in_container "$1" ;;
+    source-lifecycle|nginx-repair|helper-upgrade|terminal-migration|authorization-reuse|proxy-topologies|login-limiter) in_container "$1" ;;
     *) echo "unknown scenario: $1" >&2; exit 2 ;;
   esac
   echo "PASS integration $1"

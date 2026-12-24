@@ -5,6 +5,7 @@ import os
 import pwd
 import stat
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import provision_updater
 import proxy_config
@@ -53,13 +54,24 @@ def live_env(host, unit):
     return path, text, effective, port
 
 
+def origin_hostname(env):
+    """Hostname of a canonical https:// PUBLIC_ORIGIN (any port), else None."""
+    origin = env.get('PUBLIC_ORIGIN') or ''
+    parts = urlsplit(origin)
+    host = (parts.hostname or '').lower()
+    port = f':{parts.port}' if parts.port not in (None, 443) else ''
+    if origin == f'https://{host}{port}' and proxy_config.DOMAIN_RE.fullmatch(host):
+        return host
+    return None
+
+
 def verify_domain(domain, env):
     common.require(
         isinstance(domain, str) and proxy_config.DOMAIN_RE.fullmatch(domain),
         'Specify the public HTTPS hostname',
     )
     common.require(
-        env.get('PUBLIC_ORIGIN', '') in ('', 'https://' + domain),
+        not env.get('PUBLIC_ORIGIN') or origin_hostname(env) == domain,
         'Hostname differs from PUBLIC_ORIGIN',
     )
 
@@ -67,6 +79,18 @@ def verify_domain(domain, env):
 def domains(plan):
     """Every hostname a repair plan covers; plans before v0.11.0 name one."""
     return list(plan.get('domains') or [plan['domain']])
+
+
+def recommend_one_domain(plan, names):
+    """With several login domains, say what they cost. All keep working."""
+    if len(names or ()) > 1:
+        plan.note(
+            'caution',
+            f'本服务有 {len(names)} 个登录域名，均可继续使用；建议每个部署只使用一个 HTTPS 登录域名（在 PUBLIC_ORIGIN 中设置）。'
+            '启用商业验证码时，每个域名都必须在所有已启用平台的后台获得授权 / '
+            f'this service has {len(names)} login domains and all keep working; one HTTPS login domain per deployment '
+            '(set as PUBLIC_ORIGIN) is recommended. With commercial CAPTCHAs, every enabled vendor must allow each of them',
+        )
 
 
 def read_plan(settings):

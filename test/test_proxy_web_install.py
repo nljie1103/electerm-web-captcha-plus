@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import job_errors
 from manager import common, systemd
-from proxy_repair import env_file, repair_plan, root_helper, sudo_rule, web_job
+from proxy_repair import env_file, nginx_route, repair_plan, root_helper, sudo_rule, web_job
 
 
 class WebRepairTests(unittest.TestCase):
@@ -23,6 +23,15 @@ class WebRepairTests(unittest.TestCase):
             sudo_rule.rule('fixture', Path('/tmp/helper'))
         with self.assertRaises(common.InstallError):
             sudo_rule.rule('bad user', helper)
+
+    def test_the_check_waits_for_a_reload_that_an_earlier_helper_did_not_wait_for(self):
+        # Two answers of the old configuration, the proof, then the other visitor.
+        answers = iter([404, 404, 204, 404])
+        with patch.object(
+            nginx_route, 'request', lambda *a, **k: (next(answers), False)
+        ), patch.object(nginx_route.time, 'sleep') as slept:
+            self.assertFalse(nginx_route.proof_check('fixture.example'))
+        self.assertEqual(slept.call_count, 2)
 
     def test_repair_worker_success_and_rollback_on_probe_failure(self):
         for fail in (False, True):
@@ -48,6 +57,11 @@ class WebRepairTests(unittest.TestCase):
                         if '=' in line and not line.startswith('#')
                     )
 
+                def answer(domain, target, path, source='127.0.0.2', headers=(), fail=fail):
+                    # 204 only for the probe's own address, as the console does.
+                    proved = path.endswith('proxy-check') and source == '127.0.0.2'
+                    return 204 if proved and not fail else 404, True
+
                 with patch.object(
                     root_helper, 'helper_state', return_value='current'
                 ), patch.object(
@@ -56,7 +70,11 @@ class WebRepairTests(unittest.TestCase):
                     root_helper, 'helper_call'
                 ) as sudo, patch.object(systemd, 'SystemdControl') as control, patch.object(
                     systemd, 'check_source_http'
-                ), patch.object(common, 'run', return_value='404' if fail else '204'):
+                ), patch.object(root_helper, 'helper_inspect', return_value=[]), patch.object(
+                    nginx_route,
+                    'request',
+                    answer,
+                ), patch.object(nginx_route, 'RELOAD_SECONDS', 0):
                     progress = Mock()
                     if fail:
                         with self.assertRaises(job_errors.JobError) as failure:

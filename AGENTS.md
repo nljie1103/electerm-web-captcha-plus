@@ -324,6 +324,7 @@ services/tianai/build-jar.sh --check         # bundled JAR reproduces from sourc
 npm test                                     # unit and regression (host f9bca38)
 ELECTERM_WEB_DIR=../hosts/0ea3040 npm test   # oldest supported host
 ELECTERM_WEB_DIR=../hosts/5785b2c npm test   # Electerm Web 6.6.6
+ELECTERM_WEB_DIR=../hosts/006a58b npm test   # Electerm Web 6.8.9, newest tested
 npm run test:installer                       # installer, mocked system calls
 npm run test:browser                         # real Chromium, stubbed vendor SDKs
 npm run test:runtime                         # real Java Tianai service
@@ -574,6 +575,29 @@ Never bypass a failed or missing check to publish.
 - Test releases are signed with a throwaway key
   (`test/release_signing.py`); `CAPTCHA_PLUS_TEST_RELEASE_KEY` works only
   together with a test release source.
+
+## Reverse proxy and login hostname rules (learned in v0.14.1)
+
+- `proxy_config.analyze_route` answers "which server block does Nginx use for
+  this name on this socket", never "which block mentions the name". A
+  duplicate `server_name` matters only when the ignored block is ours.
+- A repair succeeds only by `proof_check` against the address Nginx listens
+  on, from two visitors, with forged headers. Neither `nginx -t`, a reload
+  nor an untrusted certificate says anything about that.
+- One domain of a plan can become unusable (removed, edited). The helper
+  leaves it out and names it; it never blocks the others and is never
+  silent.
+- A new helper operation needs: `ACTIONS`, `EARLIER_ACTIONS` with the rule it
+  replaces, a fallback for hosts whose helper does not have it, and the
+  released digests in `RELEASED_HELPERS`.
+- A standalone container has no file that describes it. `standalone.py` reads
+  the definition from the container each time; the record only keeps the
+  registration. Never derive a container from the record while one exists.
+- `captcha/hostnames.js` decides who may get a fallback: only a hostname in
+  state `expected`. Every new vendor error starts as "not an outage"; the
+  health monitor's own probes are the only source of an outage.
+- A new saved setting cannot be read by the release before it. Say so in the
+  release notes under rollback.
 
 ## Delivery report
 

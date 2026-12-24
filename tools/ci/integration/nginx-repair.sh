@@ -249,7 +249,7 @@ grep -qx 'Proxy helper failed: nginx-unavailable' <<<"$out" || { echo "$out"; fa
 status=0
 log=$(with_tty '' bash "$EXT_SRC/install.sh" source repair-ip --host "$HOST_DIR" --systemd electerm-web.service 2>&1) || status=$?
 [ "$status" != 0 ] || { echo "$log"; fail 'terminal repair accepted a copy of the binary'; }
-grep -q 'started outside systemd' <<<"$log" || { echo "$log"; fail 'copy: expected the outside-systemd explanation'; }
+grep -q 'could not be verified as the authorized one' <<<"$log" || { echo "$log"; fail 'copy: expected the verification explanation'; }
 expect_confirmations 0 "$log" 'refused repair (copied binary)'
 stop_master
 admin rm -f /www/server/nginx/sbin/nginx-copy
@@ -260,7 +260,7 @@ grep -qx 'Proxy helper failed: nginx-unavailable' <<<"$out" || { echo "$out"; fa
 status=0
 log=$(with_tty '' bash "$EXT_SRC/install.sh" source repair-ip --host "$HOST_DIR" --systemd electerm-web.service 2>&1) || status=$?
 [ "$status" != 0 ] || { echo "$log"; fail 'terminal repair accepted a master in another mount namespace'; }
-grep -q 'could not be verified as the authorized one' <<<"$log" || { echo "$log"; fail 'namespace: expected the verification explanation'; }
+grep -q 'another mount namespace, which this repair cannot manage' <<<"$log" || { echo "$log"; fail 'namespace: expected its explanation'; }
 expect_confirmations 0 "$log" 'refused repair (other mount namespace)'
 [ "$(sha256sum < "$site")" = "$before" ] || fail 'a refused repair changed the site'
 stop_master

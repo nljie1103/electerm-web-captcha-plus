@@ -20,7 +20,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import common, docker_host
+from . import common, docker_host, standalone
 
 DATA = '/home/electerm/data'
 MOUNT = '/opt/electerm-captcha-plus'
@@ -220,6 +220,9 @@ def remove(text):
 
 def status(path, home):
     """('absent'|'registered'|'edited', queue) of the Compose file's registration."""
+    if standalone.is_record(path):
+        registered, queue = standalone.status(path)
+        return ('registered', queue) if registered else ('absent', None)
     text = _read(path)
     if not present(text):
         return 'absent', None
@@ -234,7 +237,7 @@ def status(path, home):
 
 
 def _config(path, project):
-    cmd = ['docker', 'compose', '-f', str(path)] + (['-p', project] if project else [])
+    cmd = standalone.command(path, project)
     return json.loads(common.run(*cmd, 'config', '--format', 'json', capture=True))
 
 
@@ -323,6 +326,9 @@ def _sha(text):
 def writable(path):
     """The installer replaces the file atomically and keeps its owner, so it must
     run as root or as the file's owner."""
+    if standalone.is_record(path):
+        common.require(os.geteuid() == 0, 'Manage a standalone container as root')
+        return
     common.require(
         os.geteuid() in (0, path.stat().st_uid) and os.access(path.parent, os.W_OK),
         'Cannot rewrite ' + str(path) + ' with its owner kept; run the installer as root',
@@ -368,6 +374,8 @@ def register(path, service, home, project, queue=True):
     """Add (or update) the registration in the Compose file, verified, with a
     backup of the file as it was before the first registration. Returns
     whether the file changed."""
+    if standalone.is_record(path):
+        return standalone.register(path, True, queue)
     current, has_queue = status(path, home)
     if current == 'registered' and has_queue == queue:
         return False
@@ -404,6 +412,8 @@ def register(path, service, home, project, queue=True):
 def unregister(path, service, home, project):
     """Remove the registration: restore the backup when the file is exactly as the
     installer wrote it, otherwise cut out the marked block. Returns whether the file changed."""
+    if standalone.is_record(path):
+        return standalone.register(path, False)
     text = _read(path)
     if not present(text):
         return False

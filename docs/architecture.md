@@ -128,8 +128,11 @@ fallback renderer (`renderer:native`, `renderer:js`).
   every 5 minutes; Tencent and GeeTest have no health signal and stay UNKNOWN.
 
 `login/captcha.js` decides failover per requirement when it issues a
-challenge, from `health.failoverActive(provider)` alone (monitored, authorized,
-confirmed). A replaced requirement keeps its key and gets its own character
+challenge, from `health.failoverActive(provider)` (monitored, authorized,
+confirmed) and, for a commercial CAPTCHA, from the hostname the visitor signs
+in on: `captcha/hostnames.js` must know it as expected for that provider.
+Where a hostname is not among the expected ones nothing is issued at all, and
+neither case reaches the monitor. A replaced requirement keeps its key and gets its own character
 challenge (answer, ID, deadline) from the first healthy renderer, native then
 pure JavaScript; none means the challenge is refused (fail closed). The
 server records which method serves each key (`entry.effective`), and
@@ -246,6 +249,7 @@ serve sign-in at all.
 |:---|:---|:---|:---|
 | Source | the host's `config.js` (untracked by upstream git) | `git pull`, `npm ci`, rebuilds; the systemd drop-in `50-captcha-plus.conf` restores a missing `config.js` before every start (`manage-host.js ensure`) | the host would not call the extension at sign-in or `config.js` was replaced (no start); CAPTCHA Plus does not answer after the start (`manage-host.js verify` fails the start) |
 | Docker | four bind mounts in the deployment's own Compose file, between marker comments (`scripts/manager/compose_registration.py`) | every recreation from that file (panel rebuild and image update, `docker compose up`), restarts; on root hosts the agent's guard restores the lines and recreates a container that lacks the mounts | the image would not call the extension (no start); on root hosts the guard stops a container in which CAPTCHA Plus does not answer |
+| `docker run` container | the same mounts, added by recreating the container from its own `docker inspect` definition (`scripts/manager/standalone.py`); a root-only record next to them stands in for the Compose file | restarts, reboots; on hosts administered as root the agent's guard adds the mounts to a container that was run again by hand, keeping its new definition | the same as for Compose |
 
 Both generated `config.js` files run `host-guard.js` first: it checks, in the
 host's own files, the code paths through which the host loads the login
@@ -272,7 +276,7 @@ original file is backed up, and uninstall restores it when it is unchanged.
 
 | Area | Tested |
 |:---|:---|
-| Electerm Web host | 6.3.6 (`0ea3040`, oldest supported) and `f9bca38` (native Settings menu, upstream PR #43); official Docker image `zxdong262/electerm-web:6.3.6` |
+| Electerm Web host | 6.3.6 (`0ea3040`, oldest supported), `f9bca38` (native Settings menu, upstream PR #43), 6.6.6 (`5785b2c`) and 6.8.9 (`006a58b`); official Docker images 6.3.6 and 6.8.6 ([versions and digests](compatibility.md#tested-electerm-web-versions)) |
 | Runtime | Node.js 24; Java 21 for the embedded Tianai service |
 | Architectures | amd64 and arm64 (GitHub-hosted runners) |
 | Privilege and proxy | Debian 12 with sudo.ws; Ubuntu 26.04 with sudo-rs 0.2.13; BT/aaPanel directory layout with Nginx 1.26, on Debian 12 (sudo.ws) and on Ubuntu 26.04 (sudo-rs) |

@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """Fixed root-owned Nginx helper, protocol 2. No user-supplied paths, commands or domains.
 
-check, status, apply, rollback and commit run through the deployment user's
+check, status, inspect, apply, rollback and commit run through the deployment user's
 fixed sudo rule. revoke is not in that rule: only the administrator's own
 sudo can run it. Every Nginx parse (nginx -T, nginx -t) is preceded by a
 check of the whole include tree, so no file a non-root user can write is
@@ -25,7 +25,7 @@ import time
 
 PROTOCOL=2
 MAX_SITES=16
-OPERATIONS=('check','status','apply','rollback','commit','revoke')
+OPERATIONS=('check','status','inspect','apply','rollback','commit','revoke')
 HOME=Path(__file__).resolve().parent
 sys.dont_write_bytecode=True
 sys.path.insert(0,str(HOME))
@@ -39,8 +39,8 @@ def failed(code):
 try:
     import proxy_config
     from proxy_config import (DOMAIN_RE,TOKEN_RE,PRIVATE_DIR,ConfigError,include_closure,verify_dump,nginx_paths,
-                              locate_route,config_layout,private_header,include_line,root_owned,require,
-                              process,unit_processes,select_master,master_options,panel_master,runs_file)
+                              config_layout,private_header,include_line,root_owned,require,
+                              process,unit_processes,select_master,master_options,daemon_master,runs_file,analyze_route)
     if proxy_config.PROTOCOL!=PROTOCOL:raise ImportError('protocol')
 except ImportError:
     # Files from different releases: refuse until the administrator re-authorizes.
@@ -80,6 +80,12 @@ def atomic(path,data,mode=0o600,gid=0):
     finally:
         Path(name).unlink(missing_ok=True)
 
+def fixed(value):
+    """A planned path: absolute, no links, root-owned; a site deleted since is simply absent."""
+    path=Path(value)
+    require(path.is_absolute() and path.resolve()==path,'Invalid fixed path')
+    if path.exists():root_owned(path)
+
 def load_plan():
     with fail_as('helper-plan-invalid'):
         root_owned(HOME);root_owned(Path(__file__).resolve())
@@ -91,60 +97,64 @@ def load_plan():
         require(set(p) in (keys,keys|{'sites'}),'Invalid plan')
         require(DOMAIN_RE.fullmatch(p['domain']) and type(p['port']) is int and 1<=p['port']<=65535 and TOKEN_RE.fullmatch(p['token']),'Invalid plan')
         require(re.fullmatch(r'[a-f0-9]{16}',p['identity']) and HOME.name==p['identity'],'Invalid helper identity')
-        for key in ('nginx','config'):
-            path=Path(p[key]);require(path.is_absolute() and path.resolve()==path,'Invalid fixed path');root_owned(path)
+        fixed(p['nginx']);fixed(p['config'])
         if 'sites' in p:
             # Every HTTPS site of one deployment: the first is the plan's own
-            # domain and site; domains are distinct, sites fixed root paths.
+            # domain and site; pairs are distinct, sites fixed root paths.
             listed=p['sites']
             require(type(listed) is list and 1<=len(listed)<=MAX_SITES and listed[0]==[p['domain'],p['config']],'Invalid plan')
             require(all(type(s) is list and len(s)==2 and all(type(v) is str for v in s) and DOMAIN_RE.fullmatch(s[0]) for s in listed),'Invalid plan')
-            require(len({s[0] for s in listed})==len(listed),'Invalid plan')
-            for _,config in listed:
-                path=Path(config);require(path.is_absolute() and path.resolve()==path,'Invalid fixed path');root_owned(path)
+            require(len({tuple(s) for s in listed})==len(listed),'Invalid plan')
+            for _,config in listed:fixed(config)
         return p
 
 def sites(p):
-    """[(domain, site file)] the plan protects, its own domain first.
+    """[(domain, [site files])] the plan protects, its own domain first.
 
-    Plans from protocol 2 releases before v0.11.0 name one site.
+    A domain has more than one file when a server block per address serves
+    it. Plans from protocol 2 releases before v0.11.0 name one site.
     """
-    return [tuple(s) for s in p.get('sites') or [[p['domain'],p['config']]]]
+    grouped={}
+    for domain,config in p.get('sites') or [[p['domain'],p['config']]]:grouped.setdefault(domain,[]).append(config)
+    return list(grouped.items())
 
 def include_path(p):
     return PRIVATE_DIR/(p['identity']+'.conf')
 
 def verify_nginx(p):
-    """(pid, process, 'main', 'unit' or 'panel') of the verified master of nginx.service.
+    """(pid, process, 'main', 'unit' or 'daemon') of the verified, running Nginx master.
 
-    Only the known active service; no arbitrary service names. A native unit
-    names its master as MainPID; a unit that runs an init script (the
-    BT/aaPanel arrangement) has none, and its master is the only root Nginx
-    master in the unit's control group. When the panel restarted Nginx
-    itself, that master runs outside the unit and is identified by the
-    evidence proxy_config.panel_master checks instead. Either way the
-    master must run the planned binary, the very file, with its compiled
-    prefix and configuration.
+    nginx.service goes first: a native unit names its master as MainPID; a
+    unit that runs an init script (the BT/aaPanel arrangement) has none, and
+    its master is the only root Nginx master in the unit's control group. A
+    master no such unit holds (restarted by the panel, started by hand, or
+    run by another unit) is identified by proxy_config.daemon_master. Either
+    way it must run the planned binary, the very file.
     """
     with fail_as('nginx-unavailable'):
-        invoke('/usr/bin/systemctl','is-active','--quiet','nginx.service')
-        show=dict(line.split('=',1) for line in invoke('/usr/bin/systemctl','show','nginx.service','-p','MainPID','-p','ControlGroup','-p','ExecStart').decode().splitlines() if '=' in line)
-        pid=show.get('MainPID','')
-        require(pid.isdecimal(),'Unexpected main PID')
-        prefix,conf=nginx_paths(invoke(p['nginx'],'-V',output='stderr').decode('utf-8','surrogateescape'))
-        members=set() if int(pid)>0 else unit_processes(show.get('ControlGroup',''))
+        show={}
+        try:invoke('/usr/bin/systemctl','is-active','--quiet','nginx.service')
+        except (OSError,subprocess.SubprocessError):pass
+        else:
+            show=dict(line.split('=',1) for line in invoke('/usr/bin/systemctl','show','nginx.service','-p','MainPID','-p','ControlGroup').decode().splitlines() if '=' in line)
+            require(show.get('MainPID','').isdecimal(),'Unexpected main PID')
+        pid=int(show.get('MainPID') or 0)
         try:
-            master,found,how=select_master(int(pid),members)
+            require(bool(show),'nginx.service is not running')
+            master,found,how=select_master(pid,set() if pid>0 else unit_processes(show.get('ControlGroup','')))
+            if not runs_file(master,p['nginx']) and pid==0:raise ConfigError('Another Nginx')
         except ConfigError:
-            if int(pid)!=0:raise
-            master,found,how=panel_master(p['nginx'],prefix,conf)
-        if how=='main':
-            require(not re.search(r'(?<!\S)-(?:c|p)(?:\s|[^\s;])',show.get('ExecStart','')),'Custom Nginx start options')
+            if pid!=0:raise
+            master,found,how=daemon_master(p['nginx'])
         require(Path('/proc/'+str(master)+'/exe').resolve()==Path(p['nginx']) and runs_file(master,p['nginx']),'Active Nginx binary mismatch')
-        master_options(found['title'],prefix,conf)
         again=process(master)
         require(again is not None and again['start']==found['start'],'Nginx master changed during inspection')
         return master,found,how
+
+def configuration(p,found):
+    """(prefix, main configuration, start options) of the verified master."""
+    with fail_as('nginx-unavailable'):
+        return master_options(found['title'],*nginx_paths(invoke(p['nginx'],'-V',output='stderr').decode('utf-8','surrogateescape')))
 
 def workers(master):
     pids=set()
@@ -154,45 +164,54 @@ def workers(master):
             if found and found['ppid']==master:pids.add(int(entry.name))
     return pids
 
-def signal_reload(master,found):
-    """Reload a master systemd does not name, as `nginx -s reload` would.
+def reload_master(master,found,how):
+    """Reload the verified master and wait until the new configuration answers.
 
-    Sends SIGHUP to the verified master only (no init script runs), then
-    waits for the new worker processes Nginx starts once it has loaded the
-    new configuration; without them the reload is treated as failed.
+    A unit that names its master is reloaded by systemd; any other verified
+    master gets SIGHUP, as `nginx -s reload` would send (no init script
+    runs). Both return before Nginx has acted. It then starts new workers,
+    without which the reload is treated as failed, and only afterwards tells
+    the old ones to stop accepting connections: until then a visitor, or the
+    end-to-end check, can still get the old configuration.
     """
     before=workers(master)
     again=process(master)
     require(again is not None and again['start']==found['start'],'Nginx master changed')
-    os.kill(master,signal.SIGHUP)
+    if how=='main':invoke('/usr/bin/systemctl','reload','nginx.service')
+    else:os.kill(master,signal.SIGHUP)
     for _ in range(150):
         time.sleep(0.1)
-        if workers(master)-before:return
-    raise Failure('nginx-unavailable')
+        if workers(master)-before:break
+    else:raise Failure('nginx-unavailable')
+    for _ in range(50):
+        if not any(accepting(pid) for pid in workers(master)&before):return
+        time.sleep(0.1)
 
-def nginx_tree(p):
-    """The verified include closure, read before Nginx itself parses anything."""
-    with fail_as('nginx-unavailable'):
-        prefix,conf=nginx_paths(invoke(p['nginx'],'-V',output='stderr').decode('utf-8','surrogateescape'))
+def accepting(pid):
+    """An old worker that has not been told to stop yet (its title says so)."""
+    found=process(pid)
+    return found is not None and b'shutting down' not in found['title']
+
+def nginx_tree(p,found=None):
+    """({name: bytes}, start options): the verified include closure, read before Nginx itself parses anything."""
+    prefix,conf,options=configuration(p,found or verify_nginx(p)[1])
     with fail_as('nginx-tree-untrusted'):
-        return include_closure(conf,prefix)
+        return include_closure(conf,prefix),options
 
 def dumped_tree(p):
-    files=nginx_tree(p)
+    files,options=nginx_tree(p)
     with fail_as('nginx-test-failed'):
-        dump=invoke(p['nginx'],'-T')
+        dump=invoke(p['nginx'],*options,'-T')
     with fail_as('nginx-tree-untrusted'):
         verify_dump(dump,files)
     return {name:data.decode('utf-8','surrogateescape') for name,data in files.items()}
 
 def reload_nginx(p):
-    nginx_tree(p)
+    master,found,how=verify_nginx(p)
+    _,options=nginx_tree(p,found)
     with fail_as('nginx-test-failed'):
-        invoke(p['nginx'],'-t')
-    with fail_as('nginx-unavailable'):
-        master,found,how=verify_nginx(p)
-        if how=='main':invoke('/usr/bin/systemctl','reload','nginx.service')
-        else:signal_reload(master,found)
+        invoke(p['nginx'],*options,'-t')
+    with fail_as('nginx-unavailable'):reload_master(master,found,how)
 
 def prepare_dir():
     with fail_as('nginx-tree-untrusted'):
@@ -207,8 +226,8 @@ def site_path(p,config=None):
     return config
 
 def site_files(p):
-    """The distinct site files of the plan, in plan order, each checked."""
-    return [site_path(p,c) for c in dict.fromkeys(c for _,c in sites(p))]
+    """The distinct site files of the plan that still exist, in plan order, each checked."""
+    return [site_path(p,c) for c in dict.fromkeys(c for _,configs in sites(p) for c in configs) if Path(c).exists()]
 
 def strip(text,line):
     """text without every exact copy of line, and where each was (in the stripped text)."""
@@ -268,50 +287,91 @@ def rollback(p):
     for _,entry,_ in changed:backup_of(entry).unlink(missing_ok=True)
     return True
 
-def apply(p):
-    """Put the private proof in every planned site, or verify it is there.
+def survey(p):
+    """The running configuration without the proof, and where the proof is and belongs.
 
-    The proof's exact include line is first taken out of every site file;
-    what remains must be the sites as they would be without the repair, and
-    each planned domain must still resolve, strictly, to its planned file.
-    The proof then goes after each route's proxy_pass. Lines already in
-    place stay; one anywhere else means the sites were edited.
+    The proof's exact include line is taken out of every file; what remains
+    is the sites as they would be without the repair. Returns {'files' (as
+    loaded), 'plain' (without the line), 'present' ({file: offsets of the
+    line}), 'stray' (the proof's path in any other form)}.
     """
-    if (HOME/'pending.json').exists():raise Failure('repair-pending')
-    verify_nginx(p)
-    prepare_dir()
-    inc=include_path(p)
-    if inc.is_symlink():raise Failure('nginx-tree-untrusted')
     # Verify the whole include tree, then the running config it produces,
     # never an arbitrary path supplied by the caller.
     files=dumped_tree(p)
+    inc=include_path(p);line=include_line(inc)
+    plain,present={},{}
+    for name,text in files.items():
+        plain[name],positions=strip(text,line)
+        if positions:present[name]=positions
+    return {'files':files,'plain':plain,'present':present,
+            'stray':any(str(inc) in text for name,text in plain.items() if Path(name)!=inc)}
+
+def inspect(p):
+    """What the end-to-end check and the console need to know, per domain; changes nothing.
+
+    'proof' says whether the private proof is in every route of the domain
+    now ('active'), nowhere ('missing') or only in some places ('partial');
+    a route the strict checks refuse is named by its fixed code instead.
+    'ignored' lists server blocks for the same name that Nginx ignores.
+    Only the plan's own domains and where Nginx has them are printed.
+    """
+    seen=survey(p)
+    out=[]
+    for domain,_ in sites(p):
+        try:route=analyze_route(seen['plain'],domain,p['port'])
+        except ConfigError as exc:
+            out.append({'domain':domain,'refused':exc.code or 'nginx-site-changed'})
+            continue
+        held=[offset in seen['present'].get(name,()) for name,offset in route['routes']]
+        out.append({'domain':domain,'proof':'active' if all(held) and include_path(p).exists() else 'partial' if any(held) else 'missing','ignored':route['ignored'],**route['target']})
+    return {'protocol':PROTOCOL,'pending':(HOME/'pending.json').exists(),'sites':out}
+
+def apply(p):
+    """Put the private proof in every planned site, or verify it is there.
+
+    Without the proof's own lines each planned domain must still resolve,
+    strictly, to its planned files. The proof then goes after each route's
+    proxy_pass. Lines already in place stay; one anywhere else means the
+    sites were edited.
+
+    Domains are judged one by one: one that was removed, or whose route can
+    no longer be proved safely, loses only its own proof and does not keep
+    the others from theirs. inspect says which; if none is left, the first
+    refusal is the answer.
+    """
+    if (HOME/'pending.json').exists():raise Failure('repair-pending')
+    prepare_dir()
+    inc=include_path(p)
+    if inc.is_symlink():raise Failure('nginx-tree-untrusted')
+    seen=survey(p)
+    files,stripped,present=seen['files'],seen['plain'],seen['present']
     line=include_line(inc)
     configs=site_files(p)
     with fail_as('nginx-site-changed'):
         if inc.exists():require(inc.read_text()==private_header(p['token']),'Existing proof differs')
-        stripped,present={},{}
-        for name,text in files.items():
-            plain,positions=strip(text,line)
-            stripped[name]=plain
-            if positions:
-                require(Path(name).resolve() in configs,'Proof in an unplanned file')
-                present[name]=positions
+        require(all(Path(name).resolve() in configs for name in present),'Proof in an unplanned file')
         # Our include may appear only as the exact lines removed above.
-        require(not any(str(inc) in text for name,text in stripped.items() if Path(name)!=inc),'Existing proof is not active; manual repair required')
+        require(not seen['stray'],'Existing proof is not active; manual repair required')
         wanted={}
-        for domain,config in sites(p):
+        refusals=[]
+        for domain,planned in sites(p):
             # The location may be in a file the vhost includes (BT/aaPanel
             # proxy/<site>/*.conf); the offset is within that file's text.
-            name,offset=locate_route(stripped,domain,p['port'])
-            _,selected=config_layout(stripped,name)
-            require(selected==Path(config),'Authorized site changed')
-            wanted.setdefault(name,set()).add(offset)
+            try:routes=analyze_route(stripped,domain,p['port'])['routes']
+            except ConfigError as exc:
+                refusals.append(exc)
+                continue
+            # In another file than the administrator authorized.
+            require(all(str(config_layout(stripped,name)[1]) in planned for name,_ in routes),'Authorized site changed')
+            for name,offset in routes:wanted.setdefault(name,set()).add(offset)
+        if not wanted:raise refusals[0]
         for name,positions in present.items():
-            require(set(positions)<=wanted.get(name,set()) and len(positions)==len(set(positions)),'Existing proof is not where the route needs it')
+            require(refusals or (set(positions)<=wanted.get(name,set()) and len(positions)==len(set(positions))),'Existing proof is not where the route needs it')
         if inc.exists() and str(inc) not in files and present:raise Failure('nginx-site-changed')
         changes=[]
-        for name,offsets in wanted.items():
-            if set(present.get(name,()))==offsets:continue
+        for name in dict.fromkeys((*wanted,*present)):
+            offsets=wanted.get(name,set())
+            if sorted(present.get(name,()))==sorted(offsets):continue
             config=Path(name).resolve()
             old=config.read_bytes()
             require(old.decode('utf-8','surrogateescape')==files[name],'Site changed during inspection')
@@ -412,11 +472,13 @@ def main():
     with lock:
         try:acquire(lock)
         except OSError as exc:raise Failure('helper-busy') from exc
-        if action=='check':
-            verify_nginx(p);nginx_tree(p)
+        if action=='check':nginx_tree(p)
         elif action=='status':
             # Fixed fields only: no paths, domains or proof values.
             print(json.dumps({'protocol':PROTOCOL,'pending':(HOME/'pending.json').exists()}))
+            return
+        elif action=='inspect':
+            print(json.dumps(inspect(p)))
             return
         elif action=='apply':apply(p)
         elif action=='rollback':rollback(p)

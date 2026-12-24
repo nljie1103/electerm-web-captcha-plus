@@ -1,4 +1,4 @@
-# Where CAPTCHA Plus and Tianai are supported
+# What is supported: deployments, host versions and Tianai
 
 [中文](compatibility.zh-CN.md)
 
@@ -118,3 +118,28 @@ another Compose file: it reports the conflict in its journal and on the console 
 | Tianai shows `integrity_failed` or `permission_denied` | Run the installer's update. It replaces the bundled runtime from its pinned, checksummed archive; it does not change permissions in place. |
 | Tianai shows `runtime_missing` after a move | The runtime was skipped in the protected location. Run the installer's update at the new location. |
 | You want to use a system Java instead of the bundled one | Set `TIANAI_ALLOW_SYSTEM_JAVA=1` in the host's environment. Its origin and integrity are then your responsibility. |
+
+## Tested Electerm Web versions
+
+| Version | Source | Used for |
+|:---|:---|:---|
+| 6.8.9 | Source [`006a58b`](https://github.com/electerm/electerm-web/commit/006a58b662011c45e80cf17dfdd17be6cf27d534) | The newest source tested: unit, browser, source installation and reverse proxy integration tests |
+| 6.8.6 | Official image `zxdong262/electerm-web:6.8.6` | The newest official image tested: Compose, root host agent and `docker run` integration tests; the tag a new deployment gets |
+| 6.6.6 | Source `5785b2c` | Unit tests |
+| `f9bca38` | Source (upstream PR #43, native Settings menu) | Unit tests and the other integration tests |
+| 6.3.6 | Source `0ea3040`, official image `6.3.6` | The oldest supported: unit tests, Compose installation and upgrade |
+
+The tests pin the 6.8.6 image by digest: index `sha256:60c3ec0436accf0c7fb8997761f9df63396e8843c81a6540864bc82866ac45fd`, AMD64 `sha256:376d0c93be9a5ba61a44ae3f9dea48a865b58f487169200646295ab6f30a203c`, ARM64 `sha256:c80b8bee1b06a1d417ed036cac8a2f6489f0958444068fd22abf745a5b622758`. These come from the official image as pulled on 2026-12-24; the version was checked inside the container.
+
+Between 6.6.6 and 6.8.9 upstream did not change its login sessions (`browser-auth.js`) or its extension interface (`extensions.js`). It split its frontend by manifest, added downloads to the login page and changed session features, none of which affects this extension. The installer and online updates **never** upgrade Electerm Web itself: an existing deployment keeps its own image or source.
+
+## Deployments and the reverse proxy
+
+| | Source (systemd) | Docker Compose | Container from `docker run` |
+|:---|:---|:---|:---|
+| Ordinary Linux | Supported | Supported | Supported |
+| BaoTa | Supported | Supported | Supported |
+| aaPanel | Supported | Supported | Supported |
+| Reverse proxy IP repair (console and terminal) | Supported | Supported (administered as root) | Supported (administered as root) |
+
+These are tested in disposable environments with real systemd, sudo, Nginx and Docker, on AMD64 and ARM64. BaoTa and aaPanel are represented by their directory layout, Nginx build and init script; **the panel application itself is not run**, and no physical ARM64 device was used. Requirements and limits are in [Reverse proxy IP repair](install.md#reverse-proxy-ip-repair).

@@ -1,7 +1,9 @@
 import { isIP } from 'node:net'
-import { probeError, probeHttp, probeSignal, UNAVAILABLE } from './errors.js'
+import { EXPIRED, MISCONFIGURED, probeError, probeHttp, probeSignal, RATE_LIMITED, UNAVAILABLE } from './errors.js'
+import { parseHostnames } from './hostnames.js'
 import { vendorRequest } from './vendor-http.js'
 
+const keyErrors = ['invalid-input-secret', 'missing-input-secret', 'sitekey-secret-mismatch', 'invalid-sitekey', 'not-using-dummy-passcode']
 const siteverify = 'https://api.hcaptcha.com/siteverify'
 
 export function createHCaptcha(env, request = vendorRequest) {
@@ -11,6 +13,7 @@ export function createHCaptcha(env, request = vendorRequest) {
     || /^[123]0000000-ffff-ffff-ffff-00000000000[123]$/.test(sitekey)
     || typeof secret !== 'string' || secret.length < 20 || secret.length > 256
     || /[^A-Za-z0-9_-]/.test(secret) || /^(?:0x)?0+$/.test(secret)) throw new TypeError('Invalid hCaptcha configuration')
+  parseHostnames(env.HCAPTCHA_HOSTNAME)
   return Object.freeze({
     publicConfig: { provider: 'hcaptcha', sitekey },
     warm: () => request.warm?.(siteverify),
@@ -28,10 +31,13 @@ export function createHCaptcha(env, request = vendorRequest) {
         if (http) return http
         if (!response.ok) return { result: 'inconclusive', code: 'http-' + response.status }
         const errors = (await response.json())?.['error-codes'] || []
-        if (errors.some(e => ['invalid-input-secret', 'missing-input-secret', 'sitekey-secret-mismatch', 'invalid-sitekey'].includes(e))) return { result: 'config', code: 'keys' }
+        if (errors.some(e => keyErrors.includes(e))) return { result: 'config', code: 'keys' }
         return errors.includes('invalid-input-response') ? { result: 'ok' } : { result: 'inconclusive', code: 'unexpected-answer' }
       } catch (e) { return probeError(e) }
     },
+    // hCaptcha returns a hostname too, but documents it as derived from the
+    // browser and not fit for authentication; which hostnames may use the
+    // site key is decided by its own domain allowlist.
     async verify(proof, ip, _challengeId, diagnose = () => {}) {
       if (!proof || typeof proof !== 'object' || Array.isArray(proof)
         || Object.keys(proof).length !== 1 || !Object.hasOwn(proof, 'token')
@@ -46,10 +52,16 @@ export function createHCaptcha(env, request = vendorRequest) {
           signal: AbortSignal.timeout(8000)
         })
         if (!response.ok) {
-          if (response.status === 429 || response.status >= 500) diagnose(UNAVAILABLE)
+          if (response.status === 429) diagnose(RATE_LIMITED)
+          else if (response.status >= 500) diagnose(UNAVAILABLE)
           return false
         }
-        return (await response.json())?.success === true
+        const result = await response.json()
+        if (result?.success === true) return true
+        const errors = Array.isArray(result?.['error-codes']) ? result['error-codes'] : []
+        if (errors.some(e => keyErrors.includes(e))) diagnose(MISCONFIGURED)
+        else if (errors.some(e => ['expired-input-response', 'already-seen-response', 'invalid-or-already-seen-response'].includes(e))) diagnose(EXPIRED)
+        return false
       } catch {
         diagnose(UNAVAILABLE)
         return false

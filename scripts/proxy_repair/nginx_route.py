@@ -1,19 +1,14 @@
 """Find the Nginx site that proxies the public hostname to the host."""
 
-import re
+import os
 import subprocess
+import time
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import proxy_config
 from manager import common, lang
 
-from . import repair_plan
-
-
-class RepairSkipped(Exception):
-    """The administrator chose not to authorize web repair now."""
-
+from . import repair_plan, root_helper
 
 # Chinese wording of proxy_config's refusals (the English is the exception text).
 REFUSALS = {
@@ -38,16 +33,12 @@ REFUSALS = {
         '从本站点的作用域中移除该指令，或手动配置代理证明',
     ),
     'proxy-protocol-socket': (
-        '本站点的 HTTPS 监听端口通过 PROXY protocol 接收连接',
-        '让站点使用不带 proxy_protocol 的监听端口，或手动配置代理证明（自动检查连接时不发送 PROXY 头）',
+        '本站点的 HTTPS 监听端口通过 PROXY protocol 接收连接，但没有使用其中的访客地址',
+        '在本站点中加入 real_ip_header proxy_protocol;，并用 set_real_ip_from 指定负载均衡器的确切地址',
     ),
     'nested-block': (
         '代理 location 中的嵌套块可能改变转发的请求头',
         '把它移出 location /，或手动配置代理证明',
-    ),
-    'location-include': (
-        '代理 location 引入了其他文件',
-        '把引入的指令直接写进该 location，或手动配置代理证明',
     ),
     'headers-inherited': (
         '代理 location 继承上级的请求头；在其中添加请求头会终止这种继承',
@@ -61,9 +52,29 @@ REFUSALS = {
         '代理 location 已经设置了代理证明请求头',
         '删除手动添加的 X-Electerm-* 行，或保留手动配置',
     ),
+    'location-include': (
+        '代理 location 引入的文件不在运行中的配置里',
+        '修正该 include，或把其中的指令直接写进 location',
+    ),
     'route-ambiguous': (
-        '无法唯一确定该域名转发到本服务的 location /',
-        '让该站点只保留一个转发到后端的 HTTPS location /',
+        '该 server 块中有多个 location / 转发到本服务',
+        '让该站点只保留一个 location /',
+    ),
+    'route-shadowed': (
+        'Nginx 忽略了这个 server 块：在同一地址和端口上，前面已有相同的 server_name',
+        '访客到达的是前一个 server 块，而不是转发到本服务的这个。请从不应使用该域名的 server_name 中删除它（“>”前为生效位置，后为被忽略位置），然后重新运行',
+    ),
+    'route-regex': (
+        '只有正则表达式 server_name 可能匹配该域名',
+        '把该域名直接写入转发到本服务的 HTTPS server 块的 server_name',
+    ),
+    'route-ipv6-only': (
+        '该站点只监听 IPv6，无法完成端到端检查',
+        '在该 server 块中加入 IPv4 监听（listen 443 ssl;）',
+    ),
+    'tree-untrusted': (
+        'Nginx 配置文件或其目录可被非 root 用户修改',
+        'Nginx 以 root 读取此文件，因此只允许 root 修改：执行 sudo chown root <路径> && sudo chmod go-w <路径>',
     ),
     'route-missing': (
         '没有找到该域名转发到本服务的 HTTPS location /',
@@ -128,14 +139,16 @@ def route(files, domain, port):
 
 
 def nginx_master():
-    """(pid, how) of the running nginx.service master, as the root helper selects it.
+    """(pid, how) of the running Nginx master, as the root helper selects it.
 
-    A native unit names its master as MainPID; a unit systemd generates from
-    an init script (BT/aaPanel) has none, and its master is the only root
-    Nginx master in the unit's control group (proxy_config.select_master).
+    nginx.service goes first: a native unit names its master as MainPID; a
+    unit systemd generates from an init script (BT/aaPanel) has none, and its
+    master is the only root Nginx master in the unit's control group
+    (proxy_config.select_master). Otherwise the one root Nginx daemon on
+    this host, whoever started it (daemon_candidate).
     """
     if subprocess.run(['systemctl', 'is-active', '--quiet', 'nginx.service']).returncode:
-        raise common.InstallError('no active nginx.service')
+        return daemon_candidate(common.InstallError('nginx.service is not running'))
     show = dict(
         line.split('=', 1)
         for line in common.run(
@@ -162,59 +175,66 @@ def nginx_master():
     except proxy_config.ConfigError as exc:
         if int(pid) != 0:
             raise common.InstallError(str(exc)) from None
-        return panel_candidate(exc)
+        return daemon_candidate(exc)
     return master, how
 
 
-def read_exe(pid):
-    """/proc/<pid>/exe of a root process, read with the administrator's sudo (None if gone)."""
+def read_link(pid, name):
+    """A link in /proc/<pid> of a root process, read with the administrator's sudo (None if gone)."""
     try:
         return common.run(
-            'sudo', 'readlink', '-e', '--', '/proc/' + str(pid) + '/exe', capture=True
-        ).strip()
+            'sudo', 'readlink', '-e' if name == 'exe' else '-n', '--', f'/proc/{pid}/{name}',
+            capture=True,
+        ).strip()  # fmt: skip
     except subprocess.CalledProcessError:
         return None
 
 
-def panel_candidate(reason, proc=Path('/proc')):
-    """(pid, 'panel') of a BT/aaPanel master the panel restarted outside nginx.service.
+def daemon_candidate(reason, proc=Path('/proc')):
+    """(pid, 'daemon') of an Nginx master that nginx.service does not hold.
 
     What the deployment user can see: one root Nginx master daemon (parent
-    PID 1) whose executable is the panel's binary. The root helper repeats
-    the whole identification as root (the very file, namespaces, compiled
-    configuration, ownership) before it acts; this only finds the site.
+    PID 1) in this mount namespace. The root helper repeats the whole
+    identification as root (the very file, namespaces, ownership) before it
+    acts; this only finds the site. Nginx in a container is told apart, since
+    no repair on the host can manage it.
     """
-    masters = []
+    masters, contained = [], 0
     for entry in proc.iterdir():
         if not entry.name.isdecimal():
             continue
         found = proxy_config.process(int(entry.name), proc)
-        if (
-            found
-            and found['root']
-            and found['ppid'] == 1
-            and found['title'].startswith(proxy_config.MASTER_TITLE)
-            and read_exe(entry.name) == str(proxy_config.PANEL_BINARY)
-        ):
+        if not (found and found['root'] and found['title'].startswith(proxy_config.MASTER_TITLE)):
+            continue
+        same = read_link(entry.name, 'ns/mnt') == os.readlink(proc / 'self' / 'ns' / 'mnt')
+        if same and found['ppid'] == 1:
             masters.append(int(entry.name))
-    if len(masters) != 1:
+        elif not same:
+            contained += 1
+    if len(masters) == 1:
+        return masters[0], 'daemon'
+    if masters:
         raise common.InstallError(
-            str(reason)
-            if not masters
-            else 'nginx.service holds no Nginx master and more than one BT/aaPanel master is running'
+            'more than one Nginx is running on this host outside nginx.service', 'nginx-unavailable'
         ) from None
-    return masters[0], 'panel'
+    raise common.InstallError(
+        'Nginx runs in a container or another mount namespace, which this repair cannot manage; add the proxy proof to its '
+        'configuration by hand (docs/install.md, manual reverse proxy)'
+        if contained
+        else str(reason) + ', and no other Nginx is running on this host',
+        'nginx-unavailable',
+    ) from None
 
 
-def nginx_binary():
-    """Binary of the running nginx.service master.
+def running_nginx():
+    """(binary, start options) of the running master.
 
     /proc/<pid>/exe of a root process is unreadable to the deployment user
     (Path.resolve would silently return the link itself), so it is read with
     the administrator's sudo, exactly as the root helper later checks it.
     """
     pid, _ = nginx_master()
-    binary = read_exe(pid)
+    binary = read_link(pid, 'exe')
     common.require(
         binary is not None,
         'cannot identify the running Nginx binary; reload Nginx after a package upgrade',
@@ -224,99 +244,68 @@ def nginx_binary():
     )
     nginx = Path(binary)
     proxy_config.root_owned(nginx)
-    return nginx
+    found = proxy_config.process(pid)
+    options = proxy_config.master_options(found['title'], '/', '/')[2] if found else []
+    return nginx, options
 
 
-def origin_hostname(env):
-    """Hostname of a canonical https:// PUBLIC_ORIGIN, else None."""
-    origin = env.get('PUBLIC_ORIGIN') or ''
-    parts = urlsplit(origin)
-    host = (parts.hostname or '').lower()
-    if (
-        parts.scheme == 'https'
-        and parts.port is None
-        and origin == 'https://' + host
-        and proxy_config.DOMAIN_RE.fullmatch(host)
-    ):
-        return host
-    return None
-
-
-def tls_proxy_hostnames(files, port):
-    """Exact hostnames of TLS server blocks whose location / proxies to the backend.
-
-    Only proposes candidates; locate_route() still validates the chosen one
-    strictly. Files this parser cannot read are skipped here.
-    """
-    backend = ([f'http://127.0.0.1:{port}'], [f'http://127.0.0.1:{port}/'])
-    hosts = set()
-    for text in files.values():
-        if 'server_name' not in text:
-            continue
-        try:
-            nodes = proxy_config.tree(text)
-        except ValueError:
-            continue
-        for server in proxy_config.walk(nodes):
-            if server['args'] != ['server'] or server['children'] is None:
-                continue
-            if not any(
-                len(d['args']) >= 3
-                and re.fullmatch(r'(?:.*:)?443', d['args'][1])
-                and 'ssl' in d['args'][2:]
-                for d in proxy_config.directives(server, 'listen')
-            ):
-                continue
-            try:
-                locations = proxy_config.server_locations(files, server)
-            except ValueError:
-                continue
-            if not any(
-                location['args'] in (['location', '/'], ['location', '^~', '/'])
-                and any(
-                    p['args'][1:] in backend
-                    for p in proxy_config.directives(location, 'proxy_pass')
-                )
-                for _, location in locations
-            ):
-                continue
-            hosts.update(
-                name.lower()
-                for d in proxy_config.directives(server, 'server_name')
-                for name in d['args'][1:]
-                if proxy_config.DOMAIN_RE.fullmatch(name.lower())
-            )
-    return sorted(hosts)
-
-
-def choose_hostname(reader, writer, hosts):
-    """Kept for callers of earlier releases; a deployment is never chosen by domain."""
-    raise RepairSkipped()
+def loaded_files(nginx, options=()):
+    """{file: text} of the running configuration. Nginx's own warnings (about
+    any site on this host) are not part of the answer and are not printed."""
+    result = subprocess.run(
+        common.root_command(['sudo', str(nginx), *options, '-T']), capture_output=True, text=True
+    )
+    if result.returncode:
+        # The first lines name the file and the error; -T prints no secrets there.
+        reason = [line for line in result.stderr.splitlines() if '[emerg]' in line][:3]
+        raise common.InstallError(
+            'nginx -T failed; correct the Nginx configuration first\n' + '\n'.join(reason),
+            'nginx-test-failed',
+        )
+    return proxy_config.split_dump(result.stdout)
 
 
 MAX_SITES = 16
 
 
-def detect_sites(env, port, domain=None):
+def without_proof(files, helper):
+    """The configuration as it is without this deployment's own repair.
+
+    Line numbers stay the same. Anything else that sets the proof headers,
+    another deployment's include for example, is still found and refused.
+    """
+    include = proxy_config.PRIVATE_DIR / (helper.parent.name + '.conf')
+    line = proxy_config.include_line(include)
+    return {
+        name: text.replace(line, '\n' * line.count('\n'))
+        for name, text in files.items()
+        if name != str(include)
+    }
+
+
+def detect_sites(env, port, domain=None, helper=None):
     """Every HTTPS site in front of one deployment, judged one by one.
 
-    Returns {'sites': [{'domain', 'config', 'real_ip'}], 'source', 'nginx',
-    'layout', 'skipped': [(domain, reason)]}. All hostnames whose
+    Returns {'sites': [{'domain', 'config', 'configs', 'real_ip', 'target',
+    'ignored'}], 'source', 'nginx', 'layout', 'skipped': [(domain, reason)]}. All hostnames whose
     location / proxies to the deployment's port belong to that one
     deployment: they are repaired together, never offered as separate
     choices. --domain names one site; a PUBLIC_ORIGIN keeps sign-in to its
     own hostname, so the others are listed as skipped with the reason. A
     hostname whose route fails the strict checks is skipped with the
-    refusal and left unchanged; at least one must pass.
+    refusal and left unchanged; at least one must pass. helper: that of a
+    deployment with a plan, whose sites may already carry its proof.
     """
-    nginx = nginx_binary()
-    files = proxy_config.split_dump(common.run('sudo', nginx, '-T', capture=True))
-    hosts = tls_proxy_hostnames(files, port)
+    nginx, options = running_nginx()
+    files = loaded_files(nginx, options)
+    if helper:
+        files = without_proof(files, helper)
+    hosts = proxy_config.candidate_hostnames(files, port)
     skipped = []
     if domain:
         names, source = [domain], '--domain'
-    elif origin_hostname(env):
-        names, source = [origin_hostname(env)], 'PUBLIC_ORIGIN'
+    elif repair_plan.origin_hostname(env):
+        names, source = [repair_plan.origin_hostname(env)], 'PUBLIC_ORIGIN'
         skipped = [
             (h, 'PUBLIC_ORIGIN names ' + names[0] + ' / PUBLIC_ORIGIN 指定了 ' + names[0])
             for h in hosts
@@ -333,7 +322,8 @@ def detect_sites(env, port, domain=None):
         try:
             repair_plan.verify_domain(name, env)
             found = route(files, name, port)
-            site_layout, config = proxy_config.config_layout(files, found['name'])
+            configs = [proxy_config.config_layout(files, name)[1] for name, _ in found['routes']]
+            site_layout = proxy_config.config_layout(files, found['name'])[0]
         except (common.InstallError, ValueError) as exc:
             # One explicit or PUBLIC_ORIGIN site: its refusal is the answer.
             if len(names) == 1:
@@ -342,7 +332,14 @@ def detect_sites(env, port, domain=None):
             skipped.append((name, str(exc)))
             continue
         layout = layout or site_layout
-        sites.append({'domain': name, 'config': config, 'real_ip': found['real_ip']})
+        sites.append(
+            {
+                'domain': name,
+                'config': configs[0],
+                'configs': list(dict.fromkeys(configs)),
+                **{k: found[k] for k in ('real_ip', 'target', 'ignored')},
+            }
+        )
     if not sites:
         raise first_error
     for name in files:
@@ -359,59 +356,186 @@ def detect_sites(env, port, domain=None):
     }
 
 
-def detect_route(env, port, domain=None, choose=None):
-    """The first site of detect_sites: (domain, source, nginx, config, layout, real_ip)."""
-    found = detect_sites(env, port, domain)
-    site = found['sites'][0]
-    return (
-        site['domain'],
-        found['source'],
-        found['nginx'],
-        site['config'],
-        found['layout'],
-        site['real_ip'],
+def planned_sites(env, port, domain, helper):
+    """detect_sites for a deployment that already has a repair plan.
+
+    --domain can limit a new plan, never shrink one: the other sites carry
+    the proof already. The domain asked for must be among the sites.
+    """
+    found = detect_sites(env, port, helper=helper)
+    common.require(
+        not domain or domain in [s['domain'] for s in found['sites']],
+        dict(found['skipped']).get(domain) or f'{domain} does not proxy to this service over HTTPS',
     )
+    return found
 
 
-def proof_check(domain):
+def site_pairs(found):
+    """[[domain, site file]] for a helper plan, one per file."""
+    return [[s['domain'], str(config)] for s in found['sites'] for config in s['configs']]
+
+
+# curl exit codes: 6, 7 and 45 no connection; 51 and 60 an untrusted certificate.
+CONNECT_ERRORS = (6, 7, 45)
+CERTIFICATE_ERRORS = (51, 60)
+# How long Nginx may take to put a new configuration into effect.
+RELOAD_SECONDS = 5
+# What releases before v0.14.1 assumed for every site.
+DEFAULT_TARGET = {'address': '127.0.0.1', 'port': 443, 'proxy_protocol': False}
+# Sent with every proof request: headers any client could send to the origin.
+FORGED = {
+    'X-Electerm-Client-IP': '203.0.113.254',
+    'X-Electerm-Proxy-Token': 'invalid-probe',
+    'X-Forwarded-For': '203.0.113.253',
+    'X-Real-IP': '203.0.113.252',
+    'CF-Connecting-IP': '203.0.113.251',
+    'True-Client-IP': '203.0.113.250',
+}
+
+
+class ProofFailed(common.InstallError):
+    """The end-to-end check of one domain failed; .domain says which."""
+
+    def __init__(self, domain, message, code='proxy-proof-failed'):
+        super().__init__(f'{domain}: {message}', code)
+        self.domain = domain
+
+
+def request(domain, target, path, source='127.0.0.2', headers=()):
+    """(HTTP status, certificate trusted) of a real HTTPS request to the site, on this host.
+
+    A certificate this host does not trust, as with a CDN's origin
+    certificate, does not stop the check: the connection never leaves the
+    host, and whether browsers accept it is not what is being checked.
+    """
+    port = target['port']
+    command = ['curl', '--silent', '--show-error', '--max-time', '10', '--noproxy', '*']
+    command += ['--http1.1', '--interface', source, '--output', '/dev/null']
+    command += ['--write-out', '%{http_code}']
+    command += ['--resolve', f'{domain}:{port}:{target["address"]}']
+    if target.get('proxy_protocol'):
+        command.append('--haproxy-protocol')
+    for name, value in dict(headers).items():
+        command += ['--header', f'{name}: {value}']
+    command.append(f'https://{domain}{"" if port == 443 else ":" + str(port)}{path}')
+    trusted = True
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode in CERTIFICATE_ERRORS:
+        trusted = False
+        result = subprocess.run([*command, '--insecure'], capture_output=True, text=True)
+    status = result.stdout.strip()
+    # A status means the site answered, whatever ended the transfer.
+    if status in ('', '000') or not status.isdecimal():
+        raise ProofFailed(
+            domain,
+            result.stderr.strip()[:200],
+            'proof-connect-failed'
+            if result.returncode in CONNECT_ERRORS
+            else 'proof-timeout'
+            if result.returncode == 28
+            else 'proof-tls-failed',
+        )
+    return int(status), trusted
+
+
+def proof_check(domain, target=None):
     """The real HTTPS route must overwrite forged headers with the private proof.
 
     Sent from 127.0.0.2, an address analyze_route never lets real-IP
-    restoration trust, with forged proof and forwarding headers: the console
-    answers 204 only for the authenticated proof naming 127.0.0.2.
+    restoration trust: the console answers 204 only for the authenticated
+    proof naming exactly that visitor, so the same request from 127.0.0.3
+    must not get it. target is where Nginx listens for the domain
+    (analyze_route). Returns whether this host trusts the certificate.
+
+    The helper of an earlier release returns while Nginx is still changing
+    to the new configuration, so a missing proof is asked for again briefly.
     """
-    result = common.run(
-        'curl',
-        '--silent',
-        '--show-error',
-        '--fail',
-        '--max-time',
-        '10',
-        '--noproxy',
-        '*',
-        '--interface',
-        '127.0.0.2',
-        '--resolve',
-        domain + ':443:127.0.0.1',
-        '--header',
-        'X-Electerm-Client-IP: 203.0.113.254',
-        '--header',
-        'X-Electerm-Proxy-Token: invalid-probe',
-        # Forwarding headers a client could send directly to the origin; the
-        # route must not let them change the address the console sees.
-        '--header',
-        'X-Forwarded-For: 203.0.113.253',
-        '--header',
-        'X-Real-IP: 203.0.113.252',
-        '--header',
-        'CF-Connecting-IP: 203.0.113.251',
-        '--header',
-        'True-Client-IP: 203.0.113.250',
-        '--output',
-        '/dev/null',
-        '--write-out',
-        '%{http_code}',
-        'https://' + domain + '/captcha-settings/proxy-check',
-        capture=True,
-    )
-    common.require(result.strip() == '204', 'HTTPS proxy proof check failed')
+    target = target or DEFAULT_TARGET
+    path = '/captcha-settings/proxy-check'
+    deadline = time.monotonic() + RELOAD_SECONDS
+    while True:
+        status, trusted = request(domain, target, path, headers=FORGED)
+        if status == 204 or time.monotonic() >= deadline:
+            break
+        time.sleep(0.5)
+    if status != 204:
+        raise ProofFailed(domain, f'the HTTPS route does not carry the proxy proof (HTTP {status})')
+    other, _ = request(domain, target, path, source='127.0.0.3', headers=FORGED)
+    if other == 204:
+        raise ProofFailed(domain, 'two visitors were given the same address')
+    return trusted
+
+
+UPGRADE = {
+    'Connection': 'Upgrade',
+    'Upgrade': 'websocket',
+    'Sec-WebSocket-Version': '13',
+    'Sec-WebSocket-Key': 'Y2FwdGNoYS1wbHVzLXByb2JlIQ==',
+}
+
+
+def behaviour(domain, target):
+    """What visitors get from the site, whatever the proof does: the page and
+    a WebSocket request without a session (refused by the host itself only
+    when the upgrade reaches it). None when the site does not answer."""
+    try:
+        return tuple(
+            request(domain, target, path, headers=headers)[0]
+            for path, headers in (
+                ('/', {}),
+                ('/terminals/0', {**UPGRADE, 'Origin': 'https://' + domain}),
+            )
+        )
+    except common.InstallError:
+        return None
+
+
+def survey_domains(domains, helper, admin=False):
+    """Before a repair: where each domain is served and how it behaves now.
+
+    Returns {domain: {'target', 'before', 'refused'}}; the helper of an
+    earlier release cannot say, and gets what those releases assumed.
+    """
+    seen = {s['domain']: s for s in root_helper.helper_inspect(helper, admin)}
+    out = {}
+    for domain in domains:
+        site = seen.get(domain, DEFAULT_TARGET)
+        refused = site.get('refused')
+        out[domain] = {
+            'target': None if refused else site,
+            'refused': refused,
+            'before': None if refused else behaviour(domain, site),
+        }
+    return out
+
+
+def verify_domains(sites):
+    """Prove every domain the helper could prepare, end to end.
+
+    sites comes from survey_domains. One failure is the repair's failure, so
+    that it is rolled back; a domain the helper refused is left as it was
+    and named. Returns {'verified': [...], 'untrusted': [certificates this
+    host does not trust], 'refused': [(domain, code)], 'ignored': [(domain,
+    'file:line' of a server block for the same name that Nginx ignores)]}.
+    """
+    out = {'verified': [], 'untrusted': [], 'refused': [], 'ignored': []}
+    for domain, site in sites.items():
+        if site['refused']:
+            out['refused'].append((domain, site['refused']))
+            continue
+        try:
+            trusted = proof_check(domain, site['target'])
+            after = behaviour(domain, site['target'])
+            if site['before'] and after != site['before']:
+                raise ProofFailed(
+                    domain,
+                    f'the site answers differently since the change ({site["before"]} before, {after} after)',
+                )
+        except ProofFailed as exc:
+            print('Repair check failed:', exc, flush=True)
+            raise
+        out['verified'].append(domain)
+        out['ignored'] += [(domain, place) for place in site['target'].get('ignored', ())]
+        if not trusted:
+            out['untrusted'].append(domain)
+    return out

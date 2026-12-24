@@ -1,4 +1,6 @@
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -35,7 +37,6 @@ class ProxyRepairTests(unittest.TestCase):
 
     def test_rejects_ambiguous_or_advanced_proxy_topologies(self):
         for text in (
-            VHOST + VHOST,
             VHOST.replace('listen 443 ssl', 'listen 80'),
             VHOST.replace('127.0.0.1', '0.0.0.0'),
             VHOST.replace('proxy_set_header Host $host;', 'include headers.conf;'),
@@ -99,25 +100,26 @@ class ProxyRepairTests(unittest.TestCase):
                 )
                 self.assertEqual(p.locate_route(files, 'electerm.example', 5577)[0], site)
 
-    def test_layout_rejects_unrelated_path_and_symlink_escape(self):
+    def test_any_path_is_accepted_only_when_root_alone_can_change_it(self):
+        # A custom Nginx, and a panel vhost from another place, are layouts too.
         with patch('proxy_config.root_owned'):
-            for main, site in [
-                ('/www/server/nginx/conf/nginx.conf', '/tmp/electerm.conf'),
-                ('/etc/nginx/nginx.conf', '/www/server/panel/vhost/nginx/electerm.conf'),
-                ('/opt/nginx/conf/nginx.conf', '/opt/nginx/conf/electerm.conf'),
-                (
-                    '/www/server/nginx/conf/nginx.conf',
-                    '/www/server/panel/vhost/nginx-other/electerm.conf',
-                ),
+            for main, site, layout in [
+                ('/opt/nginx/conf/nginx.conf', '/opt/nginx/conf/electerm.conf', 'custom'),
+                ('/etc/nginx/nginx.conf', '/srv/sites/electerm.conf', 'system'),
             ]:
-                with self.subTest(site=site), self.assertRaises((common.InstallError, ValueError)):
-                    p.config_layout({main: 'http {}', site: VHOST}, site)
-            site = '/www/server/panel/vhost/nginx/electerm.conf'
-            main = '/www/server/nginx/conf/nginx.conf'
-            with patch.object(
-                Path,
-                'resolve',
-                lambda path: Path('/tmp/escape.conf') if str(path) == site else path,
-            ):
-                with self.assertRaises((common.InstallError, ValueError)):
-                    p.config_layout({main: 'http {}', site: VHOST}, site)
+                self.assertEqual(
+                    p.config_layout({main: 'http {}', site: VHOST}, site), (layout, Path(site))
+                )
+        with tempfile.TemporaryDirectory() as work:
+            # Under /tmp, which anyone can write; owned by nobody but us.
+            real = Path(work).resolve() / 'electerm.conf'
+            real.write_text(VHOST)
+            link = Path(work).resolve() / 'link.conf'
+            link.symlink_to(real)
+            for site in (str(real), str(link)):
+                with self.subTest(site=site), patch('proxy_config.TRUSTED_UID', os.getuid()):
+                    with self.assertRaises(ValueError) as caught:
+                        p.config_layout({'/etc/hostname': 'http {}', site: VHOST}, site)
+                    self.assertEqual(caught.exception.code, 'nginx-tree-untrusted')
+        with self.assertRaises(ValueError):
+            p.config_layout({'/etc/nginx/nginx.conf': 'http {}'}, '/etc/nginx/other')

@@ -224,21 +224,30 @@ def describe_tianai(plan, state, destination=None):
 
 def docker(args, plan):
     """Plan the extension part of a Docker Compose run; returns (compose file, service, installed)."""
-    from . import compose_registration, docker_install
+    from . import compose_registration, docker_install, standalone
 
     path, _, name, _ = docker_install.compose_base(args)
     home = path.parent / ('.captcha-plus-' + name)
     destination = home / 'extension'
     installed = installed_version(destination)
     registered, _ = compose_registration.status(path, home)
-    plan.note('detected', f'Docker Compose: {path} · service {name}')
+    alone = path.parent.name if standalone.is_record(path) else None
+    plan.note(
+        'detected',
+        f'独立容器 / Standalone container: {alone}'
+        if alone
+        else f'Docker Compose: {path} · service {name}',
+    )
     if args.action == 'uninstall':
         common.require(installed, 'No installer-managed extension to remove.')
         plan.need(
             'extension',
             {'compose': str(path), 'service': name, 'version': None},
             'remove',
-            f'从 {path} 删除 CAPTCHA Plus 挂载（文件未被改动时恢复为安装前的备份）；扩展数据保留 / '
+            f'从容器 {alone} 移除 CAPTCHA Plus 挂载，其余配置不变；扩展数据保留 / '
+            f'remove the CAPTCHA Plus mounts from container {alone}, keeping everything else; its data is kept'
+            if alone
+            else f'从 {path} 删除 CAPTCHA Plus 挂载（文件未被改动时恢复为安装前的备份）；扩展数据保留 / '
             f'remove the CAPTCHA Plus mounts from {path} (restoring the pre-install backup when the file is unchanged); its data is kept',
         )
         plan.note('restart', f'{name}: 重建容器一次 / container recreated once')
@@ -261,7 +270,15 @@ def docker(args, plan):
         'upgrade' if installed else 'install',
         f'CAPTCHA Plus {version} → {destination}',
     )
-    if registered == 'absent':
+    if alone:
+        plan.note(
+            'install' if registered == 'absent' else 'preserve',
+            f'容器 {alone} 按原有配置重建并加入 CAPTCHA Plus 挂载：名称、镜像、环境变量、数据卷、网络、端口和重启策略均不变，'
+            f'新容器正常运行后才删除旧容器 / container {alone} is recreated as it is, with the CAPTCHA Plus mounts: '
+            'same name, image, environment, volumes, networks, ports and restart policy; the old container is '
+            f'removed only once the new one runs (record: {path})',
+        )
+    elif registered == 'absent':
         plan.note(
             'install',
             f'在 {path} 的服务 {name} 中加入 CAPTCHA Plus 挂载（标记注释之间，其余内容不变，先备份）：'
@@ -278,7 +295,9 @@ def docker(args, plan):
         )
     plan.note(
         'preserve',
-        "服务数据卷与 Compose 文件其余内容 / the service's data volume and the rest of the Compose file",
+        "服务数据卷与 Compose 文件其余内容 / the service's data volume and the rest of the Compose file"
+        if not alone
+        else "容器的数据卷 / the container's volumes",
     )
     describe_tianai(plan, tianai_state(destination, args.tianai), destination)
     plan.note('restart', f'{name}: 重建容器一次 / container recreated once')

@@ -51,8 +51,6 @@ def dump(site=SITE):
 class LegacyDetectionTests(unittest.TestCase):
     def detect(self, site=SITE, env=ENV, proof=None, domain=None):
         def run(*args, capture=False, **kw):
-            if args[:2] == ('sudo', Path('/usr/sbin/nginx')):
-                return dump(site)
             if args[:2] == ('sudo', 'cat'):
                 return pc.private_header(TOKEN) if proof is None else proof
             raise AssertionError(args)
@@ -65,7 +63,9 @@ class LegacyDetectionTests(unittest.TestCase):
                 raise PermissionError(13, 'Permission denied')
 
         with patch.object(
-            nginx_route, 'nginx_binary', return_value=Path('/usr/sbin/nginx')
+            nginx_route, 'running_nginx', return_value=(Path('/usr/sbin/nginx'), [])
+        ), patch.object(
+            nginx_route, 'loaded_files', return_value=pc.split_dump(dump(site))
         ), patch.object(common, 'run', side_effect=run), patch.object(
             proxy_config, 'root_owned', side_effect=owned
         ), patch('proxy_config.root_owned'):

@@ -14,7 +14,7 @@ import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import common, compose_registration, deploy, docker_host, host_compat
+from . import common, compose_registration, deploy, docker_host, host_compat, standalone
 
 MOUNT = compose_registration.MOUNT
 DOCKER_HOST = host_compat.CONTAINER_HOST
@@ -24,7 +24,10 @@ LEGACY_OVERRIDE = 'compose.override.json'
 
 
 def compose_base(args):
-    if args.compose_file:
+    if getattr(args, 'container', None):
+        common.require(not args.compose_file, 'Use either --container or --compose-file')
+        path = standalone.record_path(args.container)
+    elif args.compose_file:
         path = Path(args.compose_file).expanduser().resolve()
     else:
         candidates = [
@@ -44,19 +47,17 @@ def compose_base(args):
             len(candidates) == 1, 'Cannot uniquely detect a Compose file. Specify --compose-file.'
         )
         path = candidates[0].resolve()
-    common.require(path.is_file(), 'Compose file not found.')
-    cmd = ['docker', 'compose', '-f', str(path)]
-    if args.project_name:
-        cmd += ['-p', args.project_name]
+    common.require(standalone.exists(path), 'Compose file or container not found.')
+    if standalone.is_record(path):
+        common.require(os.geteuid() == 0, 'Manage a standalone container as root')
+        standalone.preflight(path)
+    cmd = standalone.command(path, args.project_name)
     config = json.loads(common.run(*cmd, 'config', '--format', 'json', capture=True))
     services = config.get('services', {})
     eligible = [
         name
         for name, s in services.items()
-        if re.fullmatch(
-            r'(?:docker\.io/)?zxdong262/electerm-web(?::[^@ ]+|@sha256:[a-f0-9]+)?',
-            s.get('image', ''),
-        )
+        if host_compat.OFFICIAL_IMAGE.fullmatch(s.get('image', ''))
     ]
     name = args.service
     if not name:
@@ -188,7 +189,15 @@ def docker_preflight(cmd, name, service, path, home):
     common.require(len(ids) <= 1, 'Multiple replicas are not supported.')
     image = service['image']
     prior = None
-    if ids:
+    if standalone.is_record(path):
+        # The container is the definition: nothing to compare it with. The
+        # image is the one it runs, whatever its tag means by now.
+        common.require(ids, 'No container to manage')
+        prior = 'standalone'
+        image = common.run(
+            'docker', 'inspect', '--format', '{{.Image}}', ids[0], capture=True
+        ).strip()
+    elif ids:
         # Refuse adoption when the existing container was launched with other
         # Compose files; we cannot reconstruct their environment or mounts.
         files = (
@@ -352,11 +361,16 @@ def docker(args):
     common.require(not home.is_symlink(), 'Refusing symlink installer paths.')
     if args.action == 'status':
         return docker_locked(args, path, cmd, name, service, home)
+    if standalone.is_record(path):
+        home.mkdir(mode=0o755, parents=True, exist_ok=True)
     with common.operation_lock(home / 'install.lock', common.GUARD_WAIT_SECONDS):
         return docker_locked(args, path, cmd, name, service, home)
 
 
 def docker_locked(args, path, cmd, name, service, home):
+    if args.action != 'status' and standalone.is_record(path):
+        standalone.recover(path.parent.name)
+        standalone.save(path, standalone.load(path))
     destination = home / 'extension'
     override = home / LEGACY_OVERRIDE
     common.require(
@@ -413,7 +427,8 @@ def docker_locked(args, path, cmd, name, service, home):
     if registered == 'absent':
         compose_registration.writable(path)
         try:
-            compose_registration.locate(path.read_bytes().decode(), name)
+            if not standalone.is_record(path):
+                compose_registration.locate(path.read_bytes().decode(), name)
         except compose_registration.Unsupported as exc:
             raise common.InstallError(
                 str(exc) + '. ' + manual_registration(path, name, home, queue)
@@ -480,6 +495,13 @@ def docker_locked(args, path, cmd, name, service, home):
     if backup:
         print('Previous extension retained at:', backup)
     deploy.prune_extension_backups(destination, keep)
+    if standalone.is_record(path):
+        print(
+            'CAPTCHA Plus is part of container',
+            path.parent.name + '; to change its options or image, run it again with docker run:',
+            'the host agent adds CAPTCHA Plus to the new container.',
+        )
+        return
     print(
         'CAPTCHA Plus is registered in',
         path,

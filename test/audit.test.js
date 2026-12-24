@@ -79,3 +79,18 @@ test('failed sign-ins in one turn are all recorded after it', async (t) => {
   assert.equal(failures.length, 5)
   assert.ok(failures.every(e => e.revision === 0 && Number.isSafeInteger(e.at)))
 })
+
+test('a settings directory Docker created for the mount point below it becomes private; one with content does not', async (t) => {
+  const { chmodSync, mkdirSync, statSync, writeFileSync } = await import('node:fs')
+  const base = await temporary(t)
+  const fresh = join(base, 'fresh')
+  mkdirSync(join(fresh, 'online-update'), { recursive: true })
+  chmodSync(fresh, 0o755)
+  openSecurityStore(fresh).close()
+  assert.equal(statSync(fresh).mode & 0o777, 0o700)
+  const used = join(base, 'used')
+  mkdirSync(used)
+  writeFileSync(join(used, 'settings.key'), Buffer.alloc(32), { mode: 0o600 })
+  chmodSync(used, 0o755)
+  assert.throws(() => openSecurityStore(used), /private/)
+})

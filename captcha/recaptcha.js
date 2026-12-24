@@ -1,23 +1,22 @@
 import { isIP } from 'node:net'
 import { probeError, probeHttp, probeSignal } from './errors.js'
+import { validHostnames } from './hostnames.js'
 import { vendorRequest } from './vendor-http.js'
 
 const api = 'https://recaptchaenterprise.googleapis.com'
 
 const action = 'LOGIN'
 const key = value => typeof value === 'string' && value.length >= 20 && value.length <= 128 && !/[^A-Za-z0-9_-]/.test(value)
-const hostnameValid = host => typeof host === 'string' && host.length <= 253
-  && host.split('.').every(label => label.length > 0 && label.length <= 63 && !/[^a-z0-9-]/.test(label) && !label.startsWith('-') && !label.endsWith('-'))
 export function createRecaptcha(env, request = vendorRequest) {
   const project = env.RECAPTCHA_PROJECT_ID
   const sitekey = env.RECAPTCHA_SITE_KEY
   const apiKey = env.RECAPTCHA_API_KEY
-  const hostname = env.RECAPTCHA_HOSTNAME
+  const hostnames = validHostnames(env.RECAPTCHA_HOSTNAME)
   const threshold = env.RECAPTCHA_MIN_SCORE || '0.5'
   if (typeof project !== 'string' || project.length < 6 || project.length > 30
     || !/^[a-z][a-z0-9-]*[a-z0-9]$/.test(project) || /[^a-z0-9-]/.test(project)
     || !key(sitekey) || sitekey === '6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI'
-    || !key(apiKey) || !hostnameValid(hostname)
+    || !key(apiKey) || !hostnames.length
     || typeof threshold !== 'string' || !/^(?:0\.[1-9]|1(?:\.0)?)$/.test(threshold)
     || /[^0-9.]/.test(threshold)) throw new TypeError('Invalid reCAPTCHA configuration')
   return Object.freeze({
@@ -44,7 +43,7 @@ export function createRecaptcha(env, request = vendorRequest) {
         return result?.tokenProperties?.valid === false ? { result: 'ok' } : { result: 'inconclusive', code: 'unexpected-answer' }
       } catch (e) { return probeError(e) }
     },
-    async verify(proof, ip, _challengeId, diagnose = () => {}) {
+    async verify(proof, ip, _challengeId, diagnose = () => {}, { hostname, confirm } = {}) {
       const reject = (reason) => {
         console.warn('[reCAPTCHA] assessment rejected:', reason)
         diagnose('recaptcha-' + reason)
@@ -70,11 +69,15 @@ export function createRecaptcha(env, request = vendorRequest) {
         const result = await response.json()
         const score = result?.riskAnalysis?.score
         let reason
-        if (result?.tokenProperties?.valid !== true) reason = 'token-invalid'
-        else if (result.tokenProperties.hostname !== hostname) reason = 'hostname-mismatch'
-        else if (result.tokenProperties.action !== undefined && result.tokenProperties.action !== '' && result.tokenProperties.action !== action) reason = 'action-mismatch'
+        const token = result?.tokenProperties
+        // Documented invalidReason values; any other is only "invalid".
+        if (token?.valid !== true) reason = ['EXPIRED', 'DUPE'].includes(token?.invalidReason) ? 'token-expired' : 'token-invalid'
+        else if (!hostnames.includes(token.hostname) || (hostname !== undefined && token.hostname !== hostname)) reason = 'hostname-mismatch'
+        else if (token.action !== undefined && token.action !== '' && token.action !== action) reason = 'action-mismatch'
         else if (!(typeof score === 'number' && Number.isFinite(score) && score >= Number(threshold) && score <= 1)) reason = 'risk-score-rejected'
-        return reason ? reject(reason) : true
+        if (reason) return reject(reason)
+        confirm?.(token.hostname)
+        return true
       } catch {
         console.warn('[reCAPTCHA] assessment network or response error')
         return reject('service-unavailable')

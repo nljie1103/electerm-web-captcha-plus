@@ -32,7 +32,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import common
+from . import common, standalone
 
 DATA = '/home/electerm/data'
 SETTINGS = DATA + '/captcha-plus'
@@ -194,10 +194,6 @@ def save_capabilities(home, caps):
     ensure_agent_dir(home)
     data = {'version': 1, 'update': caps.get('update'), 'repair': caps.get('repair')}
     atomic_private(capabilities_file(home), json.dumps(data, sort_keys=True))
-
-
-def any_capability(caps):
-    return bool(caps.get('update') or caps.get('repair'))
 
 
 GRANT_KEYS = {
@@ -369,8 +365,17 @@ def _real(path):
 
 def compose_identity(info):
     """The Compose project, files and working directory the container was
-    created from, as its labels record them (Docker keeps no other record)."""
+    created from, as its labels record them (Docker keeps no other record).
+    A standalone container is its own project; the file is its record."""
     labels = (info.get('Config') or {}).get('Labels') or {}
+    record = labels.get(standalone.LABEL)
+    if record and not labels.get(CONFIG_LABEL):
+        return {
+            'project': standalone.project((info.get('Name') or '').lstrip('/')),
+            'service': standalone.SERVICE,
+            'configFiles': [record],
+            'workingDir': None,
+        }
     files = [f for f in (labels.get(CONFIG_LABEL) or '').split(',') if f]
     return {
         'project': labels.get('com.docker.compose.project'),
@@ -384,6 +389,9 @@ def ownership(info, compose):
     """'own' when the container was created from this Compose file, 'foreign'
     when from another one (a copy elsewhere, a stale or a second deployment of
     the same project name), 'unknown' when its labels name no file."""
+    if standalone.is_record(compose):
+        # Known by its name: run again by hand, it is still this deployment.
+        return 'own' if info.get('Name') == '/' + Path(compose).parent.name else 'foreign'
     files = compose_identity(info)['configFiles']
     if not files:
         return 'unknown'
@@ -500,19 +508,43 @@ def published_port(info, container_port):
     return int(port)
 
 
-def gateway(info):
-    """(network, gateway): the address every published-port connection comes from."""
+def default_gateway(routes):
+    """The IPv4 default gateway in a /proc/net/route table, or None."""
+    for line in routes.splitlines()[1:]:
+        fields = line.split()
+        if (
+            len(fields) > 2
+            and fields[1] == '00000000'
+            and re.fullmatch(r'[0-9A-Fa-f]{8}', fields[2])
+        ):
+            # Little-endian hexadecimal, as the kernel prints it.
+            return '.'.join(str(int(fields[2][i : i + 2], 16)) for i in (6, 4, 2, 0))
+    return None
+
+
+def gateway(info, routes=None):
+    """(network, gateway): the address every published-port connection comes from.
+
+    Docker publishes ports on the network that also holds the container's
+    default route. With several networks, routes() (the container's
+    /proc/net/route) says which one that is.
+    """
     networks = (info.get('NetworkSettings') or {}).get('Networks') or {}
-    common.require(
-        len(networks) == 1,
-        'Proxy repair supports a container attached to exactly one Docker network',
-    )
-    ((name, net),) = networks.items()
-    address = net.get('Gateway') or ''
-    common.require(
-        re.fullmatch(r'(?:\d{1,3}\.){3}\d{1,3}', address) and address not in ('0.0.0.0',),
-        'The container network has no IPv4 gateway',
-    )
+    known = {
+        name: net.get('Gateway')
+        for name, net in networks.items()
+        if re.fullmatch(r'(?:\d{1,3}\.){3}\d{1,3}', net.get('Gateway') or '')
+        and net.get('Gateway') != '0.0.0.0'
+    }
+    common.require(known, 'The container network has no IPv4 gateway')
+    if len(networks) > 1:
+        default = default_gateway(routes()) if routes else None
+        known = {name: address for name, address in known.items() if address == default}
+        common.require(
+            len(known) == 1,
+            'The container is attached to several Docker networks and its default gateway is on none of them',
+        )
+    ((name, address),) = known.items()
     return name, address
 
 
@@ -534,7 +566,8 @@ class Deployment:
         self.project = project
         self.home = home_for(self.compose, service)
         self.destination = self.home / 'extension'
-        self.cmd = ['docker', 'compose', '-f', str(self.compose), '-p', project]
+        self.standalone = standalone.is_record(self.compose)
+        self.cmd = standalone.command(self.compose, project)
 
     def installer_args(self):
         return [
@@ -557,19 +590,23 @@ class Deployment:
     def container(self):
         """The service's one container (running or not) without parsing the
         Compose file, or None."""
+        if self.standalone:
+            return standalone.live(self.compose.parent.name)
         ids = common.run(
-            'docker',
-            'ps',
-            '-a',
-            '-q',
-            '--no-trunc',
+            'docker', 'ps', '-a', '-q', '--no-trunc', *self.filters(), capture=True
+        ).split()
+        return inspect(ids[0]) if len(ids) == 1 else None
+
+    def filters(self):
+        """docker ps/events filters that select this deployment's container."""
+        if self.standalone:
+            return ['--filter', 'container=' + self.compose.parent.name]
+        return [
             '--filter',
             'label=com.docker.compose.project=' + self.project,
             '--filter',
             'label=com.docker.compose.service=' + self.service,
-            capture=True,
-        ).split()
-        return inspect(ids[0]) if len(ids) == 1 else None
+        ]
 
     def registration(self):
         """'extension', 'base' (recreated without the extension), 'partial' or 'missing'."""

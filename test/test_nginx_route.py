@@ -7,10 +7,11 @@ documentation addresses, Cloudflare's published ranges).
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import proxy_config as pc
-from proxy_repair import nginx_route
+from proxy_repair import nginx_route, repair_plan
 
 MAIN = '/www/server/nginx/conf/nginx.conf'
 VHOSTS = '/www/server/panel/vhost/nginx'
@@ -278,6 +279,7 @@ class RouteTests(unittest.TestCase):
 
     def test_existing_strict_checks_still_apply(self):
         for proxy in (
+            # An include of a file Nginx did not load.
             PROXY_TEXT.replace('proxy_http_version 1.1;', 'include extra.conf;'),
             PROXY_TEXT.replace('proxy_http_version 1.1;', 'location /x { }'),
             PROXY_TEXT.replace(
@@ -290,6 +292,158 @@ class RouteTests(unittest.TestCase):
                     pc.analyze_route(layout(proxy=proxy), 'electerm.example.com', 5577)
         with self.assertRaises(pc.ConfigError):
             pc.analyze_route(layout(), 'missing.example.com', 5577)
+
+
+def server(name, body='', listen='443 ssl', port=5577, headers='proxy_set_header Host $host;'):
+    return (
+        f'server {{ listen {listen}; server_name {name}; {body}\n'
+        f'location / {{ proxy_pass http://127.0.0.1:{port}; {headers} }} }}\n'
+    )
+
+
+def nginx(*sites, http='', **more):
+    """/etc/nginx with one file per site, loaded in this order."""
+    files = {'/etc/nginx/nginx.conf': 'http { ' + http + ' include conf.d/*.conf; }\n'}
+    files.update({f'/etc/nginx/conf.d/{i:02}.conf': text for i, text in enumerate(sites)})
+    files.update(more.get('files', {}))
+    return files
+
+
+class EffectiveConfigurationTests(unittest.TestCase):
+    """The server block Nginx itself would use, not merely one that names the domain."""
+
+    domain = 'login.example.com'
+
+    def route(self, *sites, domain=None, **kwargs):
+        return pc.analyze_route(nginx(*sites, **kwargs), domain or self.domain, 5577)
+
+    def test_unrelated_conflicts_do_not_matter_and_an_ignored_duplicate_is_only_named(self):
+        shop = 'server { listen 443 ssl; server_name shop.example; return 204; }\n'
+        found = self.route(shop, shop, server(self.domain), server(self.domain))
+        self.assertEqual(found['name'], '/etc/nginx/conf.d/02.conf')
+        self.assertEqual(found['ignored'], ['/etc/nginx/conf.d/03.conf:1'])
+
+    def test_a_domain_nginx_serves_from_another_site_is_refused_with_both_places(self):
+        first = '\n' + server('other.example ' + self.domain, port=9000)
+        with self.assertRaises(pc.ConfigError) as caught:
+            self.route(first, server(self.domain))
+        exc = caught.exception
+        self.assertEqual((exc.code, exc.detail['kind']), ('nginx-route-shadowed', 'route-shadowed'))
+        text = nginx_route.describe(exc, 'zh') + nginx_route.describe(exc, 'en')
+        for part in ('/etc/nginx/conf.d/00.conf:2', '/etc/nginx/conf.d/01.conf:1', self.domain):
+            self.assertIn(part, text)
+        # The reverse order is no conflict for this site: Nginx uses it.
+        self.assertEqual(
+            self.route(server(self.domain), first)['name'], '/etc/nginx/conf.d/00.conf'
+        )
+
+    def test_names_are_matched_as_nginx_does(self):
+        wild, exact = server('*.example.com'), server(self.domain, port=9000)
+        with self.assertRaises(pc.ConfigError):
+            self.route(wild, exact)
+        for name in ('*.example.com', '.example.com', 'login.example.*', '*.com .example.com'):
+            self.assertTrue(self.route(server(name)), name)
+        with self.assertRaises(pc.ConfigError):
+            self.route(server('*.com'), server('*.example.com', port=9000))
+        # A regular expression could match before the default server.
+        with self.assertRaises(pc.ConfigError) as caught:
+            self.route(server('_', listen='443 ssl default_server'), server('~^login', port=1))
+        self.assertEqual(caught.exception.detail['kind'], 'route-regex')
+
+    def test_a_catch_all_counts_a_default_site_of_another_name_does_not(self):
+        self.assertTrue(self.route(server('_')))
+        self.assertTrue(
+            self.route(
+                server('named.example', port=1), server('_', listen='443 ssl default_server')
+            )
+        )
+        with self.assertRaises(pc.ConfigError):
+            self.route(server('named.example'))
+        with self.assertRaises(pc.ConfigError):
+            self.route(server('named.example', port=1), server('_'))
+
+    def test_the_check_goes_where_nginx_listens_for_the_domain(self):
+        local = 'server { listen 127.0.0.1:443 ssl; server_name local.example; return 418; }\n'
+        for listen, address, port in (
+            ('443 ssl', '127.0.0.3', 443),
+            ('192.0.2.5:443 ssl', '192.0.2.5', 443),
+            ('8443 ssl', '127.0.0.1', 8443),
+        ):
+            with self.subTest(listen=listen):
+                target = self.route(local, server(self.domain, listen=listen))['target']
+                self.assertEqual((target['address'], target['port']), (address, port))
+        with self.assertRaises(pc.ConfigError) as caught:
+            self.route(server(self.domain, listen='[::]:443 ssl'))
+        self.assertEqual(caught.exception.detail['kind'], 'route-ipv6-only')
+        both = server(self.domain, 'listen [::]:443 ssl; listen 443 quic;')
+        self.assertEqual(self.route(both)['target']['address'], '127.0.0.1')
+
+    def test_one_server_block_per_address_is_two_routes_of_one_domain(self):
+        found = self.route(
+            server(self.domain, listen='192.0.2.5:443 ssl'),
+            server(self.domain, listen='192.0.2.6:443 ssl'),
+        )
+        self.assertEqual([name[-7:] for name, _ in found['routes']], ['00.conf', '01.conf'])
+
+    def test_tls_belongs_to_the_socket(self):
+        # ssl set by another site on the same socket, or by the older directive.
+        self.assertTrue(self.route(server('x.example', port=1), server(self.domain, listen='443')))
+        self.assertTrue(self.route(server(self.domain, 'ssl on;', listen='443')))
+        with self.assertRaises(pc.ConfigError):
+            self.route(server(self.domain, listen='443'))
+
+    def test_upstreams_localhost_and_included_headers(self):
+        up = 'upstream app { server 127.0.0.1:5577 max_fails=0; keepalive 8; }'
+        site = server(self.domain).replace('http://127.0.0.1:5577', 'http://app')
+        self.assertTrue(self.route(site, http=up))
+        for other in ('server 192.0.2.9:80;', 'server 127.0.0.1:1;'):
+            with self.assertRaises(pc.ConfigError):
+                self.route(site, http=up.replace('keepalive 8;', other))
+        self.assertTrue(self.route(server(self.domain).replace('127.0.0.1', 'localhost')))
+        included = server(self.domain, headers='include proxy_params;')
+        params = {'/etc/nginx/proxy_params': 'proxy_set_header Host $http_host;\n'}
+        self.assertTrue(self.route(included, files=params))
+        for bad in ('proxy_set_header X-Electerm-Client-IP 1;', 'location /x { }'):
+            with self.assertRaises(pc.ConfigError):
+                self.route(
+                    included,
+                    files={'/etc/nginx/proxy_params': params['/etc/nginx/proxy_params'] + bad},
+                )
+
+    def test_proxy_protocol_needs_the_address_it_carries(self):
+        listen = '443 ssl proxy_protocol'
+        with self.assertRaises(pc.ConfigError) as caught:
+            self.route(server(self.domain, listen=listen))
+        self.assertEqual(caught.exception.code, 'nginx-real-ip-unsafe')
+        real = 'set_real_ip_from 192.0.2.10; real_ip_header proxy_protocol;'
+        found = self.route(server(self.domain, real, listen=listen))
+        self.assertEqual(
+            (found['target']['proxy_protocol'], found['real_ip']['header']),
+            (True, 'proxy_protocol'),
+        )
+        with self.assertRaises(pc.ConfigError):
+            self.route(server(self.domain, real.replace('192.0.2.10', '0.0.0.0/0'), listen=listen))
+
+    def test_several_login_domains_are_kept_with_a_recommendation(self):
+        notes = []
+        plan = SimpleNamespace(note=lambda section, text: notes.append((section, text)))
+        repair_plan.recommend_one_domain(plan, ['a.example'])
+        repair_plan.recommend_one_domain(plan, None)
+        self.assertEqual(notes, [])
+        repair_plan.recommend_one_domain(plan, ['a.example', 'b.example'])
+        [(section, text)] = notes
+        self.assertEqual(section, 'caution')
+        for part in ('建议每个部署只使用一个 HTTPS 登录域名', 'all keep working', 'PUBLIC_ORIGIN'):
+            self.assertIn(part, text)
+
+    def test_two_deployments_in_one_nginx_are_kept_apart(self):
+        files = nginx(
+            server('a.example'), server('b.example', port=6677), server('c.example c2.example')
+        )
+        self.assertEqual(
+            pc.candidate_hostnames(files, 5577), ['a.example', 'c.example', 'c2.example']
+        )
+        self.assertEqual(pc.candidate_hostnames(files, 6677), ['b.example'])
 
 
 if __name__ == '__main__':

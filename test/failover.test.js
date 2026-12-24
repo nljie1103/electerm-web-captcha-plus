@@ -49,7 +49,7 @@ function renderers() {
 
 function setup({ types = 'tianai,turnstile,recaptcha,image', failover = true, env: extra = {}, probes = {}, tianaiProvider } = {}) {
   let clock = 1_000_000
-  const env = { ...functionalLimits, ENABLE_AUTH: '1', CAPTCHA_TYPE: types, CAPTCHA_FAILOVER: failover ? '1' : '0', CAPTCHA_FAILURE_THRESHOLD: '3', CAPTCHA_RECOVERY_THRESHOLD: '3', ...extra }
+  const env = { ...functionalLimits, ENABLE_AUTH: '1', CAPTCHA_TYPE: types, CAPTCHA_FAILOVER: failover ? '1' : '0', CAPTCHA_FAILURE_THRESHOLD: '3', CAPTCHA_RECOVERY_THRESHOLD: '3', TURNSTILE_HOSTNAME: 'localhost', RECAPTCHA_HOSTNAME: 'localhost', ...extra }
   const results = { 'tianai': { result: 'ok' }, 'turnstile': { result: 'ok' }, 'recaptcha': { result: 'ok' }, 'image': { result: 'ok' }, 'renderer:native': { result: 'ok' }, 'renderer:js': { result: 'ok' }, ...probes }
   const audits = []
   const providers = () => healthProviders(env, { failover: healthPolicy(env).failover, tianai: { probe: async () => results.tianai } }).map(p => ({ ...p, probe: p.probe && (async () => results[p.id] || { result: 'ok' }) }))

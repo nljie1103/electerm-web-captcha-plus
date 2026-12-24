@@ -20,7 +20,7 @@ import job_errors
 import provision_updater
 import proxy_config
 from manager import common, host_env, systemd
-from proxy_repair import env_file, root_helper, sudo_rule, web_job
+from proxy_repair import env_file, nginx_route, root_helper, sudo_rule, web_job
 
 
 def parse(text):
@@ -349,6 +349,73 @@ class AgentRecoveryTests(Workspace):
                 root_helper, 'helper_state', return_value=state
             ):
                 self.assertEqual(self.agent.repair_notice(self.settings, self.command), notice)
+
+    def test_a_job_reports_its_domains_throughout_and_the_one_that_failed(self):
+        queue = self.settings / 'online-update'
+        queue.mkdir(mode=0o700)
+        request = queue / 'request.json'
+        request.write_text(json.dumps({'id': 'a' * 36, 'action': 'repair-ip'}))
+        request.chmod(0o600)
+        details = {'repairDomains': ['a.example', 'b.example'], 'helper': 'current'}
+        seen = []
+
+        def status():
+            return json.loads((queue / 'status.json').read_text())
+
+        def repair(settings, destination, command, progress):
+            progress('health')
+            seen.append(status())
+            raise job_errors.JobError('proof-tls-failed') from nginx_route.ProofFailed(
+                'b.example', 'handshake'
+            )
+
+        with patch.object(self.agent, 'repair_details', return_value=details):
+            result = self.agent.process_request(
+                queue,
+                self.settings,
+                self.base,
+                self.command,
+                repair=repair,
+                repair_domain='a.example',
+            )
+        self.assertEqual(result, ('failed', None))
+        for report in (*seen, status()):
+            self.assertEqual({k: report[k] for k in details}, details)
+        final = status()
+        self.assertEqual(
+            (final['phase'], final['errorCode'], final['failedDomain']),
+            ('health', 'proof-tls-failed', 'b.example'),
+        )
+
+    def test_the_console_learns_every_domain_and_the_condition_of_the_helper(self):
+        plan = {
+            'domain': 'a.example',
+            'port': 5577,
+            'token': 'a' * 64,
+            'domains': ['a.example', 'b.example'],
+        }
+        path = self.settings / 'proxy-repair.json'
+        path.write_text(json.dumps(plan))
+        path.chmod(0o600)
+        self.assertEqual(
+            self.agent.repair_details(self.settings, self.command),
+            {'repairDomains': ['a.example', 'b.example'], 'helper': 'missing'},
+        )
+        self.helper.parent.mkdir(parents=True)
+        for name in ('helper', 'proxy_config.py'):
+            (self.helper.parent / name).write_text('changed')
+        for state, condition in (
+            ('current', 'current'),
+            ('compatible', 'outdated'),
+            ('upgradable', 'incompatible'),
+            ('unknown', 'modified'),
+        ):
+            with self.subTest(state=state), patch.object(
+                root_helper, 'helper_state', return_value=state
+            ):
+                self.assertEqual(
+                    self.agent.repair_details(self.settings, self.command)['helper'], condition
+                )
 
 
 if __name__ == '__main__':

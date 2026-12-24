@@ -41,10 +41,9 @@ def require(condition,message,code=None,detail=None):
     if not condition:raise ConfigError(message,code,detail)
 
 
-# Only recognized installation layouts from the live nginx -T dump.
+# The known installation layouts; any other is 'custom' (config_layout).
 SYSTEM_CONFIG=Path('/etc/nginx')
 PANEL_CONFIG=Path('/www/server/nginx/conf')
-PANEL_VHOST=Path('/www/server/panel/vhost/nginx')
 PRIVATE_DIR=Path('/etc/captcha-plus-nginx')
 # Terminal repair before v0.7.0 kept its include in one of these directories.
 LEGACY_PRIVATE_DIRS=(PRIVATE_DIR,Path('/etc/nginx/captcha-plus-private'))
@@ -53,27 +52,47 @@ TOKEN_RE=re.compile(r'[a-f0-9]{64}\Z')
 DOMAIN_RE=re.compile(r'(?=.{1,253}\Z)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z')
 # Owner every Nginx file and directory must have. Tests substitute their uid.
 TRUSTED_UID=0
-# Tokenize common Nginx syntax with exact byte positions. Unsupported or
-# ambiguous structures fail closed rather than being rewritten heuristically.
-# As in Nginx, '#' starts a comment only at the start of a token.
-LEX=re.compile(r'''\s+|\#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{};]|(?:\\.|[^\s{};#"'])(?:\\.|[^\s{};"'])*''')
+# Tokenize Nginx syntax with exact byte positions, as ngx_conf_read_token
+# does: '#' and quotes are special only at the start of a token, and '${name}'
+# is part of one. Unsupported or ambiguous structures fail closed rather than
+# being rewritten heuristically.
+LEX=re.compile(r'''\s+|\#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{};]|(?:\\.|\$\{|[^\s{};#"'\\])(?:\\.|\$\{|[^\s{;\\])*''',re.S)
+LUA_BLOCK=re.compile(r'[a-z_]+_by_lua_block\Z')
+LUA_LEX=re.compile(r'''--\[(=*)\[.*?\]\1\]|--[^\n]*|\[(=*)\[.*?\]\2\]|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[{}]|[^{}"'\[-]+|.''',re.S)
+
+def lua_end(text,pos):
+    """The offset after the '}' that closes the Lua block whose code starts at pos."""
+    depth=1
+    for match in LUA_LEX.finditer(text,pos):
+        if match.group()=='{':depth+=1
+        elif match.group()=='}':
+            depth-=1
+            if depth==0:return match.end()
+    raise ConfigError('Incomplete Lua block')
 
 def tree(text):
     root=[]; stack=[root]; words=[]; pos=0
-    for match in LEX.finditer(text):
-        require(match.start()==pos,'Unsupported Nginx syntax')
-        pos=match.end(); token=match.group()
+    while pos<len(text):
+        match=LEX.match(text,pos)
+        require(match is not None,'Unsupported Nginx syntax')
+        start=pos; pos=match.end(); token=match.group()
         if token.isspace() or token.startswith('#'):continue
         if token in ('{',';'):
             require(bool(words),'Unexpected Nginx delimiter')
             node={'args':[v.strip('"\'') for v,_ in words],'start':words[0][1],'end':pos,'children':[] if token=='{' else None}
-            stack[-1].append(node);words=[]
+            words=[]
+            if token=='{' and LUA_BLOCK.match(node['args'][0]):
+                # Code, not configuration: Nginx hands it to Lua unread.
+                node['end']=pos=lua_end(text,pos)
+                stack[-1].append(node)
+                continue
+            stack[-1].append(node)
             if token=='{':stack.append(node['children'])
         elif token=='}':
             require(len(stack)>1 and not words,'Unexpected Nginx block')
             stack.pop()
-        else:words.append((token,match.start()))
-    require(pos==len(text) and len(stack)==1 and not words,'Incomplete Nginx configuration')
+        else:words.append((token,start))
+    require(len(stack)==1 and not words,'Incomplete Nginx configuration')
     return root
 
 def walk(nodes):
@@ -89,21 +108,16 @@ def split_dump(text):
     return {m.group(1):text[m.end():markers[i+1].start() if i+1<len(markers) else len(text)] for i,m in enumerate(markers)}
 
 def config_layout(files, name):
-    # The first nginx -T file is the main configuration. Restrict both the
-    # installation root and the resolved vhost, not just the textual path.
+    """(layout, resolved site file) of a loaded configuration file.
+
+    'system' and 'panel' are the two known installations; any other Nginx,
+    whose running binary and compiled configuration the helper identifies
+    (running_master), is 'custom'. All must be root-owned throughout.
+    """
     require(bool(files) and name in files,'Missing active Nginx configuration')
     main=Path(next(iter(files))).resolve()
     config=Path(name).resolve()
-    if main==SYSTEM_CONFIG/'nginx.conf':
-        roots=(SYSTEM_CONFIG,)
-        layout='system'
-    elif main==PANEL_CONFIG/'nginx.conf':
-        roots=(PANEL_CONFIG,PANEL_VHOST)
-        layout='panel'
-    else:
-        raise ConfigError('Unsupported Nginx main configuration: '+str(main),'nginx-site-changed')
-    require(any(root in config.parents for root in roots),
-                    'Active vhost is outside the recognized Nginx configuration roots','nginx-site-changed')
+    layout={SYSTEM_CONFIG/'nginx.conf':'system',PANEL_CONFIG/'nginx.conf':'panel'}.get(main,'custom')
     root_owned(main)
     root_owned(config)
     return layout,config
@@ -174,7 +188,7 @@ def shown(node):
 
 
 def refuse(files,message,node,scope,kind,remedy,inherited=False):
-    raise ConfigError(message,'nginx-site-changed',{
+    raise ConfigError(message,'nginx-real-ip-unsafe' if kind.startswith(('real-ip','proxy-protocol')) else 'nginx-route-unsupported',{
         'kind':kind,'directive':shown(node),'scope':scope,'inherited':inherited,
         'file':node.get('file'),'line':files[node['file']].count('\n',0,node['start'])+1 if node.get('file') in files else None,
         'remedy':remedy})
@@ -252,30 +266,37 @@ def listen_socket(arg):
     return ('*' if host in ('*','0.0.0.0') else host,port)
 
 
-def proxy_protocol(files,http,sockets):
-    """Refuse a TLS socket of the site on which Nginx expects PROXY protocol.
+def proxy_protocol(files,http,sockets,restored):
+    """Whether Nginx expects PROXY protocol on the site's TLS sockets.
 
     The parameter applies to every server on the same address and port, so a
     vhost elsewhere in the configuration can set it for this site; vhosts on
-    other sockets do not matter.
+    other sockets do not matter. Without real-IP restoration from the PROXY
+    header every visitor would have the load balancer's address, so that is
+    refused.
     """
     for server in http['children']:
         if server['args']!=['server'] or server['children'] is None:continue
         for node in directives(server,'listen'):
             if len(node['args'])>=2 and 'proxy_protocol' in node['args'][2:] and listen_socket(node['args'][1]) in sockets:
-                refuse(files,'This site\'s HTTPS socket receives connections through PROXY protocol',node,'socket','proxy-protocol-socket',
-                       'serve the site on a socket without proxy_protocol, or configure the proxy proof manually '
-                       '(the automatic check connects without a PROXY header)')
+                if not restored or restored['header']!='proxy_protocol':
+                    refuse(files,'This site\'s HTTPS socket receives connections through PROXY protocol, but the visitor address in it is not used',node,'socket','proxy-protocol-socket',
+                           'add real_ip_header proxy_protocol; and set_real_ip_from with the exact address of your load balancer to this site')
+                return True
+    return False
 
 
 def check_location(files,chain,location):
+    # Files the location includes (Debian's proxy_params, for example) are
+    # expanded in place by resolve() and judged like the location itself.
+    for node in directives(location,'include'):
+        if len(node['args'])!=2 or not GLOB_CHARS.search(node['args'][1]) and not included(files,node['args'][1]):
+            refuse(files,'The proxy location includes a file that is not part of the running configuration',node,'location','location-include',
+                   'correct the include, or write its directives into the location')
     for node in location['children']:
         if node['children'] is not None and not (node['args'][0]=='if' and all(c['children'] is None and c['args'][0] in SAFE_IF for c in node['children'])):
             refuse(files,'A nested block in the proxy location could change the forwarded headers',node,'location','nested-block',
                    'move it out of location /, or configure the proxy proof manually')
-    for node in directives(location,'include'):
-        refuse(files,'The proxy location includes another file',node,'location','location-include',
-               'write the included directives into the location, or configure the proxy proof manually')
     headers=directives(location,'proxy_set_header')
     if not headers:
         for scope,block in chain[1:]:
@@ -290,50 +311,188 @@ def check_location(files,chain,location):
                    'remove the manually added X-Electerm-* lines, or keep the manual configuration')
 
 
-def analyze_route(files,domain,port):
-    """The one HTTPS location / that proxies `domain` to the loopback port, judged in its own scope.
+def tls_sockets(http):
+    """{(address, port): [(server block, listen node)]} of every socket Nginx serves TLS on.
 
-    Returns {'name','offset','real_ip'}: the file and offset right after its
-    proxy_pass, and what real-IP restoration applies there (None if none).
-    Other sites matter only where they share this site's listening socket.
+    In configuration order. As in Nginx, the ssl parameter belongs to the
+    socket: one server block that sets it (or the older `ssl on`) sets it for
+    every block on the same address and port. QUIC sockets are UDP and unix
+    sockets have no visitor address; neither is listed.
     """
-    require(DOMAIN_RE.fullmatch(domain),'Specify an exact public hostname (without scheme or port)')
-    http=resolve(files)
-    backend=([f'http://127.0.0.1:{port}'],[f'http://127.0.0.1:{port}/'])
-    found=[]
+    sockets,tls={},set()
     for server in http['children']:
         if server['args']!=['server'] or server['children'] is None:continue
-        names=[n.lower() for d in directives(server,'server_name') for n in d['args'][1:]]
-        if domain not in names:continue
-        # The public route must actually be the TLS vhost, not a port-80 redirect.
-        tls=[d for d in directives(server,'listen') if len(d['args'])>=3 and re.fullmatch(r'(?:.*:)?443',d['args'][1]) and 'ssl' in d['args'][2:]]
-        if not tls:continue
-        for location in directives(server,'location'):
-            if location['args'] not in ROUTE_LOCATIONS:continue
-            passes=directives(location,'proxy_pass')
-            if len(passes)!=1 or passes[0]['args'][1:] not in backend:continue
-            found.append((server,location,passes[0],tls))
-    # One included proxy file may serve several server blocks of the same site.
-    routes=list(dict.fromkeys((p['file'],p['end']) for _,_,p,_ in found))
-    if len(routes)!=1:
-        where=', '.join(f'{name}:{files[name].count(chr(10),0,end)+1}' for name,end in routes)
-        raise ConfigError('Cannot uniquely identify a direct Nginx location / for this domain and loopback port','nginx-site-changed',
-                          {'kind':'route-ambiguous' if routes else 'route-missing','directive':'proxy_pass http://127.0.0.1:'+str(port),
-                           'scope':None,'inherited':False,'file':where or None,'line':None,
-                           'remedy':'keep exactly one HTTPS location / of this site proxying to the backend' if routes else
-                           'the site needs an HTTPS server block (listen 443 ssl) whose location / proxies to http://127.0.0.1:'+str(port)})
-    restored=None
-    for server,location,_,tls in found:
+        legacy=any(d['args'][1:]==['on'] for d in directives(server,'ssl'))
+        for node in directives(server,'listen'):
+            if len(node['args'])<2 or 'quic' in node['args'][2:]:continue
+            where=listen_socket(node['args'][1])
+            if where is None:continue
+            sockets.setdefault(where,[]).append((server,node))
+            if legacy or 'ssl' in node['args'][2:]:tls.add(where)
+    return {where:servers for where,servers in sockets.items() if where in tls}
+
+
+def server_for(servers,domain):
+    """(server block, how, ignored blocks) Nginx uses for `domain` on one socket.
+
+    Its documented order: the exact name, the longest leading wildcard, the
+    longest trailing wildcard, the first matching regular expression, then the
+    default server. A name repeated on the same socket is ignored with a
+    warning ("conflicting server name"): the first block keeps it. how is
+    'exact', 'wildcard', 'regex' (a regular expression is present and was not
+    evaluated, so the answer is unknown and the block is None) or 'default'.
+    """
+    exact,leading,trailing,regex=[],{},{},False
+    for server,_ in servers:
+        for name in (n.lower() for d in directives(server,'server_name') for n in d['args'][1:]):
+            if name.startswith('~'):regex=True
+            elif name in (domain,'.'+domain):exact.append(server)
+            elif name.startswith(('*.','.')) and domain.endswith(name.lstrip('*')):leading.setdefault(len(name.lstrip('*')),[]).append(server)
+            elif name.endswith('.*') and domain.startswith(name[:-1]):trailing.setdefault(len(name),[]).append(server)
+    for how,found in (('exact',exact),('wildcard',leading.get(max(leading,default=0))),('wildcard',trailing.get(max(trailing,default=0)))):
+        if found:
+            unique=[s for i,s in enumerate(found) if not any(s is e for e in found[:i])]
+            return unique[0],how,unique[1:]
+    if regex:return None,'regex',[]
+    default=[s for s,node in servers if {'default_server','default'}&set(node['args'][2:])]
+    return (default or [servers[0][0]])[0],'default',[]
+
+
+def backends(http,port):
+    """Every proxy_pass value that reaches the loopback port and nothing else.
+
+    An upstream counts when all its servers are that address, so keepalive
+    settings can be used.
+    """
+    hosts=[f'127.0.0.1:{port}',f'localhost:{port}']
+    for block in http['children']:
+        if block['args'][0]=='upstream' and len(block['args'])==2 and block['children'] is not None:
+            servers=directives(block,'server')
+            if servers and all(len(d['args'])>1 and d['args'][1] in hosts[:2] for d in servers):hosts.append(block['args'][1])
+    return {'http://'+host+end for host in hosts for end in ('','/')}
+
+
+def proxied_locations(server,targets):
+    """[(location, proxy_pass)] of a server block's `location /` that proxies to one of targets."""
+    found=[]
+    for location in directives(server,'location'):
+        if location['args'] not in ROUTE_LOCATIONS:continue
+        passes=directives(location,'proxy_pass')
+        if len(passes)==1 and len(passes[0]['args'])==2 and passes[0]['args'][1] in targets:found.append((location,passes[0]))
+    return found
+
+
+def line_of(files,node):
+    return files[node['file']].count('\n',0,node['start'])+1 if node.get('file') in files else None
+
+
+def place(files,node):
+    """'file:line' of a directive, for a message."""
+    return str(node.get('file'))+':'+str(line_of(files,node))
+
+
+def name_node(server,domain):
+    """The server_name directive that names domain, else the server block."""
+    return next((d for d in directives(server,'server_name') if domain in [n.lower().lstrip('.') for n in d['args'][1:]]),server)
+
+
+def candidate_hostnames(files,port):
+    """Exact hostnames whose HTTPS server block proxies location / to the loopback port, sorted.
+
+    Proposals only: analyze_route still judges each one, including one whose
+    server block Nginx ignores.
+    """
+    http=resolve(files);targets=backends(http,port);names=set()
+    for servers in tls_sockets(http).values():
+        for server,_ in servers:
+            if proxied_locations(server,targets):
+                names.update(n.lower() for d in directives(server,'server_name') for n in d['args'][1:] if DOMAIN_RE.fullmatch(n.lower()))
+    return sorted(names)
+
+
+def analyze_route(files,domain,port):
+    """Where visitors of `domain` reach the loopback port over HTTPS, judged in its own scope.
+
+    Follows Nginx's own selection: on each TLS socket, the server block that
+    answers for the name; there, `location /` with a proxy_pass to the port.
+    Other sites matter only where they share a socket and answer for the same
+    name. Returns {'name','offset'} (file and offset right after the first
+    route's proxy_pass), 'routes' (all of them: the site may have a server
+    block per address), 'real_ip' (what real-IP restoration applies, None if
+    none), 'target' (address, port and PROXY protocol for the end-to-end
+    check) and 'ignored' (server blocks for the same name Nginx ignores).
+    """
+    require(DOMAIN_RE.fullmatch(domain),'Specify an exact public hostname (without scheme or port)')
+    http=resolve(files);targets=backends(http,port);sockets=tls_sockets(http)
+    answers={where:server_for(servers,domain) for where,servers in sockets.items()}
+    named={w:a for w,a in answers.items() if a[1]!='default'}
+    # Where no server block names the domain, only a deliberate catch-all
+    # (server_name _ or none) counts, never a site of another name that
+    # happens to be the default.
+    considered=named or {w:a for w,a in answers.items() if not any(DOMAIN_RE.fullmatch(n.lower()) for d in directives(a[0],'server_name') for n in d['args'][1:])}
+    found=[(where,server,location,passed) for where,(server,_,_) in considered.items() if server
+           for location,passed in proxied_locations(server,targets)]
+    if not found:route_missing(files,domain,port,targets,considered)
+    for _,server,_,_ in found:
+        both=proxied_locations(server,targets)
+        if len(both)>1:
+            raise ConfigError('This server block proxies to the service in more than one location /','nginx-route-unsupported',{
+                'kind':'route-ambiguous','directive':'proxy_pass http://127.0.0.1:'+str(port),'scope':None,'inherited':False,
+                'file':', '.join(place(files,passed) for _,passed in both),'line':None,'remedy':'keep exactly one location / for this site'})
+    restored=protocol=None
+    routes=[]
+    for where,server,location,passed in found:
         chain=[('location',location),('server',server),('http',http)]
         check_location(files,chain,location)
-        restored=real_ip(files,chain)
-        proxy_protocol(files,http,{listen_socket(d['args'][1]) for d in tls})
-    name,offset=routes[0]
-    return {'name':name,'offset':offset,'real_ip':restored}
+        real=real_ip(files,chain)
+        expects=proxy_protocol(files,http,{where},real)
+        if not routes:restored,protocol=real,expects
+        if (passed['file'],passed['end']) not in routes:routes.append((passed['file'],passed['end']))
+    ignored=[place(files,name_node(s,domain)) for _,(_,_,rest) in considered.items() for s in rest]
+    target=check_target([w for w,*_ in found],set(sockets),protocol)
+    require(target is not None,'This site is served over IPv6 only, which the end-to-end check cannot reach','nginx-route-missing',{
+        'kind':'route-ipv6-only','directive':'listen','scope':None,'inherited':False,'file':place(files,found[0][1]),'line':None,
+        'remedy':'add an IPv4 listen (listen 443 ssl;) to this server block'})
+    return {'name':routes[0][0],'offset':routes[0][1],'routes':routes,'real_ip':restored,'target':target,'ignored':list(dict.fromkeys(ignored))}
+
+
+def check_target(serving,sockets,protocol):
+    """{'address','port','proxy_protocol'}: where a local connection reaches the route.
+
+    A listen on one address is reached there. A wildcard listen is reached
+    on any loopback address that has no listen of its own. None: only IPv6.
+    """
+    for address,port in serving:
+        if address=='*':
+            address=next(a for a in ['127.0.0.1']+['127.0.0.'+str(n) for n in range(3,40)] if (a,port) not in sockets)
+        elif address.startswith('['):continue
+        return {'address':address,'port':int(port),'proxy_protocol':bool(protocol)}
+    return None
+
+
+def route_missing(files,domain,port,targets,considered):
+    """Refuse a domain without a usable route, saying which of the reasons it is."""
+    wanted='proxy_pass http://127.0.0.1:'+str(port)
+    for server,_,ignored in considered.values():
+        ours=next((s for s in ignored if proxied_locations(s,targets)),None)
+        if ours:
+            mine,first=name_node(ours,domain),name_node(server,domain)
+            raise ConfigError('Nginx ignores this server block: an earlier one has the same server_name on the same address and port','nginx-route-shadowed',{
+                'kind':'route-shadowed','directive':shown(mine) if mine is not ours else 'server_name '+domain,'scope':None,'inherited':False,'file':place(files,first)+' > '+place(files,mine),'line':None,
+                'remedy':'visitors get the first server block, not the one that proxies to this service. Remove '+domain+' from the server_name that should not have it (first '
+                         +place(files,first)+', ignored '+place(files,mine)+'), then run this again'})
+    if any(how=='regex' for _,how,_ in considered.values()):
+        raise ConfigError('Only a regular expression server_name could match this domain','nginx-route-missing',{
+            'kind':'route-regex','directive':'server_name ~...','scope':None,'inherited':False,'file':None,'line':None,
+            'remedy':'write '+domain+' into the server_name of the HTTPS server block that proxies to this service'})
+    selected=[place(files,name_node(s,domain)) for s,how,_ in considered.values() if s and how!='default']
+    raise ConfigError('No HTTPS location / proxies this domain to the loopback port','nginx-route-missing',{
+        'kind':'route-missing','directive':wanted,'scope':None,'inherited':False,'file':', '.join(dict.fromkeys(selected)) or None,'line':None,
+        'remedy':'the site needs an HTTPS server block (listen 443 ssl) whose location / proxies to http://127.0.0.1:'+str(port)})
 
 
 def locate_route(files,domain,port):
-    """(file, offset after proxy_pass) of the route analyze_route accepts."""
+    """(file, offset after proxy_pass) of the first route analyze_route accepts."""
     route=analyze_route(files,domain,port)
     return route['name'],route['offset']
 
@@ -342,30 +501,14 @@ def included(files,pattern):
     """Names in a verified dump that one include pattern loaded, in dump order.
 
     Relative patterns are relative to the main configuration's directory, as
-    in Nginx; wildcards are allowed only in the last component.
+    in Nginx; a wildcard matches within one path component (glob).
     """
     main=next(iter(files))
     if not pattern.startswith('/'):pattern=main.rsplit('/',1)[0]+'/'+pattern
-    base,_,leaf=pattern.rpartition('/')
     if not GLOB_CHARS.search(pattern):return [pattern] if pattern in files else []
-    if GLOB_CHARS.search(base):return []
-    return [name for name in files if name.rpartition('/')[0]==base and fnmatch.fnmatchcase(name.rpartition('/')[2],leaf)]
-
-
-def server_locations(files,server):
-    """(file or None, location) of every location of a server block.
-
-    Besides its own locations (file None: the file of the server block), the
-    top-level locations of files included directly in the block count too:
-    the BT/aaPanel reverse-proxy feature writes the site's location / to
-    proxy/<site>/*.conf and includes that directory from the vhost.
-    """
-    found=[(None,location) for location in directives(server,'location')]
-    for include in directives(server,'include'):
-        if len(include['args'])!=2:continue
-        for name in included(files,include['args'][1]):
-            found.extend((name,node) for node in tree(files[name]) if node['args'][0]=='location')
-    return found
+    parts=pattern.split('/')
+    return [name for name in files if name.count('/')==len(parts)-1
+            and all(fnmatch.fnmatchcase(a,b) and not (a.startswith('.') and not b.startswith('.')) for a,b in zip(name.split('/'),parts))]
 
 
 def private_header(token):
@@ -377,7 +520,12 @@ def include_line(path):
     return '\n        include '+str(path)+'; # Electerm Web CAPTCHA Plus\n'
 
 def root_owned(path):
-    require(path.is_absolute() and all(p.stat().st_uid==TRUSTED_UID and not p.stat().st_mode&0o022 for p in (path,*path.parents)),'Nginx configuration must be root-owned and not writable by other users','nginx-tree-untrusted')
+    require(path.is_absolute(),'Relative Nginx path','nginx-tree-untrusted')
+    for p in (path,*path.parents):
+        st=p.stat()
+        require(st.st_uid==TRUSTED_UID and not st.st_mode&0o022,'Nginx configuration must be root-owned and not writable by other users','nginx-tree-untrusted',{
+            'kind':'tree-untrusted','directive':str(p),'scope':None,'inherited':False,'file':str(path),'line':None,
+            'remedy':'Nginx reads this file as root, so only root may change it: sudo chown root '+str(p)+' && sudo chmod go-w '+str(p)})
 
 
 # Include-tree preflight (before Nginx parses anything as root) --------------
@@ -389,8 +537,7 @@ MAX_TREE_BYTES=16*1024*1024
 def nginx_paths(version_output):
     """(prefix, main configuration) compiled into Nginx, from `nginx -V`.
 
-    The helper refuses units with -c or -p, so these are the paths the
-    running service and `nginx -T` both use.
+    The running master's own -p and -c, if any, go first (master_options).
     """
     def option(name):
         found=re.findall(r'(?:^|\s)--'+name+r'=(\S+)',version_output)
@@ -469,8 +616,14 @@ def include_closure(conf,prefix):
                 require(len(args)==2,'Unsupported include','nginx-tree-unsupported')
                 pattern=args[1] if args[1].startswith('/') else conf_prefix+args[1]
                 if GLOB_CHARS.search(pattern):
-                    base=pattern.rsplit('/',1)[0] or '/'
-                    require(not GLOB_CHARS.search(base),'Wildcard include directories require manual review','nginx-tree-unsupported')
+                    # Every directory a wildcard can match in: nobody else may
+                    # add a file (or a directory) there before Nginx looks.
+                    parts=pattern.split('/')
+                    for depth in range(1,len(parts)):
+                        if not GLOB_CHARS.search('/'.join(parts[:depth+1])):continue
+                        for base in glob.glob('/'.join(parts[:depth]) or '/'):
+                            if Path(base).is_dir():trusted_directory(base)
+                    base=pattern[:GLOB_CHARS.search(pattern).start()].rsplit('/',1)[0] or '/'
                     trusted_directory(base)
                     for match in sorted(glob.glob(pattern)):load(match)
                 else:load(pattern)
@@ -516,8 +669,9 @@ def verify_dump(dump,files):
 # from an init script (the BT/aaPanel /etc/init.d/nginx, "LSB: starts the
 # nginx web server") has no main PID: its master is then identified as the
 # only root Nginx master in the unit's control group, which systemd itself
-# maintains. A master outside that group was started outside systemd and
-# nothing trustworthy ties it to nginx.service, so it is refused.
+# maintains. A master outside nginx.service (restarted by the panel, started
+# by hand, or run by another unit such as openresty.service) is accepted only
+# on the evidence daemon_master checks.
 
 UNIT_CGROUP=re.compile(r'/(?:[A-Za-z0-9_.@-]+/)*nginx\.service\Z')
 MASTER_TITLE=b'nginx: master process '
@@ -563,9 +717,6 @@ def select_master(main_pid,members,proc=Path('/proc')):
     return masters[0][0],masters[0][1],'unit'
 
 
-PANEL_BINARY=PANEL_CONFIG.parent/'sbin'/'nginx'
-
-
 def same_system(pid,proc=Path('/proc')):
     """The process shares this mount and PID namespace and root directory: not in a container or chroot."""
     base=Path(proc)/str(pid);me=Path(proc)/'self'
@@ -583,20 +734,15 @@ def runs_file(pid,binary,proc=Path('/proc')):
     return (exe.st_dev,exe.st_ino)==(want.st_dev,want.st_ino)
 
 
-def panel_master(binary,prefix,conf,proc=Path('/proc')):
-    """(pid, process, 'panel') of the BT/aaPanel Nginx master that nginx.service does not hold.
+def daemon_master(binary,proc=Path('/proc')):
+    """(pid, process, 'daemon') of the root Nginx master running `binary` outside nginx.service.
 
-    The panel restarts Nginx with its own init script, outside the unit's
-    control group. Such a master is accepted only on evidence that does not
-    depend on who started it: the panel's binary at its fixed path, owned by
-    root with every directory above it; the panel's compiled prefix and main
-    configuration; a root daemon (parent PID 1) in this mount and PID
-    namespace whose executable is that very file and whose title names no
-    other prefix or configuration; and exactly one such master on the system.
-    PID files and init scripts are not consulted.
+    The evidence does not depend on who started it: the authorized binary,
+    owned by root with every directory above it; a root daemon (parent PID 1)
+    in this mount and PID namespace, so not one in a container, whose
+    executable is that very file; and exactly one such master on the system.
+    PID files, unit files and init scripts are not consulted.
     """
-    require(Path(binary)==PANEL_BINARY,'nginx.service holds no Nginx master and the authorized binary is not the BT/aaPanel one','nginx-unavailable')
-    require(prefix==str(PANEL_CONFIG.parent)+'/' and Path(conf)==PANEL_CONFIG/'nginx.conf','Nginx is not the BT/aaPanel build','nginx-unavailable')
     trusted_path(str(binary))
     found=[]
     for entry in Path(proc).iterdir():
@@ -605,24 +751,33 @@ def panel_master(binary,prefix,conf,proc=Path('/proc')):
         if (candidate and candidate['root'] and candidate['ppid']==1 and candidate['title'].startswith(MASTER_TITLE)
                 and runs_file(pid,binary,proc) and same_system(pid,proc)):
             found.append((pid,candidate))
-    require(found,'nginx.service holds no Nginx master, and no root BT/aaPanel Nginx master running '+str(binary)+
-            ' in this system was found (restart it once with: sudo systemctl restart nginx)','nginx-unavailable')
-    require(len(found)==1,'More than one BT/aaPanel Nginx master is running','nginx-unavailable')
-    pid,candidate=found[0]
-    master_options(candidate['title'],prefix,conf)
-    return pid,candidate,'panel'
+    require(found,'No root Nginx master running '+str(binary)+' in this system was found','nginx-unavailable')
+    require(len(found)==1,'More than one Nginx master is running '+str(binary),'nginx-unavailable')
+    return (*found[0],'daemon')
 
 
 def master_options(title,prefix,conf):
-    """The running master uses the compiled prefix and configuration (no -p; -c only to that file)."""
+    """(prefix, conf, options) a running master uses, from its title (its command line).
+
+    options are its own -p and -c, to be repeated for nginx -T and -t so that
+    those read the configuration that is running. Whatever they name must
+    still be root-owned throughout (include_closure).
+    """
     words=title[len(MASTER_TITLE):].decode('utf-8','surrogateescape').split()
+    options={}
     index=1
     while index<len(words):
         word=words[index]
-        require(not word.startswith('-p'),'Nginx runs with a custom prefix','nginx-unavailable')
-        if word.startswith('-c'):
+        # The rest belongs to -g and may hold any text.
+        if word.startswith('-g'):break
+        if word[:2] in ('-p','-c'):
             value=word[2:] or (words[index+1] if index+1<len(words) else '')
             if not word[2:]:index+=1
-            path=value if value.startswith('/') else prefix+value
-            require(os.path.normpath(path)==os.path.normpath(conf),'Nginx runs a configuration other than its compiled one','nginx-unavailable')
+            require(value and word[:2] not in options,'Unreadable Nginx start options','nginx-unavailable')
+            options[word[:2]]=value
         index+=1
+    if '-p' in options:
+        require(options['-p'].startswith('/'),'Nginx runs with a relative prefix','nginx-unavailable')
+        prefix=options['-p'].rstrip('/')+'/'
+    if '-c' in options:conf=options['-c'] if options['-c'].startswith('/') else prefix+options['-c']
+    return prefix,os.path.normpath(conf),[v for key in ('-p','-c') if key in options for v in (key,options[key])]

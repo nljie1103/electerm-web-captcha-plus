@@ -73,6 +73,10 @@ def main():
         help='Acknowledge host auth configured outside .env',
     )
     parser.add_argument('--compose-file')
+    parser.add_argument(
+        '--container',
+        help='Docker: a container started with docker run, by name, instead of a Compose file',
+    )
     parser.add_argument('--service')
     parser.add_argument('--project-name')
     parser.add_argument(
@@ -266,9 +270,7 @@ def run_setup(args):
         updater = assess_updater(args, plan) if args.online_update else None
     repair = None
     if updater and args.mode == 'source' and args.systemd and not args.no_web_repair:
-        repair = terminal_setup.assess(
-            args, repair_settings(updater), args.domain, choose=terminal_setup.terminal_chooser
-        )
+        repair = terminal_setup.assess(args, repair_settings(updater), args.domain)
         terminal_setup.describe(repair, plan)
     if not accept(args, plan):
         return False
@@ -330,9 +332,10 @@ def run_setup(args):
         return True
     try:
         ok = terminal_setup.configure(
+            # The same request as the plan: --domain or every site of the deployment.
             args,
             settings,
-            repair.get('domain') if repair['kind'] in terminal_setup.CHANGING else args.domain,
+            args.domain,
         )
     except consent.PlanChanged:
         raise
@@ -534,9 +537,7 @@ def run_authorize_repair(args):
     )
     updater = assess_updater(args, plan)
     common.require(updater, 'Online update is required for web repair on this host')
-    repair = terminal_setup.assess(
-        args, repair_settings(updater), args.domain, choose=terminal_setup.terminal_chooser
-    )
+    repair = terminal_setup.assess(args, repair_settings(updater), args.domain)
     terminal_setup.describe(repair, plan)
     if not accept(args, plan):
         return False
@@ -545,12 +546,14 @@ def run_authorize_repair(args):
     ok = terminal_setup.configure(
         args,
         settings,
-        repair.get('domain') if repair['kind'] in terminal_setup.CHANGING else args.domain,
+        args.domain,
     )
     report.record(
         'done' if ok else 'skipped',
         '后台一键 IP 修复 / Web IP repair',
-        repair.get('domain') if ok else repair.get('reason', 'not authorized'),
+        ', '.join(repair.get('domains') or [str(repair.get('domain'))])
+        if ok
+        else repair.get('reason', 'not authorized'),
     )
     return ok
 
@@ -562,9 +565,7 @@ def run_repair_ip(args):
     settings = terminal_setup.private_settings_dir(host)
     plan = consent.Plan('IP 修复计划 / Execution plan: repair IP from the terminal')
     plan.note('detected', f'源码部署 / Source deployment: {host} · systemd {args.systemd}')
-    found = terminal_setup.assess(
-        args, settings, args.domain, web=False, choose=terminal_setup.terminal_chooser
-    )
+    found = terminal_setup.assess(args, settings, args.domain, web=False)
     terminal_setup.describe(found, plan)
     run = {'helper': str(found['helper']), 'domain': found.get('domain')}
     plan.need(

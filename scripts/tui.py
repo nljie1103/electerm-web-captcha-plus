@@ -32,9 +32,11 @@ from manager import (  # noqa: E402
     compose_registration,
     deploy,
     docker_host,
+    host_compat,
     overview,
     persistence,
     release,
+    standalone,
 )
 from manager.redaction import redact  # noqa: E402
 
@@ -120,18 +122,14 @@ class Target:
                 names = [
                     n
                     for n, s in config.get('services', {}).items()
-                    if re.fullmatch(
-                        r'(?:docker\.io/)?zxdong262/electerm-web(?::[^@ ]+|@sha256:[a-f0-9]+)?',
-                        s.get('image', ''),
-                    )
+                    if host_compat.OFFICIAL_IMAGE.fullmatch(s.get('image', ''))
                 ]
                 self.service = names[0] if len(names) == 1 else None
             except (common.InstallError, OSError, ValueError, subprocess.SubprocessError):
                 self.service = None
 
     def compose_cmd(self):
-        cmd = ['docker', 'compose', '-f', str(self.path)]
-        return cmd + (['-p', self.project] if self.project else [])
+        return standalone.command(self.path, self.project)
 
     @property
     def destination(self):

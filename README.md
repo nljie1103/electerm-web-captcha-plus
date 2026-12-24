@@ -7,7 +7,7 @@
 面向自托管 Electerm Web 的部署管理员，
 在保留官方终端与登录界面的同时，按需增加验证码、二次验证和访问防护。
 
-[![Version](https://img.shields.io/badge/version-v0.14.0-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.14.0)
+[![Version](https://img.shields.io/badge/version-v0.14.1-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.14.1)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -32,7 +32,7 @@
 | 💾 **持久化配置** | 加密保存密钥、安全审计、配置恢复及 TOTP 防重放 |
 | 🔄 **在线更新** | 正式版检查、独立宿主更新服务（Docker 主机为权限受限的 root 宿主代理）及手动安装回退 |
 | 🛡️ **持久保护** | 默认保持注册：Docker 写入部署自己的 Compose 文件（面板重建、更新镜像后仍在），源码部署每次启动前检查；宿主不再执行验证时拒绝启动，绝不只凭密码登录 |
-| 📦 **安装管理** | 交互菜单：源码与标准官方 Docker Compose 的安装、升级、组件管理、反向代理修复、维护诊断与卸载；安装后可随时运行管理命令 `electerm-captcha` |
+| 📦 **安装管理** | 交互菜单：源码、官方 Docker Compose 与 `docker run` 容器的安装、升级、组件管理、反向代理修复、维护诊断与卸载；安装后可随时运行管理命令 `electerm-captcha` |
 
 扩展基于官方登录扩展接口，不修改宿主认证源码，不替换终端，不包含多用户管理功能。
 
@@ -58,26 +58,26 @@
 | 部署方式 | 前置条件 |
 |:---|:---|
 | 源码部署 | 已构建、支持登录扩展接口的 Electerm Web，Node.js 24+、npm |
-| Docker Compose | 官方 `zxdong262/electerm-web` 镜像、Docker Engine 与兼容的 Compose |
+| Docker Compose 或 `docker run` | 官方 `zxdong262/electerm-web` 镜像、Docker Engine；Compose 部署还需兼容的 Compose |
 | 安装管理器 | Linux/macOS、Bash、Python 3、Git、tar |
 | 内置天爱（可选） | 通过安装器的 `--tianai` 安装的内置 Java 21 运行时；仅支持宝塔管理目录之外的位置（见下文） |
 
-已验证的宿主基线为 Electerm Web 6.3.6（`0ea3040`）。原生设置菜单要求包含 [官方 PR #43](https://github.com/electerm/electerm-web/pull/43)（`f9bca38` 或兼容后续版本）；旧版兼容宿主可直接访问安全控制台。本地字符与旧版滑块需要可用的 canvas 二进制及字体。
+已测试的 Electerm Web 版本为 6.3.6 至 6.8.9（官方镜像最新测试到 6.8.6），版本、摘要与部署组合见[支持范围](docs/compatibility.zh-CN.md#已测试的-electerm-web-版本)。原生设置菜单要求包含 [官方 PR #43](https://github.com/electerm/electerm-web/pull/43)（`f9bca38` 或兼容后续版本）；旧版兼容宿主可直接访问安全控制台。本地字符与旧版滑块需要可用的 canvas 二进制及字体。
 
-正式发布版本以 GitHub Release 为准。每个版本发布前均在 GitHub Actions 的 AMD64 与 ARM64 上实际执行：源码安装、升级、回滚与卸载，官方 Docker 6.3.6 镜像的 Compose 安装与升级，以及在 Debian 12（sudo）、Ubuntu 26.04（sudo-rs）、宝塔/aaPanel 目录布局的 Nginx 及其在 Ubuntu 26.04（sudo-rs）上的组合中的反向代理 IP 修复（含面板在服务之外重启 Nginx 的情形）。宝塔面板本身与真实商业账号仍需自行验收。
+正式发布版本以 GitHub Release 为准。每个版本发布前均在 GitHub Actions 的 AMD64 与 ARM64 上实际执行：源码安装、升级、回滚与卸载，官方 Docker 镜像的 Compose 安装与升级（6.3.6）、root 宿主代理与 `docker run` 容器（6.8.6），以及在 Debian 12（sudo）、Ubuntu 26.04（sudo-rs）、宝塔/aaPanel 目录布局的 Nginx 及其在 Ubuntu 26.04（sudo-rs）上的组合中的反向代理 IP 修复（含面板在服务之外重启 Nginx 的情形）。宝塔面板本身与真实商业账号仍需自行验收。
 
 ---
 
 ## 🚀 快速安装
 
-> **安装前：** 备份宿主持久化数据及扩展配置目录（包含 `settings.sqlite`、`settings.key`），保留主机恢复权限。启用 `ENABLE_AUTH=1`、设置强 `SERVER_PASS`；HTTPS 反向代理时填写准确的 HTTPS `PUBLIC_ORIGIN`（无路径及末尾斜杠），本地 HTTP 时留空。不要直接在公网开放未验证的服务。
+> **安装前：** 备份宿主持久化数据及扩展配置目录（包含 `settings.sqlite`、`settings.key`），保留主机恢复权限。启用 `ENABLE_AUTH=1`、设置强 `SERVER_PASS`；HTTPS 反向代理时填写准确的 HTTPS `PUBLIC_ORIGIN`（无路径及末尾斜杠），本地 HTTP 时留空。建议每个部署只使用一个 HTTPS 登录域名，启用商业验证码时尤其如此，见[登录域名与多域名](docs/providers.zh-CN.md#登录域名与多域名)。不要直接在公网开放未验证的服务。
 
 ### 一键部署
 
 确认信任本项目的 [安装脚本](bootstrap.sh) 后，在服务器终端复制以下一条命令（需要 curl）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.0/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.1/bootstrap.sh | bash
 ```
 
 自动下载固定版本并进入安装菜单：先只读检测常见宿主路径和官方 Compose 项目（唯一匹配时直接选中），显示部署、版本、服务状态与组件。每次更改都先显示一份完整计划，**只确认一次**；确认前不做任何更改：
@@ -96,7 +96,7 @@ curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus
 
 新部署默认监听 `127.0.0.1:8082`，密码保存在新部署目录的私有 `.env` 文件中；通过 HTTPS 反向代理远程访问。查询与卸载使用显式命令；不会以 root 运行构建、安装系统依赖或覆盖自定义配置；systemd 停启可能需要 sudo 授权。
 
-已有 Compose 服务须使用持久化 `/home/electerm/data` 和对应的 DB_PATH。CAPTCHA Plus 注册在该 Compose 文件中（标记注释之间），编辑文件时请保留这些行。直接 docker run 和复杂自定义配置需人工适配。无交互终端时可传入明确参数，详见 [安装指南](docs/install.zh-CN.md)。
+已有 Compose 服务须使用持久化 `/home/electerm/data` 和对应的 DB_PATH。CAPTCHA Plus 注册在该 Compose 文件中（标记注释之间），编辑文件时请保留这些行。用 `docker run` 启动的容器以 `--container <容器名>` 代替 Compose 文件；复杂自定义配置需人工适配。无交互终端时可传入明确参数，详见 [安装指南](docs/install.zh-CN.md)。
 
 <details>
 <summary>已有手动注册或自定义 config.js 的部署</summary>
@@ -125,7 +125,7 @@ node scripts/manage-host.js install /opt/electerm-web
 | 环境变量 | 用途 |
 |:---|:---|
 | `ENABLE_AUTH` / `SERVER_PASS` | 官方宿主认证与管理员密码 |
-| `PUBLIC_ORIGIN` | HTTPS 反向代理的真实来源 |
+| `PUBLIC_ORIGIN` | HTTPS 反向代理的真实来源（建议的唯一登录域名） |
 | `CAPTCHA_SETTINGS_DIR` | 私有持久化配置目录；默认位于 DB_PATH 下的 captcha-plus |
 | `PLUS_LOGIN_IP_SOURCE` / `PLUS_TRUSTED_PROXY_IPS` | 可信 IP 获取方式与代理范围 |
 | `CAPTCHA_TYPE` / `MFA_MODE` | 验证码组合及二次验证模式的初始设置 |
@@ -204,7 +204,7 @@ npm ci --prefix tools/lint && npm run lint
 
 ## 🗺️ 路线图
 
-统一限流与资源保护已在 v0.12.0 发布，见[限流与资源保护](docs/rate-limiting.zh-CN.md)；v0.13.0 是一次质量版本，修复了登录路径上的安全与性能问题并清理了仓库；v0.14.0 加快了验证码加载，并在安装与更新前校验发布签名，见[性能说明](docs/performance.zh-CN.md)与[发布签名](docs/install.zh-CN.md#发布签名)。后续计划见[路线图](docs/roadmap.zh-CN.md)。
+统一限流与资源保护已在 v0.12.0 发布，见[限流与资源保护](docs/rate-limiting.zh-CN.md)；v0.13.0 是一次质量版本，修复了登录路径上的安全与性能问题并清理了仓库；v0.14.0 加快了验证码加载，并在安装与更新前校验发布签名，见[性能说明](docs/performance.zh-CN.md)与[发布签名](docs/install.zh-CN.md#发布签名)；v0.14.1 修复了反向代理真实 IP 识别、支持 `docker run` 容器，并明确了商业验证码的[登录域名规则](docs/providers.zh-CN.md#登录域名与多域名)。后续计划见[路线图](docs/roadmap.zh-CN.md)。
 
 ---
 

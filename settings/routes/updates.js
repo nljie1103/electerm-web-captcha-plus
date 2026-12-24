@@ -29,7 +29,10 @@ export function mountUpdates(app, ctx) {
     if (Object.keys(req.body).sort().join(',') !== 'backupConfirmed,directProxyConfirmed,password' || req.body.backupConfirmed !== true || req.body.directProxyConfirmed !== true) return err(res, 400, 'repair-confirmation-required')
     const agent = updateQueue.status()
     if (!agent.available || !agent.repairDomain) return err(res, 503, 'repair-not-authorized')
-    if (req.headers.origin !== 'https://' + agent.repairDomain) return err(res, 403, 'repair-origin-mismatch')
+    // The console is open on one of the domains the repair covers. The host
+    // has already checked that the origin is its own.
+    const origin = URL.canParse(req.headers.origin) ? new URL(req.headers.origin) : null
+    if (origin?.protocol !== 'https:' || !agent.repairDomains.includes(origin.hostname)) return err(res, 403, 'repair-origin-mismatch')
     if (runtime.ipStatus(req).currentIp) return err(res, 409, 'ip-already-verified')
     try {
       return res.status(202).json(updateQueue.enqueueRepair())

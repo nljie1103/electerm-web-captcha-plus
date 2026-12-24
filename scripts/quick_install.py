@@ -20,10 +20,11 @@ from manager import (
     host_env,
     lang,
     preflight,
+    standalone,
 )
 
 COMPOSE_NAMES = ('compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml')
-OFFICIAL_TAG = '6.3.6'
+OFFICIAL_TAG = '6.8.6'
 
 
 def ask(tty, prompt, default=None):
@@ -185,23 +186,21 @@ def compose_candidates():
     for path in sorted(candidates):
         try:
             result = subprocess.run(
-                ['docker', 'compose', '-f', str(path), 'config', '--images'],
+                [*standalone.command(path), 'config', '--images'],
                 check=True,
                 capture_output=True,
                 text=True,
                 timeout=10,
             )
             if any(
-                re.fullmatch(
-                    r'(?:docker\.io/)?zxdong262/electerm-web(?::[^@ ]+|@sha256:[a-f0-9]+)?',
-                    image.strip(),
-                )
+                host_compat.OFFICIAL_IMAGE.fullmatch(image.strip())
                 for image in result.stdout.splitlines()
             ):
                 eligible.append(path)
         except (OSError, subprocess.SubprocessError):
             pass
-    return eligible
+    # Containers started with docker run; each has a record instead of a file.
+    return eligible + [p for p in standalone.candidates() if p not in eligible]
 
 
 class _Both:
@@ -239,6 +238,8 @@ def choose_path(tty, candidates, label, kind=None):
 
 def compose_project(path):
     # Reuse an existing Compose project name when it can be identified uniquely.
+    if standalone.is_record(path):
+        return standalone.project(path.parent.name)
     try:
         result = subprocess.run(
             ['docker', 'compose', 'ls', '--all', '--format', 'json'],
@@ -283,7 +284,10 @@ def create_new(tty):
     )
     port = ask(tty, '本地监听端口 / Local port', '8082')
     common.require(port.isdecimal() and 1024 <= int(port) <= 65535, 'Port must be 1024–65535.')
-    origin = ask(tty, 'HTTPS 反代域名（没有则留空） / HTTPS origin (optional)')
+    origin = ask(
+        tty,
+        'HTTPS 登录域名，建议只用一个，例如 https://login.example.com（没有则留空） / HTTPS login domain, one is recommended (optional)',
+    )
     if origin:
         from urllib.parse import urlsplit
 
@@ -420,9 +424,7 @@ def source_registered(host):
 def compose_registered(path):
     try:
         project = compose_project(path)
-        cmd = ['docker', 'compose', '-f', str(path)]
-        if project:
-            cmd += ['-p', project]
+        cmd = standalone.command(path, project)
         config = json.loads(
             subprocess.run(
                 [*cmd, 'config', '--format', 'json'],
@@ -435,10 +437,7 @@ def compose_registered(path):
         eligible = [
             name
             for name, service in config.get('services', {}).items()
-            if re.fullmatch(
-                r'(?:docker\.io/)?zxdong262/electerm-web(?::[^@ ]+|@sha256:[a-f0-9]+)?',
-                service.get('image', ''),
-            )
+            if host_compat.OFFICIAL_IMAGE.fullmatch(service.get('image', ''))
         ]
         if len(eligible) != 1 or not re.fullmatch(r'[A-Za-z0-9_-]+', eligible[0]):
             return False
@@ -517,7 +516,7 @@ def wizard(tty):
     )
     if not mode:
         tty.write(
-            '  1. 已有 Docker Compose / Existing Compose\n'
+            '  1. 已有 Docker 部署（Compose 或独立容器） / Existing Docker deployment (Compose or a standalone container)\n'
             '  2. 已有源码部署 / Existing source host\n'
             '  3. 全新 Docker 部署 / New Docker deployment\n'
             '  0. 退出 / Exit\n'
@@ -531,13 +530,13 @@ def wizard(tty):
         common.require(choice in ('1', '2'), 'Choose 1, 2, 3 or 0.')
         mode = 'docker' if choice == '1' else 'source'
     if mode == 'docker':
-        path = choose_path(tty, composes, 'Compose file', 'docker')
+        path = choose_path(tty, composes, 'Docker', 'docker')
         action = 'upgrade' if compose_registered(path) else 'install'
         args = ['docker', action, '--compose-file', str(path)]
         project = compose_project(path)
         if project:
             args += ['--project-name', project]
-        tty.write(f'Docker Compose: {path}\n')
+        tty.write(f'Docker: {path}\n')
     else:
         host = choose_path(tty, sources, 'Electerm Web directory', 'source')
         action = 'upgrade' if source_registered(host) else 'install'

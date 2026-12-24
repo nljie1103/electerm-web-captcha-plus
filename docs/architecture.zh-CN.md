@@ -67,7 +67,7 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 - 连续 `failures` 次确定的失败后先进行有限的恢复（重启天爱，每个 `cooldown` 周期最多 `attempts` 次），仍失败才进入 UNAVAILABLE。故障一经确认，在 RECOVERING 期间保持确认，直到连续 `successes` 次正常（防止反复切换）。
 - 商业验证码只在备用验证获授权时探测，最多每 5 分钟一次；腾讯与极验没有健康信号，保持 UNKNOWN。
 
-`login/captcha.js` 在签发挑战时按验证项决定是否切换，只依据 `health.failoverActive(provider)`（已监测、已授权、已确认）。被替换的验证项保留自己的键，并从第一个正常的渲染器（先原生、再纯 JavaScript）获得独立的字符挑战（答案、编号、有效期）；没有可用渲染器则拒绝签发（fail closed）。服务器记录每个键由哪种方式承担（`entry.effective`），核验只依据该记录。核验时服务无法应答返回 503 `captcha-unavailable`，从不算作答错。
+`login/captcha.js` 在签发挑战时按验证项决定是否切换，依据 `health.failoverActive(provider)`（已监测、已授权、已确认）；商业验证码还要求 `captcha/hostnames.js` 确认当前登录域名属于该平台的预期域名。域名不在预期列表中时完全不签发，且这两种情况都不会到达监测。被替换的验证项保留自己的键，并从第一个正常的渲染器（先原生、再纯 JavaScript）获得独立的字符挑战（答案、编号、有效期）；没有可用渲染器则拒绝签发（fail closed）。服务器记录每个键由哪种方式承担（`entry.effective`），核验只依据该记录。核验时服务无法应答返回 503 `captcha-unavailable`，从不算作答错。
 
 ## 内置天爱运行时
 
@@ -110,6 +110,7 @@ CAPTCHA Plus 默认保持注册：宿主自身的更新、重新构建、容器�
 |:---|:---|:---|:---|
 | 源码 | 宿主的 `config.js`（上游 git 不跟踪） | `git pull`、`npm ci`、重新构建；systemd drop-in `50-captcha-plus.conf` 在每次启动前恢复缺失的 `config.js`（`manage-host.js ensure`） | 宿主登录不再调用扩展或 `config.js` 被替换（不启动）；启动后 CAPTCHA Plus 不响应（`manage-host.js verify` 使本次启动失败） |
 | Docker | 部署自身 Compose 文件中、标记注释之间的四个绑定挂载（`scripts/manager/compose_registration.py`） | 按该文件的每次重建（面板重建与更新镜像、`docker compose up`）及重启；root 主机上宿主代理的守护会补回这些行，并重建缺少挂载的容器 | 镜像不会调用扩展（不启动）；root 主机上，CAPTCHA Plus 不响应的容器会被守护停止 |
+| `docker run` 容器 | 相同的挂载，通过按容器自身的 `docker inspect` 定义重建来加入（`scripts/manager/standalone.py`）；一份仅 root 可读的记录代替 Compose 文件 | 重启与主机重启；宿主代理的守护会为手动重新 `docker run` 的容器补上挂载，并保留其新定义 | 与 Compose 相同 |
 
 两种生成的 `config.js` 都先运行 `host-guard.js`：它在宿主自己的文件中检查宿主加载登录扩展、在密码前及验证时调用扩展的代码路径（文件列表在 `host-compat.js`；`test/host-compat.test.js` 对每个固定宿主运行该检查），缺少任何一处就在加载任何内容前抛出错误。宿主把抛错的 `config.js` 视为启动失败。Docker 的 `config.js` 还会加载 `host-state.js`，读取宿主状态目录（部署信息与代理信任；Compose 文件中设置的值优先）。Compose 修改是经 `docker compose config` 校验的文本插入（服务配置除这几个挂载外必须完全一致），原文件先备份，卸载时若文件未被改动则原样恢复。
 
@@ -117,7 +118,7 @@ CAPTCHA Plus 默认保持注册：宿主自身的更新、重新构建、容器�
 
 | 范围 | 已测试 |
 |:---|:---|
-| Electerm Web 宿主 | 6.3.6（`0ea3040`，最早支持版本）与 `f9bca38`（原生设置菜单，上游 PR #43）；官方 Docker 镜像 `zxdong262/electerm-web:6.3.6` |
+| Electerm Web 宿主 | 6.3.6（`0ea3040`，最早支持版本）、`f9bca38`（原生设置菜单，上游 PR #43）、6.6.6（`5785b2c`）与 6.8.9（`006a58b`）；官方 Docker 镜像 6.3.6 与 6.8.6（[版本与摘要](compatibility.zh-CN.md#已测试的-electerm-web-版本)） |
 | 运行环境 | Node.js 24；内置天爱服务需要 Java 21 |
 | 架构 | amd64 与 arm64（GitHub 托管运行器） |
 | 权限与反向代理 | Debian 12 + sudo.ws；Ubuntu 26.04 + sudo-rs 0.2.13；宝塔/aaPanel 目录布局 + Nginx 1.26 |

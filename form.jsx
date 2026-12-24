@@ -127,6 +127,11 @@ export function createForm(host, early = null) {
           setCaptchaLoadFailed(true)
           return
         }
+        if (status === 403 && data?.error === 'hostname-not-authorized') {
+          setCaptchaLoadFailed(true)
+          setCaptchaError(data.error)
+          return
+        }
         if (!ok || typeof data?.type !== 'string') throw new Error('CAPTCHA')
         prefetch(data, lang)
         const tianai = captchaParts(data).find(part => part.type === 'tianai')

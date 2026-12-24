@@ -64,7 +64,7 @@ test('reCAPTCHA startup validation and new combined policy', () => {
 test('reCAPTCHA challenge is bound to login and consumed once', async () => {
   const provider = createRecaptcha(config, async () => response(valid))
   const mfa = createLoginMfa({ ...functionalLimits, ENABLE_AUTH: '1', CAPTCHA_TYPE: 'recaptcha' }, { cloudProvider: provider })
-  const req = body => ({ body, socket: { remoteAddress: '127.0.0.1' }, headers: { origin: 'http://localhost' } })
+  const req = body => ({ body, socket: { remoteAddress: '127.0.0.1' }, headers: { origin: 'https://login.example.com' } })
   const generate = async () => {
     let challenge
     await mfa.challenge(req({}), { json(value) {

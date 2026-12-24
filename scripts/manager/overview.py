@@ -44,6 +44,10 @@ def site_names(port):
         from proxy_repair import nginx_route
 
         pid, _ = nginx_route.nginx_master()
+        found = nginx_route.proxy_config.process(pid)
+        options = (
+            nginx_route.proxy_config.master_options(found['title'], '/', '/')[2] if found else []
+        )
         prefix = [] if os.geteuid() == 0 else ['sudo', '-n', '--']
 
         def run(*args):
@@ -54,8 +58,8 @@ def site_names(port):
         binary = run('readlink', '-e', '--', f'/proc/{pid}/exe').strip()
         if not binary.startswith('/'):
             return None
-        files = nginx_route.proxy_config.split_dump(run(binary, '-T'))
-        return nginx_route.tls_proxy_hostnames(files, port)
+        files = nginx_route.proxy_config.split_dump(run(binary, *options, '-T'))
+        return nginx_route.proxy_config.candidate_hostnames(files, port)
     except (ImportError, *READ_ERRORS):
         return None
 

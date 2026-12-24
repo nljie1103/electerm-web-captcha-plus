@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto'
-import { mkdirSync, lstatSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { chmodSync, readdirSync, mkdirSync, lstatSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { secretFields } from './schema.js'
@@ -20,9 +20,20 @@ function privatePath(path, directory = false) {
   }
 }
 
+// On a new data volume Docker itself creates this directory, readable by
+// everyone, as the parent of the console's request folder (a mount). While
+// it holds nothing else it is made private, as if it were created here; a
+// directory that already has content is judged as it is.
+function claimMountParent(dir) {
+  const stat = lstatSync(dir)
+  if (!stat.isDirectory() || (stat.mode & 0o077) === 0 || stat.uid !== process.getuid?.()) return
+  if (readdirSync(dir).every(name => name === 'online-update')) chmodSync(dir, 0o700)
+}
+
 export function openSecurityStore(directory, { validateEffective } = {}) {
   const dir = resolve(directory)
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 })
+  else claimMountParent(dir)
   privatePath(dir, true)
   const keyPath = resolve(dir, 'settings.key')
   const dbPath = resolve(dir, 'settings.sqlite')

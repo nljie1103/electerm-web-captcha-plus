@@ -13,7 +13,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from manager import common, consent, deploy, docker_install, host_env, systemd
+from manager import common, consent, deploy, docker_install, host_env, persistence, systemd
 from quick_install import unit_matches_host
 
 MARK = '# Managed by Electerm Web CAPTCHA Plus online updater'
@@ -125,17 +125,35 @@ def permission_rule(user, binary, unit):
     )
 
 
+def root_only(path):
+    """Root owns the file and every directory above it, and nobody else can write."""
+    return all(
+        st.st_uid == 0 and not st.st_mode & 0o022
+        for st in (p.stat() for p in (path, *path.parents))
+    )
+
+
 def validate_service_for_grant(info):
+    """Refuse a unit whose stop or start could run anything of its own as root.
+
+    The extension's own startup guard (manager/persistence.py) is the one
+    drop-in accepted: an installation without online updates has it too.
+    """
+    drop_ins = [Path(p) for p in (info.get('DropInPaths') or '').split()]
+    guarded = [
+        p
+        for p in drop_ins
+        if p.name == persistence.NAME and root_only(p) and persistence.OWN.fullmatch(p.read_text())
+    ]
     common.require(
-        info.get('LoadState') == 'loaded' and not info.get('DropInPaths'),
-        'Automatic authorization requires a standard systemd unit without drop-ins',
+        info.get('LoadState') == 'loaded' and drop_ins == guarded,
+        'Automatic authorization requires a standard systemd unit without custom drop-ins',
     )
     common.require(
         not any(
             info.get(key)
             for key in (
-                'ExecStartPre',
-                'ExecStartPost',
+                *(() if guarded else ('ExecStartPre', 'ExecStartPost')),
                 'ExecStop',
                 'ExecStopPost',
                 'ExecCondition',
@@ -145,14 +163,16 @@ def validate_service_for_grant(info):
         'Custom service hooks require manual authorization',
     )
     fragment = Path(info.get('FragmentPath') or '/nonexistent').resolve(strict=True)
-    for path in (fragment, *fragment.parents):
-        st = path.stat()
-        common.require(
-            st.st_uid == 0 and not st.st_mode & 0o022,
-            'Service unit and its parent directories must be root-owned and not writable by other users',
-        )
+    common.require(
+        root_only(fragment),
+        'Service unit and its parent directories must be root-owned and not writable by other users',
+    )
     # Privileged systemd executable prefixes must not run as root.
     text = fragment.read_text()
+    common.require(
+        not re.search(r'^\s*Exec(StartPre|StartPost)\s*=\s*\S', text, re.M),
+        'Custom service hooks require manual authorization',
+    )
     common.require(
         not re.search(r'^\s*Exec\w+\s*=\s*[-:@|]*[+!]', text, re.M),
         'Privileged service directives require manual authorization',

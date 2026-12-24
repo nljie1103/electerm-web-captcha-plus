@@ -13,7 +13,7 @@ from manager import common
 ROOT = Path('/usr/local/lib/captcha-plus-proxy')
 # Passwordless operations of the deployment user. revoke is deliberately
 # absent: only the administrator's own sudo can remove the repair.
-ACTIONS = ('check', 'status', 'apply', 'rollback', 'commit')
+ACTIONS = ('check', 'status', 'inspect', 'apply', 'rollback', 'commit')
 
 
 # Installed in this order, so a partial upgrade never pairs a protocol 2
@@ -33,13 +33,14 @@ RELEASED_HELPERS = {
         '706bc634aade2e278a4e9aef4c3ab9212db6f60eeab23d5d218a9b622ab4c4bb': 2,  # v0.8.0
         'befa6ffdb649b47a84c37468de9dbb1db1f10f1bc12e542e8e1d9249c8742ef8': 2,  # v0.8.1-v0.9.1
         'd8c964bdc420b67a55571dd3b6b89f5d71a82f69164c9ca4e6d03823573c4ca8': 2,  # v0.10.0
+        '5c1f8e5094b8877d332693c0ab274d95ef34f0d599e65660bb2eb742f4d741fa': 2,  # v0.11.0-v0.14.0
     },
     'proxy_config.py': {
         'bf7a1eb30bc8fa40b1332ed9c1864538a2da66c50601c5ac32c4e68c90cc594e': 1,  # v0.6.6, v0.6.7
         '34d53a16f7c13a8d0256e420bb3ce95e265265978e5ca02fd8d4a6e917458cf3': 2,  # v0.7.0-v0.7.9
         '9fcaae00ee371dbc0e3408ccb0eddabd1fd96a492b86fc651c5cba348fc1e9af': 2,  # v0.8.0
         '84675c780ececdf51471e62fc7190202b85ad0b950591c31b6364551906be8c8': 2,  # v0.8.1-v0.9.1
-        '441507540d46bdfb6b685041bb3f3a29268ca4369c4036d302e7645a64ac8f68': 2,  # v0.10.0-v0.11.0
+        '441507540d46bdfb6b685041bb3f3a29268ca4369c4036d302e7645a64ac8f68': 2,  # v0.10.0-v0.14.0
     },
 }
 USABLE = ('current', 'compatible')
@@ -87,6 +88,22 @@ def helper_state(helper):
     if all(v in ('bundled', proxy_config.PROTOCOL) for v in protocols):
         return 'compatible'
     return 'upgradable'
+
+
+def helper_condition(helper):
+    """The installed helper as the console and the terminal name it.
+
+    'current'; 'outdated' (an earlier release's files of this protocol: they
+    still work, without later fixes); 'incompatible' (an older protocol);
+    'modified' (files no release installed, or damaged); 'missing'.
+    """
+    if not helper.parent.is_dir() or not all(
+        (helper.parent / n).exists() for n, *_ in HELPER_FILES
+    ):
+        return 'missing'
+    return {'current': 'current', 'compatible': 'outdated', 'upgradable': 'incompatible'}.get(
+        helper_state(helper), 'modified'
+    )
 
 
 def identity(host, unit):
@@ -144,6 +161,24 @@ def helper_status(helper):
         'Unexpected helper status',
     )
     return status
+
+
+def helper_inspect(helper, admin=False):
+    """What the helper reports about each domain of its plan (proxy-root.py inspect).
+
+    An earlier release's helper has no such operation: an empty list, and
+    the callers use what those releases assumed.
+    """
+    try:
+        report = json.loads(helper_call(helper, 'inspect', admin=admin))
+        return [s for s in report['sites'] if isinstance(s['domain'], str)]
+    except HelperFailed as exc:
+        if (
+            exc.code in ('repair-not-authorized', 'invalid-request', 'helper-failed')
+            and helper_state(helper) != 'current'
+        ):
+            return []
+        raise
 
 
 def install_helper_files(helper):

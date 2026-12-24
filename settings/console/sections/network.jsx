@@ -21,6 +21,18 @@ export default function NetworkSection() {
           <Button size="small" disabled={busy || !data.ipWhitelist?.currentIp || whitelistEntries.includes(data.ipWhitelist.currentIp)} onClick={() => update('IP_WHITELIST', [...whitelistEntries, data.ipWhitelist.currentIp].join(','))}>{t('Add current IP', '添加当前 IP')}</Button>
         </Space>
         {data.ipWhitelist?.authenticatedProxy && data.ipWhitelist?.currentIp && <p className="plus-security-muted">{t('Confirm this is your own client egress IP, not a shared CDN or upstream proxy, before adding it.', '添加前请确认这是自己的客户端出口 IP，而不是 CDN 或其他用户共用的上游代理地址。')}</p>}
+        {['cloudflare', 'private'].includes(data.ipWhitelist?.kind) && (
+          <Alert
+            type="warning"
+            showIcon
+            message={data.ipWhitelist.kind === 'cloudflare'
+              ? t('This address belongs to Cloudflare, not to a visitor', '该地址属于 Cloudflare，不是访客地址')
+              : t('This is a private address', '这是内网地址')}
+            description={data.ipWhitelist.kind === 'cloudflare'
+              ? t('The proxy is trusted, but every visitor through Cloudflare shares its addresses: limits, bans and the whitelist would apply to all of them together. In Nginx, add set_real_ip_from for Cloudflare\'s published ranges and real_ip_header CF-Connecting-IP to this site.', '代理已受信任，但经 Cloudflare 的所有访客会共用其地址，限流、封禁和白名单会作用于全部访客。请在该站点的 Nginx 配置中，为 Cloudflare 公布的地址段添加 set_real_ip_from，并设置 real_ip_header CF-Connecting-IP。')
+              : t('Expected only if you are on the same private network as the server. Otherwise another proxy in front of Nginx hides the visitors\' addresses.', '仅当您与服务器处于同一内网时才属正常；否则说明 Nginx 前面还有其他代理隐藏了访客地址。')}
+          />
+        )}
         {!ipSourceReady && <Alert type="warning" showIcon message={t('Trusted IP source is not configured', '服务器尚未配置可信 IP 来源')} description={t('The whitelist can be saved but cannot be enabled until direct access or a trusted reverse proxy is configured on the host.', '可以先保存名单，但启用前必须在主机配置直连或可信反向代理。不能直接信任端口穿透传入的 IP 请求头。')} />}
         {activeSection === 'network' && (
           <ProxyRepairPanel
@@ -29,6 +41,7 @@ export default function NetworkSection() {
             password={password}
             ip={data.ipWhitelist?.currentIp}
             peer={data.ipWhitelist?.peer}
+            reason={data.ipWhitelist?.reason}
             command={repairCommand}
             state={proxyRepairState({ ipStatus: data.ipWhitelist, whitelistEnabled })}
             docker={data.host?.mode === 'docker'}

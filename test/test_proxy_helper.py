@@ -148,13 +148,29 @@ class IncludeClosureTests(TreeCase):
     def test_unverifiable_configuration_is_refused(self):
         for text in (
             'perl_modules perl/lib;\n',
-            'include /srv/*/x.conf;\n',
-            'http { content_by_lua_block { ngx.say("x") } }\n',
+            'http { content_by_lua_block { ngx.say("x") \n',
             'include a b;\n',
         ):
             with self.subTest(text=text):
                 self.write('etc/nginx/nginx.conf', text)
                 self.refused('nginx-tree-unsupported')
+
+    def test_wildcard_directories_are_followed_and_every_one_is_checked(self):
+        self.write('etc/nginx/nginx.conf', 'include sites/*/x.conf;\n')
+        self.write('etc/nginx/sites/a/x.conf', '# a\n')
+        self.write('etc/nginx/sites/b/y.conf', '# not matched\n')
+        self.assertIn(str(self.conf_dir / 'sites/a/x.conf'), self.closure())
+        # b has no x.conf yet; whoever may write there could add one.
+        (self.conf_dir / 'sites/b').chmod(0o777)
+        self.refused('nginx-tree-untrusted')
+
+    def test_lua_blocks_are_code_and_not_read_as_configuration(self):
+        self.write(
+            'etc/nginx/nginx.conf',
+            'http { init_by_lua_block { x = "}" -- include /tmp/evil;\n y = [[ } ]] } include conf.d/*.conf; }\n',
+        )
+        self.write('etc/nginx/conf.d/a.conf', '# loaded\n')
+        self.assertEqual(len(self.closure()), 2)
 
     def test_hash_inside_a_word_is_not_a_comment(self):
         self.write('etc/nginx/nginx.conf', 'include conf.d/a#b.conf;\n')
@@ -257,8 +273,13 @@ class HelperTests(TreeCase):
             patch.object(self.helper, 'HOME', self.home),
             patch.object(self.helper, 'PRIVATE_DIR', self.private),
             patch.object(self.helper, 'invoke', invoke),
+            patch.object(self.helper, 'reload_master', lambda *a: self.calls.append(('reload',))),
             # A native nginx.service master (MainPID); reload goes through systemctl.
-            patch.object(self.helper, 'verify_nginx', lambda p: (1, {'start': 0}, 'main')),
+            patch.object(
+                self.helper,
+                'verify_nginx',
+                lambda p: (1, {'start': 0, 'title': pc.MASTER_TITLE + b'nginx'}, 'main'),
+            ),
             patch.object(self.helper, 'root_owned', pc.root_owned),
             patch.object(pc, 'SYSTEM_CONFIG', self.conf_dir),
             patch('os.fchown'),
@@ -481,6 +502,56 @@ class MultiSiteHelperTests(HelperTests):
         self.assertEqual(caught.exception.code, 'nginx-site-changed')
         self.assertEqual((self.site.read_text(), self.second.read_text()), (SITE, SECOND))
 
+    def test_inspect_says_per_domain_where_it_is_served_and_whether_it_is_proved(self):
+        h = self.helper
+        plan = self.plan_for('second.example', 'fourth.example')
+
+        def seen():
+            report = h.inspect(plan)
+            self.assertEqual((report['protocol'], report['pending']), (h.PROTOCOL, False))
+            return {s['domain']: s.get('proof') or s['refused'] for s in report['sites']}
+
+        self.assertEqual(set(seen().values()), {'missing'})
+        site = h.inspect(plan)['sites'][0]
+        self.assertEqual((site['address'], site['port'], site['ignored']), ('127.0.0.1', 443, []))
+        h.apply(plan)
+        h.commit(plan)
+        self.assertEqual(set(seen().values()), {'active'})
+        # A panel writes one site again, without the proof.
+        self.second.write_text(SECOND)
+        self.assertEqual(
+            seen(),
+            {'fixture.example': 'active', 'second.example': 'missing', 'fourth.example': 'missing'},
+        )
+
+    def test_a_removed_domain_loses_its_proof_and_does_not_block_the_others(self):
+        h = self.helper
+        plan = self.plan_for('second.example', 'fourth.example')
+        h.apply(plan)
+        h.commit(plan)
+        # One name leaves the file, then the whole file is deleted.
+        self.second.write_text(SECOND.replace('fourth.example', 'fifth.example'))
+        report = {s['domain']: s for s in h.inspect(plan)['sites']}
+        self.assertEqual(report['fourth.example']['refused'], 'nginx-route-missing')
+        h.apply(plan)
+        h.commit(plan)
+        self.assertEqual(self.second.read_text().count(self.line), 1)
+        (self.conf_dir / 'sites-enabled/second').unlink()
+        self.second.unlink()
+        self.site.write_text(SITE)
+        h.apply(plan)
+        h.commit(plan)
+        self.assertEqual(self.site.read_text().count(self.line), 1)
+        # None left: the reason is the answer, and nothing changes.
+        self.site.write_text(SITE.replace('fixture.example', 'gone.example'))
+        with self.assertRaises(h.Failure) as caught:
+            h.apply(plan)
+        self.assertEqual(caught.exception.code, 'nginx-route-missing')
+        self.assertNotIn(self.line, self.site.read_text())
+        # Uninstalling still works with whatever is left.
+        h.revoke(plan)
+        self.assertFalse(self.include.exists())
+
     def test_a_journal_from_v0_10_0_rolls_back(self):
         h = self.helper
         h.apply(self.plan)
@@ -583,33 +654,49 @@ class MasterReloadTests(unittest.TestCase):
         self.plan = {'nginx': '/www/server/nginx/sbin/nginx'}
         self.found = {'start': 100, 'title': b'nginx: master process /www/server/nginx/sbin/nginx'}
 
-    def reload(self, how, children, start=100):
+    def reload(self, how, children, start=100, stopping=()):
+        """children: the worker PIDs at each look; stopping: old workers' titles, one per look."""
         calls, kills = [], []
         generations = iter(children)
-        with patch.object(self.helper, 'nginx_tree', lambda p: None), patch.object(
+        titles = iter(stopping)
+
+        def process(pid):
+            if pid == 20:
+                return {'start': start, 'title': b'nginx: master process'}
+            return {'start': 1, 'title': next(titles)}
+
+        with patch.object(self.helper, 'nginx_tree', lambda p, found: ({}, [])), patch.object(
             self.helper, 'invoke', lambda *a, **k: calls.append(a) or b''
         ), patch.object(self.helper, 'verify_nginx', lambda p: (20, self.found, how)), patch.object(
             self.helper, 'workers', lambda master: next(generations)
-        ), patch.object(self.helper, 'process', lambda pid: {'start': start}), patch.object(
+        ), patch.object(self.helper, 'process', process), patch.object(
             self.helper.os, 'kill', lambda pid, sig: kills.append((pid, sig))
         ), patch.object(self.helper.time, 'sleep', lambda s: None):
             self.helper.reload_nginx(self.plan)
         return calls, kills
 
     def test_native_unit_reloads_through_systemctl(self):
-        calls, kills = self.reload('main', [])
+        calls, kills = self.reload('main', [{21}, {21}, {22}, {22}])
         self.assertIn(('/usr/bin/systemctl', 'reload', 'nginx.service'), calls)
         self.assertEqual(kills, [])
 
     def test_generated_unit_master_gets_sighup_and_new_workers(self):
-        calls, kills = self.reload('unit', [{21, 22}, {21, 22}, {21, 22, 23}])
+        calls, kills = self.reload('unit', [{21, 22}, {21, 22}, {21, 22, 23}, {23}])
         self.assertEqual(kills, [(20, self.helper.signal.SIGHUP)])
         self.assertNotIn(('/usr/bin/systemctl', 'reload', 'nginx.service'), calls)
 
+    def test_the_old_workers_stop_accepting_before_anything_is_checked(self):
+        working, stopping = b'nginx: worker process', b'nginx: worker process is shutting down'
+        looks = iter([{21}, {21, 22}, {21, 22}, {21, 22}, {21, 22}, 'never looked at'])
+        # A WebSocket can keep an old worker alive for days; it only has to stop accepting.
+        self.reload('main', looks, stopping=[working, working, stopping])
+        self.assertEqual(next(looks), 'never looked at')
+
     def test_reload_without_new_workers_fails(self):
-        with self.assertRaises(self.helper.Failure) as caught:
-            self.reload('unit', [{21}] * 200)
-        self.assertEqual(caught.exception.code, 'nginx-unavailable')
+        for how in ('unit', 'main'):
+            with self.assertRaises(self.helper.Failure) as caught:
+                self.reload(how, [{21}] * 200)
+            self.assertEqual(caught.exception.code, 'nginx-unavailable')
 
     def test_a_replaced_master_is_never_signalled(self):
         with self.assertRaises(self.helper.Failure):
@@ -617,7 +704,7 @@ class MasterReloadTests(unittest.TestCase):
 
 
 class VerifyNginxFallbackTests(unittest.TestCase):
-    """nginx.service without a main PID or member: the BT/aaPanel master is identified by evidence."""
+    """nginx.service without a main PID or member, or not running: the master is identified by evidence."""
 
     def setUp(self):
         self.helper = load_helper()
@@ -626,47 +713,42 @@ class VerifyNginxFallbackTests(unittest.TestCase):
             'start': 100,
             'title': b'nginx: master process /www/server/nginx/sbin/nginx -c /www/server/nginx/conf/nginx.conf',
         }
-        self.panel = []
+        self.searched = []
 
-    def verify(self, main_pid):
+    def verify(self, main_pid, active=True):
         def invoke(*args, output='stdout'):
+            if args[1:2] == ('is-active',) and not active:
+                raise self.helper.subprocess.CalledProcessError(3, args)
             if args[:2] == ('/usr/bin/systemctl', 'show'):
                 return f'MainPID={main_pid}\nControlGroup=\nExecStart=\n'.encode()
             if args[1:] == ('-V',):
                 return b'nginx version: nginx/1.26.3\nconfigure arguments: --prefix=/www/server/nginx\n'
             return b''
 
-        def panel_master(binary, prefix, conf):
-            self.panel.append((binary, prefix, conf))
-            return 30, self.found, 'panel'
+        def daemon_master(binary):
+            self.searched.append(binary)
+            return 30, self.found, 'daemon'
 
         def select(pid, members):
             raise pc.ConfigError('no master in the unit', 'nginx-unavailable')
 
         with patch.object(self.helper, 'invoke', invoke), patch.object(
             self.helper, 'select_master', select
-        ), patch.object(self.helper, 'panel_master', panel_master), patch.object(
+        ), patch.object(self.helper, 'daemon_master', daemon_master), patch.object(
             self.helper, 'runs_file', lambda pid, binary: True
         ), patch.object(self.helper, 'process', lambda pid: {'start': 100}), patch.object(
             self.helper.Path, 'resolve', lambda path: Path(self.plan['nginx'])
         ):
             return self.helper.verify_nginx(self.plan)
 
-    def test_master_outside_the_unit_is_identified_by_panel_evidence(self):
-        self.assertEqual(self.verify(0), (30, self.found, 'panel'))
-        self.assertEqual(
-            self.panel,
-            [
-                (
-                    '/www/server/nginx/sbin/nginx',
-                    '/www/server/nginx/',
-                    '/www/server/nginx/conf/nginx.conf',
-                )
-            ],
-        )
+    def test_master_outside_the_unit_is_identified_by_evidence(self):
+        self.assertEqual(self.verify(0), (30, self.found, 'daemon'))
+        # Another unit (openresty.service) or a manual start: no nginx.service at all.
+        self.assertEqual(self.verify(0, active=False), (30, self.found, 'daemon'))
+        self.assertEqual(self.searched, [self.plan['nginx']] * 2)
 
     def test_a_named_main_process_is_never_replaced_by_a_search(self):
         with self.assertRaises(self.helper.Failure) as caught:
             self.verify(55)
         self.assertEqual(caught.exception.code, 'nginx-unavailable')
-        self.assertEqual(self.panel, [])
+        self.assertEqual(self.searched, [])

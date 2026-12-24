@@ -74,6 +74,7 @@ def write_status(
     repair_domain=None,
     error_code=None,
     notice=None,
+    extra=None,
 ):
     fd, name = tempfile.mkstemp(prefix='.status-', dir=queue)
     try:
@@ -89,6 +90,7 @@ def write_status(
                     'operation': operation,
                     'repairDomain': repair_domain,
                     'notice': notice,
+                    **(extra or {}),
                 },
                 f,
             )
@@ -351,6 +353,26 @@ def repair_capability(settings, command):
         return None
 
 
+def repair_details(settings, command):
+    """{'repairDomains', 'helper'}: every domain of the plan and the condition
+    of the installed helper (root_helper.helper_condition), for the console."""
+    if command[:2] != ['source', 'upgrade'] or not (settings / 'proxy-repair.json').is_file():
+        return {}
+    try:
+        from proxy_repair import repair_plan, root_helper
+
+        helper = root_helper.helper_for(
+            Path(command[command.index('--host') + 1]).resolve(),
+            command[command.index('--systemd') + 1],
+        )
+        return {
+            'repairDomains': repair_plan.domains(repair_plan.read_plan(settings)),
+            'helper': root_helper.helper_condition(helper),
+        }
+    except Exception:
+        return {}
+
+
 def repair_notice(settings, command):
     """'helper-upgrade-required' while an earlier release's helper is installed."""
     if command[:2] != ['source', 'upgrade'] or not (settings / 'proxy-repair.json').is_file():
@@ -431,6 +453,8 @@ def process_request(
     phase = 'checking'
     error = None
     code = None
+    failed_domain = None
+    details = repair_details(settings, command)
     try:
         with failing_as('invalid-request'):
             job = read_private(request)
@@ -456,7 +480,13 @@ def process_request(
             nonlocal phase
             phase = next_phase
             write_status(
-                queue, 'running', tag, phase, operation=operation, repair_domain=repair_domain
+                queue,
+                'running',
+                tag,
+                phase,
+                operation=operation,
+                repair_domain=repair_domain,
+                extra=details,
             )
 
         progress('checking')
@@ -464,7 +494,13 @@ def process_request(
         def heartbeat():
             while not stop.wait(5):
                 write_status(
-                    queue, 'running', tag, phase, operation=operation, repair_domain=repair_domain
+                    queue,
+                    'running',
+                    tag,
+                    phase,
+                    operation=operation,
+                    repair_domain=repair_domain,
+                    extra=details,
                 )
 
         thread = threading.Thread(target=heartbeat, daemon=True)
@@ -485,6 +521,7 @@ def process_request(
         cause = exc.__cause__ or exc
         # Journal gets the code and exception class only; no paths or values.
         print('Online update failed:', code, type(cause).__name__, flush=True)
+        failed_domain = getattr(cause, 'domain', None)
         state = 'failed'
         error = 'failed-' + phase
     finally:
@@ -501,6 +538,7 @@ def process_request(
         operation,
         repair_domain,
         code,
+        extra={**details, 'failedDomain': failed_domain},
     )
     active.unlink(missing_ok=True)
     return state, tag if isinstance(tag, str) and TAG.fullmatch(tag) else None
@@ -537,6 +575,7 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         state, tag = 'idle', None
         phase, error, operation, code = None, None, None, None
+        failed_domain = None
         try:
             last = read_private(queue / 'status.json')
             if last.get('state') in ('succeeded', 'failed'):
@@ -586,6 +625,7 @@ def main():
                 domain,
                 code,
                 notice or repair_notice(settings, command),
+                {**repair_details(settings, command), 'failedDomain': failed_domain},
             )
             result = process_request(queue, settings, destination, command, repair_domain=domain)
             if result:
@@ -597,6 +637,7 @@ def main():
                     last.get('operation'),
                     last.get('errorCode'),
                 )
+                failed_domain = last.get('failedDomain')
                 notice = None
                 _repair_probe_cache.clear()
                 if state == 'succeeded' and operation == 'update':

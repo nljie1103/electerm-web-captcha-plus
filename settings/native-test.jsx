@@ -2,7 +2,8 @@ import React, { useState, useEffect, useRef } from 'react'
 import { Alert, Button } from 'antd'
 import CaptchaGroup from '../ui/captcha-group.jsx'
 import useCaptchaVerification from '../ui/use-captcha-verification.js'
-import { captchaErrorText } from '../ui/captcha-errors.js'
+import { captchaErrorText, isHostnameError } from '../ui/captcha-errors.js'
+import { hostnameAdminText } from './hostname-text.js'
 
 export default function NativeTest({ challenge, lang, transport }) {
   const [answers, setAnswers] = useState({})
@@ -40,6 +41,7 @@ export default function NativeTest({ challenge, lang, transport }) {
     <div>
       {!done && <CaptchaGroup challenge={challenge} answers={answers} setAnswers={setAnswers} lang={lang} labels={{ refreshCaptcha: zh ? '重试' : 'Retry' }} mode={document.documentElement.dataset.theme || 'light'} test progress={progress} disabled={busy} allowRefresh={false} onRefresh={failure} onError={failure} />}
       <Button disabled={!progress.receipt || busy || done} onClick={finish}>{zh ? '测试服务端验证' : 'Verify provider response'}</Button>
+      {[progress.error, ...Object.values(progress.partErrors || {})].some(isHostnameError) && <Alert showIcon type="error" message={hostnameAdminText[zh ? 1 : 0]} />}
       {message && <Alert showIcon type={done ? 'success' : 'error'} message={message} />}
     </div>
   )

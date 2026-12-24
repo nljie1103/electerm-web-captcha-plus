@@ -128,7 +128,7 @@ export default function useCaptchaVerification(challenge, answers, setAnswers, o
         const unavailable = status === 503 && result?.error === 'captcha-unavailable'
         if (google) instance.partErrors = { ...instance.partErrors, [key]: captchaErrorText(result?.error, 'en') && result.error.startsWith('recaptcha-') ? result.error : unavailable ? 'recaptcha-service-unavailable' : 'recaptcha-token-invalid' }
         else if (cloudflare) {
-          const allowed = ['turnstile-rejected', 'turnstile-service-unavailable', 'turnstile-expired', 'turnstile-config']
+          const allowed = ['turnstile-rejected', 'turnstile-hostname', 'turnstile-service-unavailable', 'turnstile-expired', 'turnstile-config']
           const code = allowed.includes(result?.error)
             ? result.error
             : status === 429
@@ -137,7 +137,7 @@ export default function useCaptchaVerification(challenge, answers, setAnswers, o
                 ? 'turnstile-service-unavailable'
                 : status === 409 ? 'turnstile-state-changed' : 'turnstile-rejected'
           instance.partErrors = { ...instance.partErrors, [key]: code }
-        } else if (result?.error === 'captcha-unavailable') instance.partErrors = { ...instance.partErrors, [key]: 'captcha-unavailable' }
+        } else if (typeof result?.error === 'string' && result.error.startsWith('captcha-') && captchaErrorText(result.error, 'en')) instance.partErrors = { ...instance.partErrors, [key]: result.error }
         if ([422, 409, 429, 503].includes(status) && challenge.type === 'multiple') {
           // A rate limit or a busy server: wait as long as Retry-After says
           // before the part can be tried again.

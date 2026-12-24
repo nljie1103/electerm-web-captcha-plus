@@ -100,6 +100,7 @@ def repair_job(settings, destination, command, progress, admin=False):
             progress('install')
             with job_errors.failing_as('helper-check-failed'):
                 helper_op('check')
+                sites = nginx_route.survey_domains(names, helper, admin)
             with job_errors.failing_as('helper-apply-failed'):
                 helper_op('apply')
             applied = True
@@ -116,10 +117,9 @@ def repair_job(settings, destination, command, progress, admin=False):
             progress('health')
             with job_errors.failing_as('health-check-failed'):
                 systemd.check_source_http(unit, ('127.0.0.1', port, ''))
-            # Every domain of the deployment must carry the proof.
+            # Each domain of the deployment is proved on its own.
             with job_errors.failing_as('proxy-proof-failed'):
-                for name in names:
-                    nginx_route.proof_check(name)
+                result = nginx_route.verify_domains(sites)
             with job_errors.failing_as('helper-apply-failed'):
                 helper_op('commit')
         except BaseException as exc:
@@ -147,6 +147,7 @@ def repair_job(settings, destination, command, progress, admin=False):
             raise
         (settings / JOURNAL).unlink(missing_ok=True)
         prune_env_backups(host, deploy.keep_backups())
+        return result
 
 
 def read_journal(settings):

@@ -5,12 +5,14 @@ import React from 'react'
 import { useState, useRef, useEffect } from 'react'
 import { Alert, Button, Input, Select, Space, Tag, Modal, Spin } from 'antd'
 import { Secret, TOTP } from 'otpauth'
-import { emailFields, providerFields, providerProgress, requiresTotpConfirmation } from '../ui/security-form-fields.js'
+import { hostnameAdminText } from './hostname-text.js'
+import { emailFields, optionalFields, providerFields, providerProgress, requiresTotpConfirmation } from '../ui/security-form-fields.js'
 import { ConsoleContext } from './console/context.js'
 import { saveBlockMessages, saveBlockReason } from './console/save-rules.js'
 import AuditSection from './console/sections/audit.jsx'
 import AvailabilitySection from './console/sections/availability.jsx'
 import CaptchaSection from './console/sections/captcha.jsx'
+import HostnamesSection from './console/sections/hostnames.jsx'
 import LimitsSection from './console/sections/limits.jsx'
 import DeploymentSection from './console/sections/deployment.jsx'
 import NetworkSection from './console/sections/network.jsx'
@@ -182,7 +184,7 @@ export default function SecuritySettings({ lang }) {
   const whitelistEnabled = policy.ENABLE_IP_WHITELIST === '1'
   const whitelistEntries = (policy.IP_WHITELIST || '').split(',').filter(Boolean)
   const repairDomain = window.location.hostname
-  const repairCommand = window.location.protocol === 'https:' && window.location.port === '' ? authorizeRepairCommand({ host: data?.host, version: data?.extensionVersion, domain: repairDomain }) : ''
+  const repairCommand = window.location.protocol === 'https:' ? authorizeRepairCommand({ host: data?.host, version: data?.extensionVersion, domain: repairDomain }) : ''
   const ipSourceReady = data?.ipWhitelist?.source !== 'disabled' && !!data?.ipWhitelist
   const selectedProviders = (policy.CAPTCHA_TYPE || 'none').split(',').filter(p => p !== 'none')
   const commercialTest = (testProvider ? [testProvider] : (data?.policy?.CAPTCHA_TYPE || 'none').split(',')).some(p => ['tencent', 'geetest', 'turnstile', 'hcaptcha', 'recaptcha'].includes(p))
@@ -237,7 +239,7 @@ export default function SecuritySettings({ lang }) {
     const stored = info?.configured ?? (secret ? !!data.configuredSecrets[key] : !!data.settings[key])
     const source = info?.source
     const visible = !edited && secret && revealed?.field === key ? revealed.value : null
-    const label = t(en, cn) + (key === 'RECAPTCHA_MIN_SCORE' ? t(' (optional, default 0.5)', '（可选，默认 0.5）') : '')
+    const label = t(en, cn) + (key === 'RECAPTCHA_MIN_SCORE' ? t(' (optional, default 0.5)', '（可选，默认 0.5）') : optionalFields.includes(key) ? t(' (optional)', '（可选）') : '')
     const InputComponent = secret ? Input.Password : Input
     return (
       <div key={key} className="plus-security-field">
@@ -495,6 +497,7 @@ export default function SecuritySettings({ lang }) {
       'test-expired': t('Test challenge expired or was already used. Start a new test.', '测试验证码已过期或已使用，请重新测试。'),
       'test-storage-unavailable': t('Unable to read saved security settings.', '服务端无法读取已保存的安全配置。'),
       'test-provider-unavailable': t('The server could not initialize or contact the CAPTCHA provider.', '服务端无法初始化或连接验证码平台。'),
+      'hostname-not-authorized': t(...hostnameAdminText),
       'test-proof-rejected': t('Server verification failed. Check the challenge, keys, domain and network.', '服务端核验失败，请检查验证码、密钥、域名和网络。')
     }
     const fallback = response.status === 429
@@ -681,6 +684,7 @@ export default function SecuritySettings({ lang }) {
                 <NetworkSection />
                 <LimitsSection />
                 <CaptchaSection />
+                <HostnamesSection />
                 <AvailabilitySection />
                 <SecondFactorSection />
                 <DeploymentSection />

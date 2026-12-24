@@ -60,6 +60,10 @@ const legacyManaged = [
   'RECAPTCHA_API_KEY',
   'RECAPTCHA_HOSTNAME',
   'RECAPTCHA_MIN_SCORE',
+  // v0.14.1: login hostnames for the providers that had no such field.
+  'TENCENT_HOSTNAME',
+  'GEETEST_HOSTNAME',
+  'HCAPTCHA_HOSTNAME',
   // v0.12.0: rate limiting and resource protection (limits/catalog.js).
   ...limitFieldNames
 ]
@@ -107,7 +111,7 @@ test('schema keeps the managed, secret and default field sets', () => {
   assert.deepEqual(settingDefaults, legacyDefaults)
   assert.deepEqual(Object.keys(loginGuardDefaults), legacyManaged.slice(0, 8))
   assert.deepEqual(emailFields, ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM', 'AUTH_EMAIL'])
-  assert.deepEqual(commercialFields.tencent, ['TENCENT_APP_ID', 'TENCENT_APP_SECRET', 'TENCENT_SECRET_ID', 'TENCENT_SECRET_KEY'])
+  assert.deepEqual(commercialFields.tencent, ['TENCENT_APP_ID', 'TENCENT_APP_SECRET', 'TENCENT_SECRET_ID', 'TENCENT_SECRET_KEY', 'TENCENT_HOSTNAME'])
   assert.deepEqual(commercialFields.recaptcha, ['RECAPTCHA_PROJECT_ID', 'RECAPTCHA_SITE_KEY', 'RECAPTCHA_API_KEY', 'RECAPTCHA_HOSTNAME', 'RECAPTCHA_MIN_SCORE'])
   // Host-only fields are never managed settings.
   for (const key of [...deploymentFields.visible, ...deploymentFields.hidden]) assert.ok(!managedFields.includes(key), key)

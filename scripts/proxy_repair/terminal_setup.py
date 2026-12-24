@@ -18,18 +18,18 @@ from manager import common, consent, deploy, host_env
 from . import env_file, nginx_route, repair_plan, root_helper, sudo_rule, web_job
 
 
-def assess(args, settings, domain=None, web=True, choose=None):
+def assess(args, settings, domain=None, web=True):
     """What setting up repair would do on this host, without changing it.
 
     Returns a dict whose 'kind' is one of
       reuse       a usable helper and plan, verified now; nothing changes
       regrant     a usable helper whose passwordless rule is missing
       upgrade     helper files of an earlier release, replaced by this one
+      sites       a usable helper whose sites changed in Nginx since
       migrate     an earlier terminal repair, taken over by the helper
       authorize   a new helper (and, for web, its passwordless rule)
       kept        proxy trust the installer did not configure; left alone
       unavailable no supported, verifiable Nginx site (see 'reason')
-      skipped     the administrator chose no site among several
     and the facts an accepted plan binds the change to. settings may be
     None before a new installation's first start (no plan exists yet).
     Inspecting Nginx uses the administrator's sudo read-only.
@@ -63,10 +63,8 @@ def assess(args, settings, domain=None, web=True, choose=None):
         base['stale'] = True
     if planfile and not base['stale'] and (planfile.exists() or planfile.is_symlink()):
         plan = repair_plan.read_plan(settings)
-        repair_plan.verify_domain(plan['domain'], env)
         common.require(
-            port == plan['port'] and (not domain or domain == plan['domain']),
-            'Existing authorization is bound to another route',
+            port == plan['port'], 'Existing authorization is bound to another listener port'
         )
         state = root_helper.helper_state(helper)
         common.require(
@@ -77,19 +75,26 @@ def assess(args, settings, domain=None, web=True, choose=None):
         user = pwd.getpwuid(os.getuid()).pw_name
         found['rule'] = web or sudo_rule.existing_rule(helper, user)
         unattended = os.environ.get('CAPTCHA_PLUS_NONINTERACTIVE') == '1'
+        if not unattended:
+            found.update(changed_sites(helper, plan, env, port, domain))
         if state not in root_helper.USABLE or (state != 'current' and not unattended):
             # Files of another protocol must be replaced; files of this
             # protocol from an earlier release keep working, and are brought
             # up to this release (for example BT/aaPanel Nginx units without a
             # main PID) whenever an administrator runs the installer.
             return {**found, 'kind': 'upgrade'}
+        # The authorized domains cannot be repaired as Nginx is now: say why.
+        if found.get('reason'):
+            common.require(not explicit, found['reason'])
+            return {**found, 'kind': 'unavailable'}
+        usable = {**found, 'kind': 'sites' if found.get('sites') else 'reuse'}
         try:
             if not web:
                 root_helper.helper_call(helper, 'check', admin=True)
-                return {**found, 'kind': 'reuse'}
+                return usable
             root_helper.helper_status(helper)
             root_helper.fixed_sudo(helper, 'check')
-            return {**found, 'kind': 'reuse'}
+            return usable
         except root_helper.HelperFailed as exc:
             # A missing or protocol 1 sudo rule is granted again.
             if exc.code != 'repair-not-authorized':
@@ -133,7 +138,8 @@ def assess(args, settings, domain=None, web=True, choose=None):
         'kind': 'authorize',
         'domain': first['domain'],
         'domains': [s['domain'] for s in found['sites']],
-        'sites': [[s['domain'], str(s['config'])] for s in found['sites']],
+        'sites': nginx_route.site_pairs(found),
+        'ignored': [place for s in found['sites'] for place in s['ignored']],
         'skipped': found['skipped'],
         'source': found['source'],
         'real_ip': first['real_ip'],
@@ -143,7 +149,35 @@ def assess(args, settings, domain=None, web=True, choose=None):
     }
 
 
-CHANGING = ('regrant', 'upgrade', 'migrate', 'authorize')
+def changed_sites(helper, plan, env, port, domain):
+    """How the deployment's HTTPS sites differ from the authorized plan.
+
+    {} when they do not; otherwise the new 'sites', 'domains', 'domain' and
+    'config'; or 'reason' when Nginx now has no usable route at all.
+    """
+    try:
+        found = nginx_route.planned_sites(env, port, domain, helper)
+    except (common.InstallError, ValueError) as exc:
+        return {'reason': str(exc)}
+    # The plan's own first domain stays first while it exists.
+    found['sites'].sort(key=lambda s: s['domain'] != plan['domain'])
+    pairs = nginx_route.site_pairs(found)
+    saved = json.loads(common.run('sudo', 'cat', '--', helper.parent / 'plan.json', capture=True))
+    if pairs == (saved.get('sites') or [[saved['domain'], saved['config']]]):
+        return {}
+    first = found['sites'][0]
+    return {
+        'sites': pairs,
+        'domains': [s['domain'] for s in found['sites']],
+        'domain': first['domain'],
+        'config': first['config'],
+        'layout': found['layout'],
+        'skipped': found['skipped'],
+        'saved': saved,
+    }
+
+
+CHANGING = ('regrant', 'upgrade', 'sites', 'migrate', 'authorize')
 
 
 def explain(exc):
@@ -164,7 +198,8 @@ def explain(exc):
         ) from exc
     raise common.InstallError(
         'Web proxy repair: the running Nginx master could not be verified as the authorized one '
-        '(its binary, configuration or namespace differ); nothing was changed',
+        '(its binary, configuration or namespace differ); nothing was changed. If you installed another '
+        'Nginx on purpose, run revoke-repair and then authorize-repair',
         'nginx-unavailable',
     ) from exc
 
@@ -195,14 +230,21 @@ def describe(found, plan):
             'caution',
             f'{skipped}: 不在本计划中，保持不变 / not in this plan, left unchanged: {reason}',
         )
+    repair_plan.recommend_one_domain(plan, found.get('domains'))
+    for place in found.get('ignored') or ():
+        plan.note(
+            'caution',
+            f'Nginx 忽略了重复的 server_name（conflicting server name），不影响本次修复 / '
+            f'Nginx ignores a duplicate server_name; it does not affect this repair: {place}',
+        )
     route = f'{shown}{origin} → 127.0.0.1:{found["port"]} · {found["unit"]}' + (
         f' · {found["config"]} ({found["layout"]})' if found.get('config') else ''
     )
     if 'real_ip' in found:
         route += ' · ' + nginx_route.real_ip_text(found['real_ip'])
     helper = (
-        'root 修复器（仅可对此站点执行 check/status/apply/rollback/commit 固定操作） / '
-        'root-owned helper limited to check/status/apply/rollback/commit on this site'
+        'root 修复器（仅可对本服务的站点执行 check/status/inspect/apply/rollback/commit 固定操作） / '
+        'root-owned helper limited to check/status/inspect/apply/rollback/commit on the sites of this service'
     )
     rule = (
         'sudo：部署用户可无密码运行上述修复器固定操作（控制台“立即修复”） / '
@@ -211,7 +253,7 @@ def describe(found, plan):
     if kind == 'reuse':
         plan.note('reuse', name + ': ' + route + '（已验证 / verified）')
         return
-    if kind in ('kept', 'unavailable', 'skipped'):
+    if kind in ('kept', 'unavailable'):
         plan.note('preserve' if kind == 'kept' else 'unavailable', name + ': ' + found['reason'])
         return
     texts = {
@@ -220,11 +262,19 @@ def describe(found, plan):
             (
                 'upgrade',
                 helper
-                + ": 替换为本版本文件，固定操作与授权范围不变 / replaced with this release's files; same operations and permission scope · "
+                + ": 替换为本版本文件，仍只能执行这些固定操作 / replaced with this release's files; still only these fixed operations · "
                 + route,
             )
         ]
         + ([('reuse', rule)] if found.get('rule') else []),
+        'sites': [
+            (
+                'upgrade',
+                '修复计划改为 Nginx 中当前的站点（凭证与权限不变） / '
+                'the repair plan follows the sites Nginx has now; same proof, same permissions · '
+                + route,
+            )
+        ],
         'migrate': [
             (
                 'migrate',
@@ -243,8 +293,8 @@ def describe(found, plan):
     if kind == 'authorize':
         plan.note(
             'safety',
-            '仅限 Nginx 直接接收访客连接（无 CDN/上游代理）；不会自动启用白名单 / '
-            'only for Nginx receiving visitors directly (no CDN or upstream proxy); never enables the allowlist',
+            'Nginx 前面有 CDN 或负载均衡时，须先在该站点配置真实 IP 还原（set_real_ip_from、real_ip_header），否则所有访客共用上游地址；不会自动启用白名单 / '
+            'behind a CDN or load balancer, first restore the visitor address in this site (set_real_ip_from, real_ip_header), or all visitors share the upstream address; never enables the allowlist',
         )
 
 
@@ -256,12 +306,29 @@ def apply(found):
     if kind == 'reuse':
         print('Web proxy repair: existing fixed authorization reused and verified')
         return True
-    if kind in ('kept', 'unavailable', 'skipped'):
+    if kind in ('kept', 'unavailable'):
         print('Web proxy repair: not offered on this host (' + found['reason'] + ').')
         return False
     common.require(found['planfile'] is not None, 'Private extension settings directory required')
     user = pwd.getpwuid(os.getuid()).pw_name
-    if kind in ('regrant', 'upgrade'):
+    if kind in ('regrant', 'upgrade', 'sites'):
+        if found.get('sites'):
+            private = {
+                **found['saved'],
+                'domain': found['domain'],
+                'config': str(found['config']),
+                'sites': found['sites'],
+            }
+            if kind == 'upgrade':
+                # The new files first: an earlier helper reads older plans only.
+                root_helper.install_helper_files(helper)
+            sudo_rule.update_plan(helper, private)
+            env_file.atomic_env(
+                found['planfile'],
+                json.dumps(
+                    {**found['plan'], 'domain': found['domain'], 'domains': found['domains']}
+                ),
+            )
         return sudo_rule.reauthorize(
             helper, found['plan'], upgrade=kind == 'upgrade', rule=found['rule']
         )
@@ -293,7 +360,7 @@ def apply(found):
     return True
 
 
-def configure(args, settings, domain=None, web=True, choose=None):
+def configure(args, settings, domain=None, web=True):
     """Set up repair for this host: reuse, upgrade, migrate or authorize.
 
     web=True grants the deployment user's passwordless helper rule, so the
@@ -303,7 +370,7 @@ def configure(args, settings, domain=None, web=True, choose=None):
     confirmation of a plan for this operation alone. Returns True when a
     usable helper and plan are in place.
     """
-    found = assess(args, settings, domain, web, choose or terminal_chooser)
+    found = assess(args, settings, domain, web)
     if found['kind'] in CHANGING and not consent.approved(
         'repair', facts(found), lambda plan: describe(found, plan)
     ):
@@ -313,16 +380,6 @@ def configure(args, settings, domain=None, web=True, choose=None):
         )
         return False
     return apply(found)
-
-
-def terminal_chooser(hosts):
-    """Ask the administrator which of several HTTPS sites to use (a target selection, not consent)."""
-    terminal = consent.terminal()
-    if terminal is None:
-        raise nginx_route.RepairSkipped()
-    reader, writer = terminal
-    with reader, writer:
-        return nginx_route.choose_hostname(reader, writer, hosts)
 
 
 # The exact line terminal repair-ip wrote before v0.7.1 (v0.6.4 kept the
@@ -348,15 +405,15 @@ def legacy_terminal_repair(host, env, port, domain=None):
         or not proxy_config.TOKEN_RE.fullmatch(token)
     ):
         return None
-    nginx = nginx_route.nginx_binary()
-    files = proxy_config.split_dump(common.run('sudo', nginx, '-T', capture=True))
+    nginx, options = nginx_route.running_nginx()
+    files = nginx_route.loaded_files(nginx, options)
     found = [(name, match) for name, text in files.items() for match in LEGACY_LINE.finditer(text)]
     if len(found) != 1:
         return None
     name, match = found[0]
     line = match.group(0)
     sanitized = {n: (t.replace(line, '', 1) if n == name else t) for n, t in files.items()}
-    names = [domain] if domain else nginx_route.tls_proxy_hostnames(sanitized, port)
+    names = [domain] if domain else proxy_config.candidate_hostnames(sanitized, port)
     names = [
         d
         for d in names
@@ -484,6 +541,29 @@ def private_settings_dir(host):
     return settings
 
 
+def print_result(result):
+    """What the end-to-end check proved, per domain."""
+    for domain in result['verified']:
+        print(f'Verified over HTTPS / 已通过 HTTPS 验证: {domain}')
+    for domain in result['untrusted']:
+        print(
+            f'  {domain}: the certificate is not one this host trusts (normal for a CDN origin certificate) / '
+            '证书不受本机信任（CDN 源站证书属正常情况）'
+        )
+    for domain, place in result['ignored']:
+        print(
+            f'  {domain}: Nginx ignores a duplicate server_name at {place}; this repair is not affected / '
+            'Nginx 忽略了此处重复的 server_name（conflicting server name），不影响本次修复'
+        )
+    for domain, code in result['refused']:
+        print(f'NOT repaired, left as it was / 未修复，保持原样: {domain} ({code})')
+    print(
+        'Proxy repair complete. Refresh Access protection and confirm the displayed IP before adding it to the whitelist.'
+        if not result['refused']
+        else 'Proxy repair completed only for the verified domains above. / 仅上述已验证的域名修复完成。'
+    )
+
+
 def terminal_repair(args, domain=None):
     """`source repair-ip`: the console's repair job, run now from the host terminal.
 
@@ -523,13 +603,11 @@ def terminal_repair(args, domain=None):
         'install': 'applying the Nginx change and restarting',
         'health': 'verifying the HTTPS route',
     }
-    web_job.repair_job(
+    result = web_job.repair_job(
         settings,
         destination,
         command,
         lambda phase: print('Repair:', stages.get(phase, phase), flush=True),
         admin=True,
     )
-    print(
-        'Proxy repair complete. Refresh Access protection and confirm the displayed IP before adding it to the whitelist.'
-    )
+    print_result(result)

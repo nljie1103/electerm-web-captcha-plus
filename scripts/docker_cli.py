@@ -23,7 +23,7 @@ from manager import (
     preflight,
     report,
 )
-from proxy_repair import docker_job, nginx_route, root_helper
+from proxy_repair import docker_job, nginx_route, repair_plan, root_helper, terminal_setup
 
 
 def require_root(what):
@@ -67,6 +67,9 @@ def grant_text(grant):
 
 
 def describe_deployment(plan, dep):
+    if dep.standalone:
+        plan.note('detected', f'独立容器 / Standalone container: {dep.compose.parent.name}')
+        return
     plan.note(
         'detected',
         f'Docker Compose {dep.compose}，服务 {dep.service}，项目 {dep.project} / '
@@ -144,6 +147,13 @@ def skipped_note(plan, found):
             'caution',
             f'https://{domain} 不在本计划中，保持不变 / not in this plan, left unchanged: {reason}',
         )
+    repair_plan.recommend_one_domain(plan, found.get('domains'))
+    for place in found.get('ignored') or ():
+        plan.note(
+            'caution',
+            f'Nginx 忽略了重复的 server_name，不影响本次修复 / Nginx ignores a duplicate server_name; '
+            f'it does not affect this repair: {place}',
+        )
 
 
 def run_authorize(args):
@@ -152,7 +162,7 @@ def run_authorize(args):
     queue = registered(dep)
     hours = int(args.grant_hours or docker_host.GRANT_HOURS_DEFAULT)
     common.require(1 <= hours <= docker_host.GRANT_HOURS_MAX, '--grant-hours must be 1-168')
-    found = docker_job.assess(dep, args.domain, choose=terminal_chooser)
+    found = docker_job.assess(dep, args.domain)
     plan = consent.Plan('授权计划 / Execution plan: authorize console proxy repair (Docker)')
     describe_deployment(plan, dep)
     skipped_note(plan, found)
@@ -222,7 +232,7 @@ def run_repair(args):
     require_root('docker repair-ip')
     dep, _ = docker_host.deployment(args)
     registered(dep)
-    found = docker_job.assess(dep, args.domain, choose=terminal_chooser)
+    found = docker_job.assess(dep, args.domain)
     plan = consent.Plan('IP 修复计划 / Execution plan: repair IP from the terminal (Docker)')
     describe_deployment(plan, dep)
     skipped_note(plan, found)
@@ -245,14 +255,21 @@ def run_repair(args):
     common.require(consent.approved('docker-repair-run', facts, lambda p: None), 'Not approved')
     docker_job.install_helper(found)
     try:
-        docker_job.repair(dep, found, lambda phase: print('Repair:', phase, flush=True), web=False)
+        result = docker_job.repair(
+            dep, found, lambda phase: print('Repair:', phase, flush=True), web=False
+        )
     except Exception as exc:
         code = getattr(exc, 'code', None)
         raise common.InstallError(
             'Proxy repair failed and was rolled back (' + str(code or exc) + ')'
         ) from exc
-    report.record('done', 'IP 修复 / IP repair', sites_text(found))
-    print('Proxy repair complete. Refresh Access protection and confirm the displayed IP.')
+    report.record(
+        'done' if not result['refused'] else 'failed',
+        'IP 修复 / IP repair',
+        ', '.join('https://' + d for d in result['verified'])
+        + ''.join(f' · {d}: {code}' for d, code in result['refused']),
+    )
+    terminal_setup.print_result(result)
     return True
 
 
@@ -375,9 +392,3 @@ def print_status(dep):
             last.get('at', ''),
         )
     return s
-
-
-def terminal_chooser(hosts):
-    from proxy_repair import terminal_setup
-
-    return terminal_setup.terminal_chooser(hosts)

@@ -16,6 +16,7 @@ drop-in before the service starts again.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -58,6 +59,17 @@ def render(host, destination, binary=None):
         + f'ExecStartPre={quote(binary)} {quote(script)} ensure {quote(host)}\n'
         + f'ExecStartPost={quote(binary)} {quote(script)} verify {quote(host)}\n'
     )
+
+
+# Runs manage-host.js as the service user and nothing else (no '+' or '!').
+OWN = re.compile(
+    re.escape(MARK)
+    + r'\n\[Service\]\n'
+    + ''.join(
+        rf'{key}="[^"\n]+" "[^"\n]+/scripts/manage-host\.js" {action} "[^"\n]+"\n'
+        for key, action in (('ExecStartPre', 'ensure'), ('ExecStartPost', 'verify'))
+    )
+)
 
 
 def current(unit):

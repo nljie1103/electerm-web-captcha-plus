@@ -10,14 +10,20 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 
-from manager import common  # noqa: E402
 from proxy_repair import docker_job  # noqa: E402
 
 TOKEN = 'b' * 64
 
 
 def site(domain, config='/etc/nginx/sites-enabled/electerm'):
-    return {'domain': domain, 'config': Path(config), 'real_ip': None}
+    return {
+        'domain': domain,
+        'config': Path(config),
+        'configs': [Path(config)],
+        'real_ip': None,
+        'target': {'address': '127.0.0.1', 'port': 443, 'proxy_protocol': False},
+        'ignored': [],
+    }
 
 
 class MultiDomain(unittest.TestCase):
@@ -42,7 +48,7 @@ class MultiDomain(unittest.TestCase):
             (
                 docker_job.nginx_route,
                 'detect_sites',
-                lambda env, port, domain=None: {
+                lambda env, port, domain=None, helper=None: {
                     'sites': [dict(s) for s in self.found_sites],
                     'source': 'Nginx',
                     'nginx': Path('/usr/sbin/nginx'),
@@ -60,7 +66,7 @@ class MultiDomain(unittest.TestCase):
         self.assertEqual(found['domain'], 'a.example')
         self.assertEqual(found['domains'], ['a.example', 'b.example'])
         self.assertEqual(
-            docker_job.plan_sites(found),
+            docker_job.nginx_route.site_pairs(found),
             [
                 ['a.example', '/etc/nginx/sites-enabled/electerm'],
                 ['b.example', '/etc/nginx/sites-enabled/b'],
@@ -99,14 +105,18 @@ class MultiDomain(unittest.TestCase):
             docker_job.install_helper(found)
             self.assertEqual(updated[0]['token'], TOKEN)
             self.assertEqual([s[0] for s in updated[0]['sites']], ['b.example', 'a.example'])
+            # --domain does not take the other site out of an existing plan.
+            self.assertEqual(docker_job.assess(self.dep, 'a.example')['domains'], found['domains'])
+            with self.assertRaisesRegex(docker_job.common.InstallError, 'c.example does not'):
+                docker_job.assess(self.dep, 'c.example')
             # Unchanged sites: the plan is left alone.
             updated.clear()
             again = docker_job.assess(self.dep, None)
-            updated_plan = {**old, 'sites': docker_job.plan_sites(again)}
+            updated_plan = {**old, 'sites': docker_job.nginx_route.site_pairs(again)}
             docker_job.install_helper({**again, 'existing': updated_plan})
             self.assertEqual(updated, [])
 
-    def test_removing_the_authorized_domain_needs_a_revoke(self):
+    def test_a_removed_first_domain_gives_way_to_the_ones_that_remain(self):
         self.helper.parent.mkdir(parents=True)
         old = {
             'domain': 'gone.example',
@@ -116,11 +126,17 @@ class MultiDomain(unittest.TestCase):
             'token': TOKEN,
             'identity': self.helper.parent.name,
         }
+        updated = []
         with patch.object(docker_job, 'helper_plan', lambda helper: old), patch.object(
             docker_job.root_helper, 'helper_state', lambda helper: 'current'
-        ):
-            with self.assertRaisesRegex(common.InstallError, 'revoke'):
-                docker_job.assess(self.dep, None)
+        ), patch.object(
+            docker_job.sudo_rule, 'update_plan', lambda helper, plan: updated.append(plan)
+        ), patch.object(docker_job.root_helper, 'helper_call', lambda *a, **k: ''):
+            docker_job.install_helper(docker_job.assess(self.dep, None))
+        (plan,) = updated
+        self.assertEqual((plan['token'], plan['identity']), (TOKEN, old['identity']))
+        self.assertEqual([s[0] for s in plan['sites']], ['a.example', 'b.example'])
+        self.assertEqual([plan['domain'], plan['config']], plan['sites'][0])
 
     def test_the_repair_proves_every_domain_and_records_them(self):
         plan = {
@@ -143,6 +159,10 @@ class MultiDomain(unittest.TestCase):
             'helper': str(self.helper),
         }
         proved = []
+        inspected = [
+            {'domain': 'a.example', 'address': '127.0.0.1', 'port': 443},
+            {'domain': 'b.example', 'address': '192.0.2.7', 'port': 443},
+        ]
         stack = contextlib.ExitStack()
         for obj, name, value in (
             (docker_job, 'helper_plan', lambda helper: plan),
@@ -158,12 +178,20 @@ class MultiDomain(unittest.TestCase):
             (docker_job, 'set_trust', lambda dep, text: None),
             (docker_job, 'restart', lambda dep: None),
             (docker_job.docker_install, 'check_http', lambda *a: None),
-            (docker_job.nginx_route, 'proof_check', proved.append),
+            (docker_job.nginx_route, 'behaviour', lambda domain, target: (200, 401)),
+            (docker_job.nginx_route.root_helper, 'helper_inspect', lambda *a: inspected),
+            (
+                docker_job.nginx_route,
+                'proof_check',
+                lambda domain, target: proved.append((domain, target['address'])) or True,
+            ),
         ):
             stack.enter_context(patch.object(obj, name, value))
         with stack:
-            docker_job.repair(self.dep, target, lambda phase: None, web=True)
-        self.assertEqual(proved, ['a.example', 'b.example'])
+            result = docker_job.repair(self.dep, target, lambda phase: None, web=True)
+        # Each where Nginx listens for it, not at an assumed address.
+        self.assertEqual(proved, [('a.example', '127.0.0.1'), ('b.example', '192.0.2.7')])
+        self.assertEqual(result['verified'], ['a.example', 'b.example'])
 
     def test_a_proof_failure_on_any_domain_rolls_back(self):
         plan = {
@@ -187,9 +215,9 @@ class MultiDomain(unittest.TestCase):
         }
         helper_calls = []
 
-        def proof(domain):
+        def proof(domain, target):
             if domain == 'b.example':
-                raise common.InstallError('HTTPS proxy proof check failed')
+                raise docker_job.nginx_route.ProofFailed(domain, 'no proof')
 
         stack = contextlib.ExitStack()
         for obj, name, value in (
@@ -210,12 +238,15 @@ class MultiDomain(unittest.TestCase):
             (docker_job, 'set_trust', lambda dep, text: None),
             (docker_job, 'restart', lambda dep: None),
             (docker_job.docker_install, 'check_http', lambda *a: None),
+            (docker_job.nginx_route.root_helper, 'helper_inspect', lambda *a: []),
+            (docker_job.nginx_route, 'behaviour', lambda domain, target: (200, 401)),
             (docker_job.nginx_route, 'proof_check', proof),
         ):
             stack.enter_context(patch.object(obj, name, value))
         with stack, self.assertRaises(docker_job.JobError) as caught:
             docker_job.repair(self.dep, target, lambda phase: None, web=True)
         self.assertEqual(caught.exception.code, 'proxy-proof-failed')
+        self.assertEqual(caught.exception.__cause__.domain, 'b.example')
         self.assertEqual(helper_calls, ['check', 'apply', 'rollback'])
 
 

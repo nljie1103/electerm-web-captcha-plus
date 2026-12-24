@@ -39,14 +39,16 @@ class InferenceTests(unittest.TestCase):
         cases = {
             'https://electerm.example': 'electerm.example',
             'https://electerm.example/': None,
-            'https://electerm.example:8443': None,
+            'https://electerm.example:8443': 'electerm.example',
+            'https://electerm.example:443': None,
+            'https://user@electerm.example': None,
             'http://electerm.example': None,
             'https://Electerm.example': None,
             '': None,
         }
         for origin, expected in cases.items():
             with self.subTest(origin=origin):
-                self.assertEqual(nginx_route.origin_hostname({'PUBLIC_ORIGIN': origin}), expected)
+                self.assertEqual(repair_plan.origin_hostname({'PUBLIC_ORIGIN': origin}), expected)
 
     def test_tls_proxy_hostnames_lists_only_matching_tls_sites(self):
         files = proxy_config.split_dump(
@@ -58,28 +60,27 @@ class InferenceTests(unittest.TestCase):
             )
         )
         self.assertEqual(
-            nginx_route.tls_proxy_hostnames(files, 5577),
+            proxy_config.candidate_hostnames(files, 5577),
             ['a.example', 'b.example', 'electerm.example'],
         )
 
-    def test_unparseable_unrelated_file_is_skipped(self):
-        files = {
-            '/etc/nginx/nginx.conf': 'server_name broken {',
-            '/etc/nginx/sites-enabled/x': vhost('electerm.example'),
-        }
-        self.assertEqual(nginx_route.tls_proxy_hostnames(files, 5577), ['electerm.example'])
+    def test_syntax_nginx_accepts_in_unrelated_files_is_no_obstacle(self):
+        # Inline Lua, ${variables}, quotes inside a word and a brace that ends one.
+        unrelated = (
+            'server { listen 80; server_name lua.example;\n'
+            '  location / { content_by_lua_block { local t = {a = "}"} -- } it\'s\n ngx.say([[ } ]]) } }\n'
+            '  location ~ ^/x { set $y ${host}z; if ($http_user_agent ~* "a|b") { return 403; } add_header X it\'s; }\n}\n'
+        )
+        files = proxy_config.split_dump(dump(unrelated, vhost('electerm.example')))
+        self.assertEqual(proxy_config.candidate_hostnames(files, 5577), ['electerm.example'])
 
 
 class DetectRouteTests(unittest.TestCase):
-    def detect(self, text, env=None, domain=None, choose=None):
-        with patch.object(
-            nginx_route, 'nginx_binary', return_value=Path('/usr/sbin/nginx')
-        ), patch.object(common, 'run', return_value=text), patch.object(
-            proxy_config, 'root_owned'
-        ), patch.object(proxy_config, 'root_owned'), patch.object(
-            Path, 'lstat', return_value=SimpleNamespace(st_uid=0)
-        ):
-            return nginx_route.detect_route(env or {}, 5577, domain, choose)
+    def detect(self, text, env=None, domain=None):
+        """(domain, source, nginx, config, layout) of the first site found."""
+        found = self.sites(text, env, domain)
+        first = found['sites'][0]
+        return first['domain'], found['source'], found['nginx'], first['config'], found['layout']
 
     def test_public_origin_wins(self):
         result = self.detect(
@@ -91,24 +92,57 @@ class DetectRouteTests(unittest.TestCase):
         self.assertEqual(result[4], 'system')
 
     def test_unique_nginx_site_needs_no_input(self):
-        result = self.detect(
-            dump(vhost('electerm.example')), choose=lambda hosts: self.fail('must not ask')
-        )
+        result = self.detect(dump(vhost('electerm.example')))
         self.assertEqual(result[:2], ('electerm.example', 'Nginx'))
 
     def sites(self, text, env=None, domain=None):
         with patch.object(
-            nginx_route, 'nginx_binary', return_value=Path('/usr/sbin/nginx')
-        ), patch.object(common, 'run', return_value=text), patch.object(
-            proxy_config, 'root_owned'
-        ), patch.object(Path, 'lstat', return_value=SimpleNamespace(st_uid=0)):
+            nginx_route, 'running_nginx', return_value=(Path('/usr/sbin/nginx'), [])
+        ), patch.object(
+            nginx_route, 'loaded_files', return_value=proxy_config.split_dump(text)
+        ), patch.object(proxy_config, 'root_owned'), patch.object(
+            Path, 'lstat', return_value=SimpleNamespace(st_uid=0)
+        ):
             return nginx_route.detect_sites(env or {}, 5577, domain)
 
+    def test_sites_that_carry_this_deployments_proof_are_found_again(self):
+        """After a repair, authorizing, upgrading the helper or repairing again."""
+        helper = Path('/usr/local/lib/captcha-plus-proxy/0123456789abcdef/helper')
+        ours = proxy_config.PRIVATE_DIR / (helper.parent.name + '.conf')
+        other = proxy_config.PRIVATE_DIR / 'fedcba9876543210.conf'
+        plain = dump(vhost('one.example'))
+
+        def proved(include):
+            at = plain.index('proxy_pass http://127.0.0.1:5577;') + len(
+                'proxy_pass http://127.0.0.1:5577;'
+            )
+            return (
+                plain[:at]
+                + proxy_config.include_line(include)
+                + plain[at:]
+                + f'\n# configuration file {include}:\n'
+                + proxy_config.private_header('a' * 64)
+            )
+
+        def planned(text, domain=None):
+            files = proxy_config.split_dump(text)
+            with patch.object(
+                nginx_route, 'running_nginx', return_value=(Path('/usr/sbin/nginx'), [])
+            ), patch.object(nginx_route, 'loaded_files', return_value=files), patch.object(
+                proxy_config, 'root_owned'
+            ), patch.object(Path, 'lstat', return_value=SimpleNamespace(st_uid=0)):
+                return nginx_route.planned_sites({}, 5577, domain, helper)
+
+        for text in (plain, proved(ours)):
+            self.assertEqual([s['domain'] for s in planned(text)['sites']], ['one.example'])
+        # The proof of another deployment is not ours to ignore.
+        with self.assertRaisesRegex(common.InstallError, 'already sets a proxy proof header'):
+            planned(proved(other))
+        with self.assertRaisesRegex(common.InstallError, 'two.example does not proxy'):
+            planned(proved(ours), 'two.example')
+
     def test_several_sites_of_one_deployment_are_one_plan_without_a_question(self):
-        result = self.detect(
-            dump(vhost('one.example'), vhost('two.example')),
-            choose=lambda hosts: self.fail('a deployment is never chosen by domain'),
-        )
+        result = self.detect(dump(vhost('one.example'), vhost('two.example')))
         self.assertEqual(result[:2], ('one.example', 'Nginx'))
         found = self.sites(dump(vhost('one.example'), vhost('two.example')))
         self.assertEqual([s['domain'] for s in found['sites']], ['one.example', 'two.example'])
@@ -157,7 +191,23 @@ class DetectRouteTests(unittest.TestCase):
             self.detect(dump(vhost('other.example')), {'PUBLIC_ORIGIN': 'https://electerm.example'})
 
 
+MASTER = b'nginx: master process /www/server/nginx/sbin/nginx -c /www/server/nginx/conf/nginx.conf'
+
+
 class NginxBinaryTests(unittest.TestCase):
+    def setUp(self):
+        for patcher in (
+            patch.object(proxy_config, 'root_owned'),
+            patch.object(proxy_config, 'process', lambda pid, *a: {'title': MASTER}),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def active(self, returncode=0):
+        return patch.object(
+            root_helper.subprocess, 'run', return_value=SimpleNamespace(returncode=returncode)
+        )
+
     def test_reads_the_running_binary_through_sudo(self):
         # F20: /proc/<pid>/exe of a root process is unreadable to the deployment user.
         calls = []
@@ -168,12 +218,17 @@ class NginxBinaryTests(unittest.TestCase):
                 return 'MainPID=4242\nControlGroup=/system.slice/nginx.service\n'
             return '/www/server/nginx/sbin/nginx\n'
 
-        with patch.object(
-            root_helper.subprocess, 'run', return_value=SimpleNamespace(returncode=0)
-        ), patch.object(common, 'run', side_effect=run), patch.object(
+        with self.active(), patch.object(common, 'run', side_effect=run), patch.object(
             proxy_config, 'select_master', return_value=(4242, {}, 'main')
         ) as select, patch.object(proxy_config, 'root_owned') as owned:
-            self.assertEqual(nginx_route.nginx_binary(), Path('/www/server/nginx/sbin/nginx'))
+            # nginx -T repeats the running master's own options.
+            self.assertEqual(
+                nginx_route.running_nginx(),
+                (
+                    Path('/www/server/nginx/sbin/nginx'),
+                    ['-c', '/www/server/nginx/conf/nginx.conf'],
+                ),
+            )
         select.assert_called_once_with(4242, set())
         self.assertIn(('sudo', 'readlink', '-e', '--', '/proc/4242/exe'), calls)
         owned.assert_called_once_with(Path('/www/server/nginx/sbin/nginx'))
@@ -185,88 +240,103 @@ class NginxBinaryTests(unittest.TestCase):
                 return 'MainPID=0\nControlGroup=/system.slice/nginx.service\n'
             return '/www/server/nginx/sbin/nginx\n'
 
-        with patch.object(
-            root_helper.subprocess, 'run', return_value=SimpleNamespace(returncode=0)
-        ), patch.object(common, 'run', side_effect=run), patch.object(
+        with self.active(), patch.object(common, 'run', side_effect=run), patch.object(
             proxy_config, 'unit_processes', return_value={7, 8}
         ) as members, patch.object(
             proxy_config, 'select_master', return_value=(7, {}, 'unit')
-        ) as select, patch.object(proxy_config, 'root_owned'):
+        ) as select:
             self.assertEqual(nginx_route.nginx_master(), (7, 'unit'))
-            self.assertEqual(nginx_route.nginx_binary(), Path('/www/server/nginx/sbin/nginx'))
+            self.assertEqual(nginx_route.running_nginx()[0], Path('/www/server/nginx/sbin/nginx'))
         members.assert_called_with('/system.slice/nginx.service')
         select.assert_called_with(0, {7, 8})
 
-    def test_inactive_unmanaged_or_replaced_binary_is_explained(self):
-        with patch.object(
-            root_helper.subprocess, 'run', return_value=SimpleNamespace(returncode=3)
-        ):
-            with self.assertRaisesRegex(common.InstallError, 'no active nginx.service'):
-                nginx_route.nginx_binary()
+    def test_no_nginx_at_all_or_a_replaced_binary_is_explained(self):
+        with self.active(3), patch.object(Path, 'iterdir', return_value=[]):
+            with self.assertRaisesRegex(
+                common.InstallError, 'nginx.service is not running.*no other'
+            ):
+                nginx_route.running_nginx()
 
         def show(*args, capture=False, **kwargs):
             return 'MainPID=0\nControlGroup=/system.slice/nginx.service\n'
 
-        with patch.object(
-            root_helper.subprocess, 'run', return_value=SimpleNamespace(returncode=0)
-        ), patch.object(common, 'run', side_effect=show), patch.object(
+        with self.active(), patch.object(common, 'run', side_effect=show), patch.object(
             proxy_config, 'unit_processes', return_value=set()
-        ):
+        ), patch.object(Path, 'iterdir', return_value=[]):
             with self.assertRaisesRegex(common.InstallError, 'started outside systemd'):
-                nginx_route.nginx_binary()
+                nginx_route.running_nginx()
 
         def run(*args, capture=False, **kwargs):
             if args[0] == 'sudo':
                 raise subprocess.CalledProcessError(1, args)
             return 'MainPID=4242\n'
 
-        with patch.object(
-            root_helper.subprocess, 'run', return_value=SimpleNamespace(returncode=0)
-        ), patch.object(common, 'run', side_effect=run), patch.object(
+        with self.active(), patch.object(common, 'run', side_effect=run), patch.object(
             proxy_config, 'select_master', return_value=(4242, {}, 'main')
         ):
             with self.assertRaisesRegex(common.InstallError, 'reload Nginx'):
-                nginx_route.nginx_binary()
+                nginx_route.running_nginx()
+
+    def test_nginx_warnings_are_not_shown_and_errors_are(self):
+        # The reported terminal output: warnings about unrelated sites.
+        done = SimpleNamespace(
+            returncode=0,
+            stdout=dump(vhost('electerm.example')),
+            stderr='nginx: [warn] conflicting server name "x.example" on 0.0.0.0:443, ignored\n',
+        )
+        with patch.object(nginx_route.subprocess, 'run', return_value=done) as run:
+            files = nginx_route.loaded_files(Path('/usr/sbin/nginx'), ['-c', '/opt/n.conf'])
+        self.assertEqual(run.call_args.args[0][-3:], ['-c', '/opt/n.conf', '-T'])
+        self.assertIn('/etc/nginx/sites-enabled/site0', files)
+        done.returncode, done.stderr = 1, 'nginx: [emerg] unknown directive "x" in /etc/nginx/a:3\n'
+        with patch.object(nginx_route.subprocess, 'run', return_value=done):
+            with self.assertRaisesRegex(
+                common.InstallError, r'unknown directive "x" in /etc/nginx/a:3'
+            ):
+                nginx_route.loaded_files(Path('/usr/sbin/nginx'))
 
 
-class PanelCandidateTests(unittest.TestCase):
-    """A BT/aaPanel master the panel restarted outside nginx.service (the helper verifies it fully)."""
+class DaemonCandidateTests(unittest.TestCase):
+    """A master outside nginx.service (the helper verifies it fully)."""
 
-    MASTER = (
-        b'nginx: master process /www/server/nginx/sbin/nginx -c /www/server/nginx/conf/nginx.conf'
-    )
-
-    def find(self, table, exes):
+    def find(self, table, namespaces=None):
         with tempfile.TemporaryDirectory() as proc:
-            for pid in [*table, 'self', 'stat']:
+            for pid in [*table, 'stat']:
                 (Path(proc) / str(pid)).mkdir()
+            (Path(proc) / 'self' / 'ns').mkdir(parents=True)
+            (Path(proc) / 'self' / 'ns' / 'mnt').symlink_to('mnt:[1]')
             with patch.object(
                 proxy_config, 'process', lambda pid, proc: table.get(pid)
-            ), patch.object(nginx_route, 'read_exe', lambda pid: exes.get(int(pid))):
-                return nginx_route.panel_candidate(
+            ), patch.object(
+                nginx_route,
+                'read_link',
+                lambda pid, name: (namespaces or {}).get(int(pid), 'mnt:[1]'),
+            ):
+                return nginx_route.daemon_candidate(
                     common.InstallError('started outside systemd'), Path(proc)
                 )
 
     def master(self, **changes):
-        return {'root': True, 'ppid': 1, 'start': 1, 'title': self.MASTER, **changes}
+        return {'root': True, 'ppid': 1, 'start': 1, 'title': MASTER, **changes}
 
-    def test_the_panel_master_is_found(self):
-        table = {
-            40: self.master(),
-            41: self.master(ppid=40, title=b'nginx: worker process'),
-            50: self.master(),
-        }
-        exes = {40: '/www/server/nginx/sbin/nginx', 50: '/usr/sbin/nginx'}
-        self.assertEqual(self.find(table, exes), (40, 'panel'))
+    def test_the_one_master_is_found_whatever_its_path(self):
+        worker = self.master(ppid=40, title=b'nginx: worker process')
+        self.assertEqual(self.find({40: self.master(), 41: worker}), (40, 'daemon'))
+        custom = self.master(title=b'nginx: master process /opt/nginx/sbin/nginx')
+        self.assertEqual(self.find({40: custom, 41: worker}), (40, 'daemon'))
 
-    def test_none_or_several_keep_the_reason(self):
+    def test_none_several_or_one_in_a_container_is_explained(self):
         with self.assertRaisesRegex(common.InstallError, 'started outside systemd'):
-            self.find({40: self.master(root=False)}, {40: '/www/server/nginx/sbin/nginx'})
-        with self.assertRaisesRegex(common.InstallError, 'more than one BT/aaPanel master'):
-            self.find(
-                {40: self.master(), 42: self.master()},
-                {40: '/www/server/nginx/sbin/nginx', 42: '/www/server/nginx/sbin/nginx'},
-            )
+            self.find({40: self.master(root=False)})
+        with self.assertRaisesRegex(common.InstallError, 'more than one Nginx'):
+            self.find({40: self.master(), 42: self.master()})
+        with self.assertRaisesRegex(common.InstallError, 'runs in a container'):
+            self.find({40: self.master(ppid=900)}, {40: 'mnt:[7]'})
+        # A container's master beside the host's own is not the host's.
+        self.assertEqual(
+            self.find({40: self.master(ppid=900), 42: self.master()}, {40: 'mnt:[7]'}),
+            (42, 'daemon'),
+        )
 
 
 class ConfigureTests(unittest.TestCase):
@@ -300,7 +370,15 @@ class ConfigureTests(unittest.TestCase):
                 detect(*a)
                 if detect
                 else {
-                    'sites': [{'domain': route[0], 'config': route[3], 'real_ip': route[5]}],
+                    'sites': [
+                        {
+                            'domain': route[0],
+                            'config': route[3],
+                            'configs': [route[3]],
+                            'real_ip': route[5],
+                            'ignored': [],
+                        }
+                    ],
                     'source': route[1],
                     'nginx': route[2],
                     'layout': route[4],

@@ -327,7 +327,23 @@ def update_job(dep, release, state, caps, tag, progress):
     )
 
 
-def status_payload(state, tag, phase, error, operation, code, grant, caps, notice):
+def repair_details(grant):
+    """{'repairDomains', 'helper'}: every domain the helper's plan covers and the
+    condition of the installed helper, for the console."""
+    if not grant:
+        return {}
+    from proxy_repair import docker_job, root_helper
+
+    helper = Path(grant['helper'])
+    out = {'helper': root_helper.helper_condition(helper)}
+    with contextlib.suppress(Exception):
+        out['repairDomains'] = docker_job.plan_domains(docker_job.helper_plan(helper))
+    return out
+
+
+def status_payload(
+    state, tag, phase, error, operation, code, grant, caps, notice, failed_domain=None
+):
     return {
         'state': state,
         'tag': tag if isinstance(tag, str) and TAG.fullmatch(tag) else None,
@@ -344,11 +360,14 @@ def status_payload(state, tag, phase, error, operation, code, grant, caps, notic
             'repair': docker_host.grant_state(grant),
             'guard': True,
         },
+        'failedDomain': failed_domain,
+        **repair_details(grant),
     }
 
 
 def process(queue, dep, release, progress_status, caps):
-    """Run one queued request; return (state, tag, operation, phase, error, code) or None."""
+    """Run one queued request; return (state, tag, operation, phase, error, code, domain)
+    or None. domain is the one whose end-to-end check failed, if one did."""
     s = queue.lstat('request.json')
     if s is None:
         return None
@@ -356,7 +375,7 @@ def process(queue, dep, release, progress_status, caps):
         if time.time() - s.st_mtime < STALE_REQUEST_SECONDS:
             return None
         queue.discard_stale()
-        return 'failed', None, None, 'checking', 'failed-checking', 'invalid-request'
+        return 'failed', None, None, 'checking', 'failed-checking', 'invalid-request', None
     queue.unlink('active.json')
     marker = os.open(
         'active.json', os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=queue.fd
@@ -366,7 +385,7 @@ def process(queue, dep, release, progress_status, caps):
         f.write('running\n')
     state = load_state(dep.home)
     tag = operation = None
-    phase, error, code = 'checking', None, None
+    phase, error, code, failed_domain = 'checking', None, None, None
     stop = threading.Event()
     thread = None
     try:
@@ -436,6 +455,7 @@ def process(queue, dep, release, progress_status, caps):
         code = exc.code if isinstance(exc, JobError) else 'unexpected'
         cause = exc.__cause__ or exc
         print('Host job failed:', code, type(cause).__name__, flush=True)
+        failed_domain = getattr(cause, 'domain', None)
         result = 'failed'
         error = 'failed-' + phase
         with contextlib.suppress(Exception):
@@ -445,7 +465,7 @@ def process(queue, dep, release, progress_status, caps):
         if thread:
             thread.join()
         queue.unlink('request.json')
-    return result, tag, operation, phase, error, code
+    return result, tag, operation, phase, error, code, failed_domain
 
 
 GUARD_SECONDS = 5
@@ -737,6 +757,36 @@ class Guard:
         )
         common.require(result.returncode == 0, 'CAPTCHA Plus probe failed')
         self.verified = (info.get('Id'), info['State'].get('StartedAt'))
+        self.follow_gateway(info)
+
+    def follow_gateway(self, info):
+        """Keep the proxy trust on the container network's current gateway.
+
+        Every visitor's connection reaches the container from that address.
+        Recreating the network (compose down and up) can change it, and the
+        repaired proxy would no longer be trusted. Only the address in the
+        trust file changes, to the one Docker reports for this container; the
+        private proof stays, and stays required.
+        """
+        trust = docker_host.trust_file(self.dep.home)
+        text = docker_host.read_host_file(trust)
+        values = docker_host.parse_trust(text) if text else {}
+        source, address, token = docker_host.TRUST_KEYS
+        if values.get(source) != 'trusted-proxy' or not values.get(token):
+            return
+        try:
+            _, current = docker_host.gateway(info, lambda: self.dep.exec('cat', '/proc/net/route'))
+        except (common.InstallError, OSError, subprocess.SubprocessError) as exc:
+            self.say('gateway:' + str(exc), 'proxy trust not checked: ' + str(exc))
+            return
+        if values.get(address) == current:
+            return
+        from proxy_repair import docker_job
+
+        docker_job.set_trust(self.dep, docker_host.trust_env(current, values[token]))
+        docker_job.restart(self.dep)
+        self.verified = None
+        self.record('updated', 'the container network has a new gateway; proxy trust follows it')
 
     def kill(self, info):
         with contextlib.suppress(OSError, subprocess.SubprocessError):
@@ -751,7 +801,7 @@ class Guard:
         """Fail closed: no sign-in at all rather than with the host password alone."""
         self.verified = None
         result = subprocess.run(
-            ['docker', 'stop', '--time', '10', info['Id']],
+            ['docker', 'stop', '-t', '10', info['Id']],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -765,14 +815,14 @@ class Guard:
 class StartWatcher:
     """Wakes the guard when a container of the registered service starts.
 
-    Reads `docker events` for this project and service (fixed arguments);
+    Reads `docker events` for this deployment's container (fixed arguments);
     when the stream ends it is restarted at most every RESTART_SECONDS, and
     the periodic check covers the gap.
     """
 
     RESTART_SECONDS = 2
 
-    def __init__(self, project, service):
+    def __init__(self, filters):
         self.cmd = [
             'docker',
             'events',
@@ -780,10 +830,7 @@ class StartWatcher:
             'type=container',
             '--filter',
             'event=start',
-            '--filter',
-            'label=com.docker.compose.project=' + project,
-            '--filter',
-            'label=com.docker.compose.service=' + service,
+            *filters,
             '--format',
             # .Actor.ID: Docker 29 removed the old top-level .ID field and
             # rejects the whole format, which silently left only the
@@ -877,6 +924,7 @@ def main(argv=None):
         'operation': None,
         'code': None,
         'notice': None,
+        'domain': None,
     }
     with contextlib.suppress(OSError, ValueError, TypeError):
         previous = queue.read('status.json')
@@ -888,6 +936,7 @@ def main(argv=None):
                 error=previous.get('error'),
                 operation=previous.get('operation'),
                 code=previous.get('errorCode'),
+                domain=previous.get('failedDomain'),
             )
     from proxy_repair import docker_job
 
@@ -913,14 +962,14 @@ def main(argv=None):
         queue.unlink('request.json')
         queue.unlink('active.json')
     guard = Guard(dep)
-    watcher = StartWatcher(args.project_name, args.service)
+    watcher = StartWatcher(dep.filters())
 
-    def publish(state, tag, phase, operation, error=None, code=None, notice=None):
+    def publish(state, tag, phase, operation, error=None, code=None, notice=None, domain=None):
         caps = docker_host.capabilities(dep.home)
         queue.write(
             'status.json',
             status_payload(
-                state, tag, phase, error, operation, code, caps.get('repair'), caps, notice
+                state, tag, phase, error, operation, code, caps.get('repair'), caps, notice, domain
             ),
         )
 
@@ -935,10 +984,11 @@ def main(argv=None):
             last['error'],
             last['code'],
             last['notice'],
+            last['domain'],
         )
         result = process(queue, dep, release, publish, caps)
         if result:
-            state, tag, operation, phase, error, code = result
+            state, tag, operation, phase, error, code, domain = result
             last.update(
                 state=state,
                 tag=tag,
@@ -947,8 +997,9 @@ def main(argv=None):
                 operation=operation,
                 code=code,
                 notice=None,
+                domain=domain,
             )
-            publish(state, tag, phase, operation, error, code)
+            publish(state, tag, phase, operation, error, code, None, domain)
             queue.unlink('active.json')
             if state == 'succeeded' and operation == 'update':
                 # Load the agent shipped with the newly installed release.

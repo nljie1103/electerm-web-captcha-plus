@@ -15,6 +15,11 @@ export class ProviderUnavailable extends Error {
 // provider gave no answer: the proof is still refused, but the visitor
 // is not told that the answer was wrong.
 export const UNAVAILABLE = 'captcha-unavailable'
+// The provider answered, and why it refused is documented: its rate limit,
+// this server's credentials, or a proof that is too old or already used.
+export const RATE_LIMITED = 'captcha-rate-limited'
+export const MISCONFIGURED = 'captcha-config'
+export const EXPIRED = 'captcha-expired'
 
 // What a probe sees in an HTTP answer from a verification API.
 export function probeHttp(response) {

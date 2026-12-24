@@ -56,18 +56,22 @@ export const securityFields = Object.freeze({
   TOTP_SECRET: secret(),
   // Commercial CAPTCHA providers, each in the order the console shows its
   // credentials. TENCENT_REGION selects the API endpoint; not a credential.
+  // *_HOSTNAME: the login hostnames the vendor allows (captcha/hostnames.js).
   TENCENT_REGION: field('cn'),
   TENCENT_APP_ID: field(undefined, { provider: 'tencent' }),
   TENCENT_APP_SECRET: secret({ provider: 'tencent' }),
   TENCENT_SECRET_ID: secret({ provider: 'tencent' }),
   TENCENT_SECRET_KEY: secret({ provider: 'tencent' }),
+  TENCENT_HOSTNAME: field(undefined, { provider: 'tencent' }),
   GEETEST_ID: field(undefined, { provider: 'geetest' }),
   GEETEST_KEY: secret({ provider: 'geetest' }),
+  GEETEST_HOSTNAME: field(undefined, { provider: 'geetest' }),
   TURNSTILE_SITE_KEY: field(undefined, { provider: 'turnstile' }),
   TURNSTILE_SECRET_KEY: secret({ provider: 'turnstile' }),
   TURNSTILE_HOSTNAME: field(undefined, { provider: 'turnstile' }),
   HCAPTCHA_SITE_KEY: field(undefined, { provider: 'hcaptcha' }),
   HCAPTCHA_SECRET_KEY: secret({ provider: 'hcaptcha' }),
+  HCAPTCHA_HOSTNAME: field(undefined, { provider: 'hcaptcha' }),
   RECAPTCHA_PROJECT_ID: field(undefined, { provider: 'recaptcha' }),
   RECAPTCHA_SITE_KEY: field(undefined, { provider: 'recaptcha' }),
   RECAPTCHA_API_KEY: secret({ provider: 'recaptcha' }),

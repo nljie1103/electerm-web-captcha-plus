@@ -445,6 +445,50 @@ class StartupGuard(unittest.TestCase):
             Path('/etc/systemd/system/electerm-web.service.d/50-captcha-plus.conf'),
         )
 
+    def test_online_updates_can_be_enabled_later_with_only_our_own_drop_in(self):
+        import provision_updater
+        from manager import persistence
+
+        with tempfile.TemporaryDirectory() as work:
+            unit = Path(work) / 'electerm-web.service'
+            unit.write_text('[Service]\nExecStart=/usr/bin/node src/app/app.js\n')
+            ours = Path(work) / persistence.NAME
+            other = Path(work) / 'override.conf'
+            other.write_text('[Service]\nExecStopPost=+/root/hook\n')
+            text = persistence.render('/srv/web', '/srv/ext', Path('/usr/bin/node'))
+            # systemctl show lists the commands of the guard with the unit.
+            info = {'LoadState': 'loaded', 'FragmentPath': str(unit), 'ExecStartPre': '{ x }'}
+
+            def check(*drop_ins, trusted=True, **more):
+                with patch.object(provision_updater, 'root_only', return_value=trusted):
+                    provision_updater.validate_service_for_grant(
+                        {**info, 'DropInPaths': ' '.join(map(str, drop_ins)), **more}
+                    )
+
+            ours.write_text(text)
+            check(ours)
+            for changed in (
+                text.replace('ExecStartPre="', 'ExecStartPre=+"'),
+                text + 'ExecStop=/bin/true\n',
+                text.replace('manage-host.js', 'other.js'),
+            ):
+                ours.write_text(changed)
+                with self.assertRaisesRegex(common.InstallError, 'custom drop-ins'):
+                    check(ours)
+            ours.write_text(text)
+            for args, more in (
+                ((ours, other), {}),
+                ((other,), {}),
+                ((ours,), {'trusted': False}),
+                ((ours,), {'ExecStopPost': '{ x }'}),
+                ((), {}),
+            ):
+                with self.assertRaises(common.InstallError):
+                    check(*args, **more)
+            unit.write_text('[Service]\nExecStartPre=/srv/hook\n')
+            with self.assertRaisesRegex(common.InstallError, 'hooks'):
+                check(ours)
+
     def test_unattended_runs_do_not_install_it(self):
         import os
 

@@ -453,6 +453,26 @@ test('proxy repair probe returns no data and never exposes or accepts web-config
   assert.equal((await f.req('/captcha-settings/api/save', { password, revision: 0, patch: { PLUS_TRUSTED_PROXY_TOKEN: 'f'.repeat(64) } })).status, 400)
 })
 
+test('a hostname list saved in the console decides at once who gets the vendor\'s challenge', async (t) => {
+  const f = await fixture(t, await temporary(t))
+  f.setCookie(await f.req('/api/login', { password }))
+  const save = async (revision, names) => assert.equal((await f.req('/captcha-settings/api/save', { password, revision, patch: { CAPTCHA_TYPE: 'turnstile', TURNSTILE_SITE_KEY: 'fixture-site-key', TURNSTILE_SECRET_KEY: 'fixture-secret-key', TURNSTILE_HOSTNAME: names } })).status, 200, names)
+  // What earlier releases saved, one hostname, keeps its meaning.
+  await save(0, 'fixture.example')
+  assert.equal((await f.req('/api/login/challenge', {})).status, 200)
+  await save(1, 'login.example')
+  const refused = await f.req('/api/login/challenge', {})
+  assert.equal(refused.status, 403)
+  assert.equal((await refused.json()).error, 'hostname-not-authorized')
+  const { hostnames } = await (await f.req('/captcha-settings/api')).json()
+  assert.equal(hostnames.canonical, 'fixture.example')
+  assert.deepEqual([hostnames.providers.turnstile.expected, hostnames.providers.turnstile.refused.hostname, hostnames.providers.turnstile.refused.count], [[{ name: 'login.example', confirmedAt: null }], 'fixture.example', 1])
+  // The password alone is still not enough there.
+  assert.equal((await f.req('/api/login', { password })).status, 401)
+  await save(2, 'login.example, fixture.example')
+  assert.equal((await f.req('/api/login/challenge', {})).status, 200)
+})
+
 test('proxy repair API requires existing session, correct password, exact authorized origin and explicit confirmations', async (t) => {
   const dir = await temporary(t)
   const f = await fixture(t, dir)
@@ -469,6 +489,9 @@ test('proxy repair API requires existing session, correct password, exact author
   assert.equal((await f.req('/captcha-settings/api/proxy-repair/start', request, { origin: 'https://other.example' })).status, 403)
   await writeFile(status, JSON.stringify({ state: 'idle', updatedAt: Date.now() }))
   assert.equal((await f.req('/captcha-settings/api/proxy-repair/start', request)).status, 503)
+  // One authorization covers every domain of the deployment, and no other.
+  await writeFile(status, JSON.stringify({ state: 'idle', updatedAt: Date.now(), repairDomain: 'first.example', repairDomains: ['first.example', 'second.example'] }))
+  assert.equal((await f.req('/captcha-settings/api/proxy-repair/start', request)).status, 403)
   await writeFile(status, JSON.stringify({ state: 'idle', updatedAt: Date.now(), repairDomain: 'fixture.example' }))
   const response = await f.req('/captcha-settings/api/proxy-repair/start', request)
   assert.equal(response.status, 202)

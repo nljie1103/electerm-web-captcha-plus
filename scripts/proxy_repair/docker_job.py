@@ -22,7 +22,7 @@ import proxy_config
 from job_errors import JobError, failing_as
 from manager import common, docker_host, docker_install
 
-from . import nginx_route, root_helper, sudo_rule
+from . import nginx_route, repair_plan, root_helper, sudo_rule
 
 JOURNAL = 'repair-journal.json'
 
@@ -50,11 +50,9 @@ def helper_plan(helper):
 
 def plan_domains(plan):
     """Every hostname a helper plan protects; plans before v0.11.0 name one."""
-    return [s[0] for s in plan.get('sites') or [[plan['domain'], plan['config']]]]
-
-
-def plan_sites(found):
-    return [[s['domain'], str(s['config'])] for s in found['sites']]
+    return list(
+        dict.fromkeys(s[0] for s in plan.get('sites') or [[plan['domain'], plan['config']]])
+    )
 
 
 def base_trust_free(dep):
@@ -79,15 +77,8 @@ def live_facts(dep):
         )
     env = docker_host.container_env(info)
     port = docker_host.published_port(info, int(env.get('PORT') or 5577))
-    network, address = docker_host.gateway(info)
+    network, address = docker_host.gateway(info, lambda: dep.exec('cat', '/proc/net/route'))
     return env, port, network, address
-
-
-def verify_origin(domain, env):
-    common.require(
-        env.get('PUBLIC_ORIGIN', '') in ('', 'https://' + domain),
-        'Hostname differs from PUBLIC_ORIGIN',
-    )
 
 
 def restart(dep):
@@ -117,6 +108,7 @@ def repair(dep, target, progress, web):
 
     target: {'domain', 'port', 'gateway', 'network', 'helper'}. web=True runs
     unattended for the console (the grant was checked by the caller).
+    Returns nginx_route.verify_domains's result.
     """
     helper = Path(target['helper'])
     with failing_as('repair-plan-invalid'):
@@ -139,7 +131,7 @@ def repair(dep, target, progress, web):
                 'Published port or container network changed since authorization',
             )
             for domain in domains:
-                verify_origin(domain, env)
+                repair_plan.verify_domain(domain, env)
             base_trust_free(dep)
         desired = docker_host.trust_env(address, plan['token'])
         trust = docker_host.trust_file(dep.home)
@@ -155,6 +147,7 @@ def repair(dep, target, progress, web):
             progress('install')
             with failing_as('helper-check-failed'):
                 root_helper.helper_call(helper, 'check', admin=True)
+                sites = nginx_route.survey_domains(domains, helper, admin=True)
             with failing_as('helper-apply-failed'):
                 root_helper.helper_call(helper, 'apply', admin=True)
             applied = True
@@ -167,10 +160,9 @@ def repair(dep, target, progress, web):
             progress('health')
             with failing_as('health-check-failed'):
                 docker_install.check_http(dep.cmd, dep.service, True)
-            # Every domain in front of the deployment must carry the proof.
+            # Each domain in front of the deployment is proved on its own.
             with failing_as('proxy-proof-failed'):
-                for domain in domains:
-                    nginx_route.proof_check(domain)
+                result = nginx_route.verify_domains(sites)
             with failing_as('helper-apply-failed'):
                 root_helper.helper_call(helper, 'commit', admin=True)
         except BaseException as exc:
@@ -183,6 +175,7 @@ def repair(dep, target, progress, web):
                 journal_path(dep.home).unlink(missing_ok=True)
             raise
         journal_path(dep.home).unlink(missing_ok=True)
+        return result
 
 
 def rollback(dep, old, helper, applied, changed):
@@ -216,7 +209,7 @@ def recover(dep):
     journal_path(dep.home).unlink(missing_ok=True)
 
 
-def assess(dep, domain, choose=None):
+def assess(dep, domain):
     """Facts a repair or authorization would bind to, read-only.
 
     Returns {'domain', 'port', 'gateway', 'network', 'helper', 'nginx',
@@ -234,27 +227,27 @@ def assess(dep, domain, choose=None):
             'Installed repair helper matches no release; administrator review required',
         )
         common.require(
-            existing['port'] == port and (not domain or domain in plan_domains(existing)),
-            'This deployment is already authorized for another route; revoke it first',
+            existing['port'] == port,
+            'This deployment is already authorized for another port; revoke it first',
         )
     # All HTTPS sites in front of this deployment, in one plan: a domain is
     # never a deployment of its own. An existing repair keeps its first site.
-    found = nginx_route.detect_sites(env, port, domain)
+    found = (
+        nginx_route.planned_sites(env, port, domain, helper)
+        if existing
+        else nginx_route.detect_sites(env, port, domain)
+    )
     if existing:
-        names = [s['domain'] for s in found['sites']]
-        common.require(
-            existing['domain'] in names,
-            'The authorized site no longer proxies to this deployment; revoke the repair first',
-        )
         found['sites'].sort(key=lambda s: s['domain'] != existing['domain'])
     for site in found['sites']:
-        verify_origin(site['domain'], env)
+        repair_plan.verify_domain(site['domain'], env)
     first = found['sites'][0]
     return {
         'domain': first['domain'],
         'domains': [s['domain'] for s in found['sites']],
         'sites': found['sites'],
         'skipped': found['skipped'],
+        'ignored': [place for s in found['sites'] for place in s['ignored']],
         'port': port,
         'gateway': address,
         'network': network,
@@ -273,11 +266,14 @@ def install_helper(found):
     if found['existing']:
         if root_helper.helper_state(helper) != 'current':
             root_helper.install_helper_files(helper)
-        sites = plan_sites(found)
+        sites = nginx_route.site_pairs(found)
         existing = found['existing']
         if (existing.get('sites') or [[existing['domain'], existing['config']]]) != sites:
             # A domain added or removed: same helper, same proof, new site list.
-            sudo_rule.update_plan(helper, {**existing, 'sites': sites})
+            sudo_rule.update_plan(
+                helper,
+                {**existing, 'domain': found['domain'], 'config': found['config'], 'sites': sites},
+            )
         root_helper.helper_call(helper, 'check', admin=True)
         return
     private = {
@@ -287,7 +283,7 @@ def install_helper(found):
         'nginx': found['nginx'],
         'config': found['config'],
         'identity': helper.parent.name,
-        'sites': plan_sites(found),
+        'sites': nginx_route.site_pairs(found),
     }
     sudo_rule.install_authorization(helper, private, 'root', False)
 

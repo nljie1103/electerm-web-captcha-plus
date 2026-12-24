@@ -1,5 +1,6 @@
 // Server-side validation of managed security settings (see schema.js).
 import { parseCaptchaTypes } from '../captcha/types.js'
+import { hostnameFields, parseHostnames } from '../captcha/hostnames.js'
 import { parseMfaMode, parseTianaiMode, parseTianaiTypes } from '../captcha/tianai-policy.js'
 import { parseWhitelist } from './ip-whitelist.js'
 import { securityFields } from './schema.js'
@@ -41,6 +42,7 @@ const rules = {
   CAPTCHA_AUTO_RECOVERY: flag('Invalid flag'),
   CAPTCHA_FAILOVER: flag('Invalid flag'),
   SMTP_PORT: port,
+  ...Object.fromEntries(hostnameFields.map(key => [key, parseHostnames])),
   TENCENT_REGION: (value) => {
     if (!['cn', 'intl'].includes(value)) throw new TypeError('Invalid Tencent region')
   }

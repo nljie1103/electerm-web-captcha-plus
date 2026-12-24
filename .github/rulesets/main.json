@@ -64,6 +64,14 @@
             "integration_id": 15368
           },
           {
+            "context": "Unit tests (host 006a58b, amd64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Unit tests (host 006a58b, arm64)",
+            "integration_id": 15368
+          },
+          {
             "context": "Installer tests (amd64)",
             "integration_id": 15368
           },
@@ -160,6 +168,22 @@
             "integration_id": 15368
           },
           {
+            "context": "Integration proxy-topologies (amd64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration proxy-topologies (arm64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration proxy-topologies-panel (amd64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration proxy-topologies-panel (arm64)",
+            "integration_id": 15368
+          },
+          {
             "context": "Integration login-limiter (amd64)",
             "integration_id": 15368
           },
@@ -181,6 +205,14 @@
           },
           {
             "context": "Integration docker-host (arm64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration docker-standalone (amd64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration docker-standalone (arm64)",
             "integration_id": 15368
           },
           {

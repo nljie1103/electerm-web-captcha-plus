@@ -1,4 +1,4 @@
-# CAPTCHA Plus 与天爱的支持范围
+# 支持范围：部署方式、宿主版本与天爱
 
 [English](compatibility.md)
 
@@ -94,3 +94,28 @@ Docker 对每个 Compose 项目与服务只保留一个容器，而旧位置的�
 | 天爱显示 `integrity_failed` 或 `permission_denied` | 运行安装器更新。它会从固定版本、带校验的安装包替换内置运行时，不会原地修改权限。 |
 | 迁移后天爱显示 `runtime_missing` | 在受管位置安装时跳过了运行时。在新位置运行安装器更新。 |
 | 希望使用系统 Java 而非内置 Java | 在宿主环境中设置 `TIANAI_ALLOW_SYSTEM_JAVA=1`。此时其来源与完整性由您负责。 |
+
+## 已测试的 Electerm Web 版本
+
+| 版本 | 来源 | 用途 |
+|:---|:---|:---|
+| 6.8.9 | 源码 [`006a58b`](https://github.com/electerm/electerm-web/commit/006a58b662011c45e80cf17dfdd17be6cf27d534) | 当前最新的已测试源码版本：单元、浏览器、源码安装与反向代理集成测试 |
+| 6.8.6 | 官方镜像 `zxdong262/electerm-web:6.8.6` | 当前最新的已测试官方镜像：Compose、root 宿主代理与 `docker run` 集成测试；新建部署默认使用此标签 |
+| 6.6.6 | 源码 `5785b2c` | 单元测试 |
+| `f9bca38` | 源码（上游 PR #43，原生设置菜单） | 单元测试与其余集成测试 |
+| 6.3.6 | 源码 `0ea3040`、官方镜像 `6.3.6` | 最早支持版本：单元测试、Compose 安装与升级 |
+
+6.8.6 镜像在测试中按摘要固定：索引 `sha256:60c3ec0436accf0c7fb8997761f9df63396e8843c81a6540864bc82866ac45fd`，AMD64 `sha256:376d0c93be9a5ba61a44ae3f9dea48a865b58f487169200646295ab6f30a203c`，ARM64 `sha256:c80b8bee1b06a1d417ed036cac8a2f6489f0958444068fd22abf745a5b622758`。摘要由 2026-12-24 拉取的官方镜像得到，已在容器内核对版本号。
+
+从 6.6.6 到 6.8.9，上游的登录会话（`browser-auth.js`）与扩展接口（`extensions.js`）没有变化；变化的是前端按清单拆分加载、登录页的下载入口与会话功能，均不影响本扩展。安装器和在线更新**从不**自动升级 Electerm Web：已有部署继续使用自己的镜像或源码。
+
+## 部署方式与反向代理
+
+| | 源码（systemd） | Docker Compose | `docker run` 独立容器 |
+|:---|:---|:---|:---|
+| 普通 Linux | 支持 | 支持 | 支持 |
+| 宝塔 | 支持 | 支持 | 支持 |
+| aaPanel | 支持 | 支持 | 支持 |
+| 反向代理 IP 一键修复（控制台与终端） | 支持 | 支持（以 root 管理） | 支持（以 root 管理） |
+
+这些组合在一次性环境中用真实的 systemd、sudo、Nginx 与 Docker 测试，架构为 AMD64 与 ARM64。宝塔和 aaPanel 使用与其相同的目录布局、Nginx 构建方式和 init 脚本模拟，**并未运行面板程序本身**；也没有在实体 ARM64 设备上测试。要求与限制见[反向代理 IP 一键修复](install.zh-CN.md#反向代理-ip-一键修复)。

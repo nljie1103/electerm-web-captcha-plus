@@ -10,11 +10,14 @@ import { createManagedTianai } from './runtime/managed-tianai.js'
 import { currentEnvironment, environmentBlock } from './runtime/environment.js'
 import { resolve } from 'node:path'
 import { createLoginGuard, loginGuardPolicy } from './settings/login-guard.js'
+import { addressKind } from './settings/address-kind.js'
 import { createIpSource, createIpWhitelist } from './settings/ip-whitelist.js'
 import { createHealthMonitor, createOverloadDetector, healthPolicy } from './captcha/health.js'
 import { healthProviders } from './captcha/health-probes.js'
+import { createHostnameLog } from './captcha/hostnames.js'
 import { createTianai } from './captcha/tianai.js'
 import { tianaiTypes } from './captcha/tianai-policy.js'
+import { parseCaptchaTypes } from './captcha/types.js'
 import { logFailure } from './failure-log.js'
 import { createProtection } from './limits/engine.js'
 import { createSessionKeys } from './limits/identity.js'
@@ -94,6 +97,8 @@ export function createExtension(env = process.env, options) {
     admit: () => protection.health()
   })
   const ipSource = createIpSource(bootstrap)
+  // Hostnames the vendors confirmed or that were refused, for the console.
+  const hostnameLog = createHostnameLog()
   // Verified visitor address for per-client limits; behind an unrepaired
   // reverse proxy every visitor shares the proxy's peer address.
   const clientKey = req => ipSource.resolve(req) || req.socket?.remoteAddress
@@ -143,7 +148,7 @@ export function createExtension(env = process.env, options) {
             return store.consumeTotpStep(secret, step)
           } finally { store.close() }
         }
-    const mfa = createLoginMfa(effective, { ...options, securityState, consumeRecoveryCode, consumeTotpStep, clientKey, health, tianaiFrame: () => clientFiles().frame })
+    const mfa = createLoginMfa(effective, { ...options, securityState, consumeRecoveryCode, consumeTotpStep, clientKey, health, hostnameLog, tianaiFrame: () => clientFiles().frame })
     if (mfa.totp && revision === null) throw new Error('TOTP requires persistent CAPTCHA_SETTINGS_DIR')
     return { env: effective, revision, whitelist: createIpWhitelist(effective, ipSource), mfa }
   }
@@ -184,8 +189,11 @@ export function createExtension(env = process.env, options) {
       await local.ensure()
     },
     proxyProbe: req => ipSource.mode === 'trusted-proxy' && ipSource.diagnose(req).authenticatedProxy && ipSource.resolve(req) === '127.0.0.2',
-    ipStatus: req => ({ source: ipSource.mode, ...ipSource.diagnose(req), currentIp: ipSource.resolve(req), matched: !!current.whitelist.matches(req) }),
-    testEngine: effective => createLoginMfa(effective, { ...options, securityState: { usedProofs: securityState.usedProofs }, tianaiFrame: () => clientFiles().frame }),
+    ipStatus: (req) => {
+      const currentIp = ipSource.resolve(req)
+      return { source: ipSource.mode, ...ipSource.diagnose(req), currentIp, kind: addressKind(currentIp), matched: !!current.whitelist.matches(req) }
+    },
+    testEngine: effective => createLoginMfa(effective, { ...options, securityState: { usedProofs: securityState.usedProofs }, hostnameLog, tianaiFrame: () => clientFiles().frame }),
     tianaiMode: local ? 'managed' : 'external',
     // Where this deployment lives (canonical path, BaoTa result and, for
     // Docker, the host's record of the container), for the console.
@@ -198,6 +206,8 @@ export function createExtension(env = process.env, options) {
     },
     health: () => ({ policy: healthPolicy(current.env), providers: health.snapshot(), tianai: local ? local.status() : null }),
     limits: () => protection.snapshot(),
+    // Display only: the hostname the console itself was opened on.
+    hostnames: req => hostnameLog.report(current.env, parseCaptchaTypes(current.env.CAPTCHA_TYPE), 'https://' + req.headers.host),
     activate: (next) => {
       guard.configure(next.env)
       protection.configure(next.env)

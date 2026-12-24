@@ -80,3 +80,11 @@ test('a container gateway is trusted only with the private proxy proof', () => {
   assert.equal(managed.resolve(req('192.0.2.254', proof)), '203.0.113.24')
   assert.equal(managed.resolve(req('192.0.2.254', { ...proof, 'x-electerm-proxy-token': 'c'.repeat(64) })), null)
 })
+
+test('a resolved address that is a CDN\'s or a private one is told apart; the ranges are those of the repair', async () => {
+  const { addressKind, cloudflareRanges } = await import('../settings/address-kind.js')
+  const { readFileSync } = await import('node:fs')
+  const python = /^CLOUDFLARE=.*?\(([\s\S]*?)\)\)$/m.exec(readFileSync(new URL('../scripts/proxy_config.py', import.meta.url), 'utf8'))[1]
+  assert.deepEqual([...python.matchAll(/'([0-9a-f.:]+\/\d+)'/g)].map(m => m[1]), [...cloudflareRanges])
+  for (const [ip, kind] of [...cloudflareRanges.map(range => [range.split('/')[0], 'cloudflare']), ['127.0.0.1', 'private'], ['::1', 'private'], ['198.51.100.7', 'public'], ['2001:db8::1', 'public'], [null, null], ['x', null]]) assert.equal(addressKind(ip), kind, String(ip))
+})

@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto'
 import { isIP } from 'node:net'
-import { UNAVAILABLE } from './errors.js'
+import { RATE_LIMITED, UNAVAILABLE } from './errors.js'
+import { parseHostnames } from './hostnames.js'
 import { vendorAgent, vendorRequest } from './vendor-http.js'
 
 const nonempty = (value, max = 4096) => typeof value === 'string' && value.length > 0 && value.length <= max && !Array.from(value).some(char => char.charCodeAt(0) <= 32 || char.charCodeAt(0) === 127)
@@ -11,6 +12,7 @@ export function validateTencentConfig(config) {
     || ![appSecret, secretId, secretKey].every(value => nonempty(value, 256))) throw new TypeError('Invalid Tencent CAPTCHA configuration')
   const region = config.TENCENT_REGION ?? 'cn'
   if (!['cn', 'intl'].includes(region)) throw new TypeError('Invalid Tencent CAPTCHA region')
+  parseHostnames(config.TENCENT_HOSTNAME)
   return { id, appSecret, secretId, secretKey, region }
 }
 const geetestFields = ['lot_number', 'captcha_output', 'pass_token', 'gen_time']
@@ -20,6 +22,7 @@ const geetestFields = ['lot_number', 'captcha_output', 'pass_token', 'gen_time']
 export function createGeeTest(config, request = vendorRequest) {
   const { GEETEST_ID: id, GEETEST_KEY: key } = config
   if (!nonempty(id, 128) || /[^a-zA-Z0-9_-]/.test(id) || !nonempty(key, 256)) throw new TypeError('Invalid GeeTest configuration')
+  parseHostnames(config.GEETEST_HOSTNAME)
   return Object.freeze({
     publicConfig: { provider: 'geetest', captchaId: id },
     warm: () => request.warm?.('https://gcaptcha4.geetest.com'),
@@ -38,7 +41,8 @@ export function createGeeTest(config, request = vendorRequest) {
           signal: AbortSignal.timeout(8000)
         })
         if (!response.ok) {
-          if (response.status === 429 || response.status >= 500) diagnose(UNAVAILABLE)
+          if (response.status === 429) diagnose(RATE_LIMITED)
+          else if (response.status >= 500) diagnose(UNAVAILABLE)
           return false
         }
         const result = await response.json()

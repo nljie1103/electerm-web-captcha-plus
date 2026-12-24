@@ -50,7 +50,7 @@ log=$(with_tty y bash "$EXT_SRC/install.sh" source upgrade --host "$HOST_DIR" --
 expect_confirmations 1 "$log" 'terminal upgrade from v0.7.0'
 ! grep -q 'New permissions' <<<"$log" || { echo "$log"; fail 'existing grants were requested again'; }
 grep -q 'passwordless stop/start of electerm-web.service' <<<"$log" || { echo "$log"; fail 'service permission not shown as reused'; }
-grep -q "replaced with this release's files; same operations and permission scope" <<<"$log" || { echo "$log"; fail 'helper upgrade not in the plan'; }
+grep -q "replaced with this release's files; still only these fixed operations" <<<"$log" || { echo "$log"; fail 'helper upgrade not in the plan'; }
 [ "$(digest "$helper")" = "$(digest "$EXT_SRC/scripts/proxy-root.py")" ] || fail 'helper not brought up to this release'
 sudo -K
 [ "$(sudo -n "$helper" status)" = '{"protocol": 2, "pending": false}' ] || fail 'helper rule not reused'

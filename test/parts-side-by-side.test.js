@@ -38,7 +38,7 @@ async function ask(mfa, body = {}) {
   await mfa.challenge(req(body), res, browserKey)
   return answer
 }
-const engine = (CAPTCHA_TYPE, options, env = {}) => createLoginMfa({ ...functionalLimits, ENABLE_AUTH: '1', CAPTCHA_TYPE, ...env }, {
+const engine = (CAPTCHA_TYPE, options, env = {}) => createLoginMfa({ ...functionalLimits, ENABLE_AUTH: '1', CAPTCHA_TYPE, TURNSTILE_HOSTNAME: 'example.test', ...env }, {
   characterFactory: async () => ({ answer: 'ABCD2', publicData: { type: 'image', image: 'fixture' } }),
   ...options
 })

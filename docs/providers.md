@@ -126,6 +126,43 @@ China uses TJCaptcha.js and captcha.tencentcloudapi.com; international uses TJNC
 
 The backend uses the GT4 validation API and computes the HMAC-SHA256 sign_token using captcha_key. The validation result carries no hostname; the scenario's domain configuration is the hostname control. [GT4 integration handbook](https://docs.geetest.com/gt4/handbook/) · [Server integration](https://docs.geetest.com/gt4/deploy/server/).
 
+## Login hostnames and several domains
+
+**Use one HTTPS login domain per deployment** and set it as the host's `PUBLIC_ORIGIN`. The CAPTCHA allowlists, cookies and sessions, origin checks, certificate, reverse proxy and any troubleshooting then all refer to one name. This is a recommendation, not a restriction: several domains keep working (leave `PUBLIC_ORIGIN` empty), and the extension never removes a domain or redirects visitors to another one.
+
+With several domains, **every login domain must be allowed by every commercial CAPTCHA you enable** and be listed in that provider's hostname field:
+
+| Provider | Hostname field | Rule in the vendor's console | Vendor reports a trustworthy hostname |
+| --- | --- | --- | --- |
+| Turnstile | `TURNSTILE_HOSTNAME` (required) | Hostname Management; a name covers its subdomains, no wildcards | Yes, checked every time |
+| reCAPTCHA | `RECAPTCHA_HOSTNAME` (required) | The key's domain list; a domain covers its subdomains | Yes, checked every time |
+| hCaptcha | `HCAPTCHA_HOSTNAME` (optional) | The site's allowed domains | No. hCaptcha documents the value as browser-derived and not for authentication |
+| Tencent | `TENCENT_HOSTNAME` (optional) | The application's domain settings | No, the result has no hostname |
+| GeeTest GT4 | `GEETEST_HOSTNAME` (optional) | The CAPTCHA ID's domain settings | No, the result has no hostname |
+
+- Each field takes up to 16 hostnames, separated by commas or spaces, for example `login.example.com, ssh.example.com`: names only, without a scheme, port, path or wildcard. List every login domain here even where the vendor allows a parent domain.
+- An empty optional field means the hostname of `PUBLIC_ORIGIN`. With neither, the extension cannot tell whether a hostname is allowed: the CAPTCHA is shown and the vendor's own restriction decides, but **no fallback CAPTCHA is offered**.
+- "Login hostnames" on the console's CAPTCHA page shows the hostname in use, the canonical one, what is expected of each provider and whether a real verification has confirmed it. The extension cannot read a vendor's allowlist, and a domain found in Nginx is not evidence of authorization.
+
+### A hostname mismatch is not an outage
+
+Where the hostname in use is missing from an enabled provider's list, no challenge is issued on it and no required step is dropped. The visitor is told to use the correct login domain or contact the administrator.
+
+None of these ever counts as an outage or leads to the fallback character CAPTCHA: a hostname that does not match or is not authorized, an invalid site or secret key, a wrong API configuration, an SDK error caused by a domain restriction, a visitor's network, a wrong answer, a rejected or expired token, repeated failures or refreshes, vendor rate limiting, overload of this server, and any error that is not recognized. Even during a real outage, a hostname that is not authorized (or cannot be judged) gets no fallback. A provider's step is replaced only when this server's own probes confirm the outage repeatedly, the administrator has turned the fallback on, and the hostname is an expected one (Turnstile, reCAPTCHA and hCaptcha; never Tencent or GeeTest).
+
+Challenges and receipts are bound to the origin (scheme, hostname, port) and the visitor address they were issued for: what is solved on one domain is not valid on another.
+
+### Moving from an earlier release
+
+- One domain, or `PUBLIC_ORIGIN` set: nothing to do.
+- Several domains: allow each login domain in every vendor's console, then list them in the fields above and save. Turnstile and reCAPTCHA used to take one hostname, so other domains could never pass; they now take a list.
+- hCaptcha with the fallback turned on but no `PUBLIC_ORIGIN`: from v0.14.1 set `HCAPTCHA_HOSTNAME`, or an hCaptcha outage no longer brings a fallback CAPTCHA. Signing in is not affected.
+- A wrong list that shuts out every login domain: stop the service on the host and remove the wrong `*_HOSTNAME` variable; if it was saved in the console, use a recovery code or restore a backup (see the [installation guide](install.md)). After saving, the console warns at once when the domain it is open on is not listed: correct it before you sign out.
+
+### What real tests are still needed
+
+The automated tests use simulated vendor answers. They cover the rules above, not a vendor account: the allowlist in the vendor's console, what its SDK really reports on another domain, and the account itself can only be checked with your own keys on your own domain.
+
 ## Configure and test in CAPTCHA Plus
 
 1. Configure CAPTCHA_SETTINGS_DIR as a private persistent host directory, enable host authentication, sign in and open /captcha-settings/ (include BASE_PATH if set).

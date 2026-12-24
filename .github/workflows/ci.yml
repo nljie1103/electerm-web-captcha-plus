@@ -20,6 +20,8 @@ env:
   HOST_F9BCA38: f9bca38f75d49b89f19ce52097ae7c16f1db7a71
   # Electerm Web 6.6.6.
   HOST_5785B2C: 5785b2cb3c3156946ed6e1010a134357d2cc069a
+  # Electerm Web 6.8.9, the newest source release tested.
+  HOST_006A58B: 006a58b662011c45e80cf17dfdd17be6cf27d534
 
 jobs:
   static:
@@ -112,7 +114,7 @@ jobs:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
-        host: ['0ea3040', 'f9bca38', '5785b2c']
+        host: ['0ea3040', 'f9bca38', '5785b2c', '006a58b']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -125,7 +127,7 @@ jobs:
       - name: Prepare official host
         run: tools/ci/prepare-host.sh "$HOST_SHA" "$RUNNER_TEMP/host"
         env:
-          HOST_SHA: ${{ matrix.host == '0ea3040' && env.HOST_0EA3040 || matrix.host == '5785b2c' && env.HOST_5785B2C || env.HOST_F9BCA38 }}
+          HOST_SHA: ${{ matrix.host == '0ea3040' && env.HOST_0EA3040 || matrix.host == '5785b2c' && env.HOST_5785B2C || matrix.host == '006a58b' && env.HOST_006A58B || env.HOST_F9BCA38 }}
       - run: npm test
         env:
           ELECTERM_WEB_DIR: ${{ runner.temp }}/host
@@ -170,7 +172,7 @@ jobs:
       - run: npm ci --prefix tools/test
       - run: tools/test/node_modules/.bin/playwright install --with-deps chromium
       - name: Prepare and build official host
-        run: tools/ci/prepare-host.sh "$HOST_F9BCA38" "$RUNNER_TEMP/host" --build
+        run: tools/ci/prepare-host.sh "$HOST_006A58B" "$RUNNER_TEMP/host" --build
       - run: npm run test:browser
         env:
           ELECTERM_WEB_DIR: ${{ runner.temp }}/host
@@ -216,7 +218,7 @@ jobs:
         arch: [amd64, arm64]
         scenario: [source-lifecycle, nginx-repair, helper-upgrade, terminal-migration, authorization-reuse,
                    nginx-repair-sudo-rs, authorization-reuse-sudo-rs, nginx-repair-panel, nginx-repair-panel-sudo-rs,
-                   login-limiter, docker-compose, docker-host]
+                   proxy-topologies, proxy-topologies-panel, login-limiter, docker-compose, docker-host, docker-standalone]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -228,12 +230,13 @@ jobs:
         with:
           node-version: '24'
       - name: Prepare and build official host
-        if: matrix.scenario != 'docker-compose' && matrix.scenario != 'docker-host'
-        run: tools/ci/prepare-host.sh "$HOST_F9BCA38" "$RUNNER_TEMP/host" --build
+        if: ${{ !startsWith(matrix.scenario, 'docker-') }}
+        run: tools/ci/prepare-host.sh "$HOST_SHA" "$RUNNER_TEMP/host" --build
+        env:
+          # The newest host in these scenarios, the long-term baseline in the others.
+          HOST_SHA: ${{ contains(fromJSON('["source-lifecycle", "proxy-topologies", "proxy-topologies-panel"]'), matrix.scenario) && env.HOST_006A58B || env.HOST_F9BCA38 }}
       - name: Run scenario in a disposable environment
         run: tools/ci/integration/run.sh "$SCENARIO"
         env:
           SCENARIO: ${{ matrix.scenario }}
           HOST_DIR: ${{ runner.temp }}/host
-          # The Docker host scenario runs the current official image.
-          ELECTERM_WEB_TAG: ${{ matrix.scenario == 'docker-host' && '6.6.6' || '6.3.6' }}

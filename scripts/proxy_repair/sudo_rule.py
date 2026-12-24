@@ -14,7 +14,11 @@ from manager import common
 
 from . import root_helper
 
-V1_ACTIONS = ('check', 'apply', 'rollback', 'commit')
+# What earlier releases granted: protocol 1, and protocol 2 before v0.14.1.
+EARLIER_ACTIONS = (
+    ('check', 'apply', 'rollback', 'commit'),
+    ('check', 'status', 'apply', 'rollback', 'commit'),
+)
 MARK = '# Managed by Electerm Web CAPTCHA Plus fixed proxy repair'
 
 
@@ -109,7 +113,7 @@ def remove_authorization(helper):
 
 
 def existing_rule(helper, user):
-    """True if an installer-written rule (either protocol) exists; refuse anything else."""
+    """True if a rule this installer or an earlier one wrote exists; refuse anything else."""
     policy = root_helper.policy_for(helper)
     if not policy.exists() and not policy.is_symlink():
         return False
@@ -117,7 +121,7 @@ def existing_rule(helper, user):
     proxy_config.root_owned(policy)
     common.require(
         common.run('sudo', 'cat', policy, capture=True)
-        in (rule(user, helper), rule(user, helper, V1_ACTIONS)),
+        in (rule(user, helper), *(rule(user, helper, a) for a in EARLIER_ACTIONS)),
         'Existing custom repair policy preserved',
     )
     return True

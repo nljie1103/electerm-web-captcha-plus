@@ -26,7 +26,7 @@
 #             agent and gives back the Compose file as it was
 set -euo pipefail
 . /it/lib.sh
-: "${WORK:?}" "${ELECTERM_WEB_TAG:=6.3.6}"
+: "${WORK:?}" "${ELECTERM_WEB_TAG:?}"
 domain=ci.example.test
 # A second domain in front of the same deployment (handover §13).
 alias=www.ci.example.test

@@ -4,7 +4,7 @@ Status: design notes only. Nothing here has been proposed to or accepted by
 upstream, and CAPTCHA Plus does not depend on any of it: the extension works
 with the official host as it is, through its documented `login`, `settings`
 and `appExtend` contracts and the host details declared in `host-compat.js`.
-Baseline: official Electerm Web 6.3.6 (`0ea3040`) to 6.5.8 (`ac354c7`), whose
+Baseline: official Electerm Web 6.3.6 (`0ea3040`) to 6.8.9 (`006a58b`), whose
 `src/app/lib/browser-auth.js` is unchanged.
 
 Ordered from the smallest change to the largest. Each is optional and

@@ -38,6 +38,11 @@ CODES = frozenset(
         'env-update-failed',
         'service-restart-failed',
         'proxy-proof-failed',
+        # The end-to-end check, before an answer: no connection to Nginx, or
+        # no TLS session.
+        'proof-connect-failed',
+        'proof-tls-failed',
+        'proof-timeout',
         'rollback-incomplete',
         # Root helper (protocol 2); printed by proxy-root.py
         'helper-upgrade-required',
@@ -48,6 +53,10 @@ CODES = frozenset(
         'nginx-tree-untrusted',
         'nginx-tree-unsupported',
         'nginx-site-changed',
+        'nginx-route-missing',
+        'nginx-route-shadowed',
+        'nginx-route-unsupported',
+        'nginx-real-ip-unsafe',
         'nginx-test-failed',
         'repair-pending',
         'site-edited',

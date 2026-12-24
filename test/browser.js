@@ -713,7 +713,7 @@ test('commercial test is isolated from admin form and permits saving without rel
   for (const name of ['dist', 'package.json', 'node_modules']) await symlink(join(host, name), join(dir, name), name === 'package.json' ? 'file' : 'dir')
   await mkdir(join(dir, 'home'), { mode: 0o700 })
   await mkdir(join(dir, 'db'), { mode: 0o700 })
-  await writeFile(join(dir, 'config.js'), 'import {createExtension} from ' + JSON.stringify(new URL('../index.js', import.meta.url).href) + '; const vendorRequest=async(url,options)=>{if(url!=="https://challenges.cloudflare.com/turnstile/v0/siteverify")throw new Error("Unexpected vendor request");return new Response(JSON.stringify({success:true,hostname:"fixture.example",action:"login",cdata:options.body.get("response")}))};export const extensions=[createExtension(process.env,{vendorRequest})]')
+  await writeFile(join(dir, 'config.js'), 'import {createExtension} from ' + JSON.stringify(new URL('../index.js', import.meta.url).href) + '; const vendorRequest=async(url,options)=>{if(url!=="https://challenges.cloudflare.com/turnstile/v0/siteverify")throw new Error("Unexpected vendor request");return new Response(JSON.stringify({success:true,hostname:"127.0.0.1",action:"login",cdata:options.body.get("response")}))};export const extensions=[createExtension(process.env,{vendorRequest})]')
   const password = 'isolated-test-fixture-password'
   const child = fork(new URL('./serve.js', import.meta.url), [], {cwd: dir, env: {
     ...process.env,
@@ -733,7 +733,7 @@ test('commercial test is isolated from admin form and permits saving without rel
     ENABLE_TOTP: '0',
     TURNSTILE_SITE_KEY: 'fixture-site-key',
     TURNSTILE_SECRET_KEY: 'fixture-secret-key',
-    TURNSTILE_HOSTNAME: 'fixture.example'
+    TURNSTILE_HOSTNAME: '127.0.0.1'
   }, stdio: ['ignore', 'inherit', 'inherit', 'ipc']})
   t.after(async () => {
     if (child.exitCode === null && child.signalCode === null) {
@@ -816,7 +816,7 @@ test('Google checkbox test accepts absent action and default score', { timeout: 
   for (const name of ['dist', 'package.json', 'node_modules']) await symlink(join(host, name), join(dir, name), name === 'package.json' ? 'file' : 'dir')
   await mkdir(join(dir, 'home'), { mode: 0o700 })
   await mkdir(join(dir, 'db'), { mode: 0o700 })
-  await writeFile(join(dir, 'config.js'), 'import {createExtension} from ' + JSON.stringify(new URL('../index.js', import.meta.url).href) + '; const vendorRequest=async(url)=>{if(url!=="https://recaptchaenterprise.googleapis.com/v1/projects/fixture-project/assessments")throw new Error("Unexpected vendor request");return new Response(JSON.stringify({tokenProperties:{valid:true,hostname:"fixture.example"},riskAnalysis:{score:0.5}}))};export const extensions=[createExtension(process.env,{vendorRequest})]')
+  await writeFile(join(dir, 'config.js'), 'import {createExtension} from ' + JSON.stringify(new URL('../index.js', import.meta.url).href) + '; const vendorRequest=async(url)=>{if(url!=="https://recaptchaenterprise.googleapis.com/v1/projects/fixture-project/assessments")throw new Error("Unexpected vendor request");return new Response(JSON.stringify({tokenProperties:{valid:true,hostname:"127.0.0.1"},riskAnalysis:{score:0.5}}))};export const extensions=[createExtension(process.env,{vendorRequest})]')
   const password = 'isolated-test-fixture-password'
   const child = fork(new URL('./serve.js', import.meta.url), [], {cwd: dir, env: {
     ...process.env,
@@ -837,7 +837,7 @@ test('Google checkbox test accepts absent action and default score', { timeout: 
     RECAPTCHA_PROJECT_ID: 'fixture-project',
     RECAPTCHA_SITE_KEY: 'fixture-public-recaptcha-key',
     RECAPTCHA_API_KEY: 'fixture-private-api-key',
-    RECAPTCHA_HOSTNAME: 'fixture.example'
+    RECAPTCHA_HOSTNAME: '127.0.0.1'
   }, stdio: ['ignore', 'inherit', 'inherit', 'ipc']})
   t.after(async () => {
     if (child.exitCode === null && child.signalCode === null) {
@@ -947,7 +947,7 @@ test('authorized web IP repair button submits only a fixed job', { timeout: 4500
   await page.getByText('Host authorized', { exact: true }).waitFor()
   const repair = page.getByRole('button', { name: 'Repair now', exact: true })
   assert.equal(await repair.isDisabled(), true)
-  await page.getByRole('checkbox', { name: /Nginx directly receives visitors/ }).check()
+  await page.getByRole('checkbox', { name: /Visitors reach this Nginx directly/ }).check()
   await page.getByLabel('Current Electerm password', { exact: true }).fill(password)
   await repair.click()
   await page.getByText('Repair queued', { exact: true }).waitFor()
@@ -964,6 +964,12 @@ test('authorized web IP repair button submits only a fixed job', { timeout: 4500
   // A worker restarted mid-repair reports the automatic rollback.
   await writeFile(join(queue, 'status.json'), JSON.stringify({ state: 'failed', updatedAt: Date.now(), operation: 'repair-ip', repairDomain: 'fixture.example', errorCode: 'interrupted', error: 'interrupted', notice: 'repair-recovered' }))
   await page.getByText(/Recovered: the Nginx site and \.env were restored automatically/).waitFor()
+  // The stage, the domain and the cause of a failure; an outdated helper works on.
+  await writeFile(join(queue, 'status.json'), JSON.stringify({ state: 'failed', updatedAt: Date.now(), operation: 'repair-ip', phase: 'health', repairDomain: 'fixture.example', repairDomains: ['fixture.example', 'www.fixture.example'], helper: 'outdated', failedDomain: 'www.fixture.example', errorCode: 'proof-connect-failed', error: 'proof-connect-failed' }))
+  await page.getByText(/Failed at: Verifying HTTPS client IP · Domain: www\.fixture\.example/).waitFor()
+  await page.getByText('The repair helper on the host is from an earlier release', { exact: true }).waitFor()
+  await page.getByText('fixture.example, www.fixture.example').waitFor()
+  assert.equal(await repair.count(), 1)
   // A helper from an earlier release: repair unavailable until re-authorized.
   await writeFile(join(queue, 'status.json'), JSON.stringify({ state: 'idle', updatedAt: Date.now(), notice: 'helper-upgrade-required' }))
   await page.getByText('Host re-authorization required', { exact: true }).waitFor()

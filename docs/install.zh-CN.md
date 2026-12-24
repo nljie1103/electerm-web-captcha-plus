@@ -7,7 +7,7 @@
 先备份现有宿主数据与密钥，确认信任 [bootstrap.sh](../bootstrap.sh)。在有交互终端且已安装 curl、Git、Python 3、Bash、tar 的服务器上执行：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.0/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.1/bootstrap.sh | bash
 ```
 
 执行后进入安装菜单。菜单先只读检测部署（唯一部署直接选中；多个部署时选择；没有检测到时手动输入路径或新建 Docker 部署），再显示部署、已安装版本、服务状态与可选组件：
@@ -25,7 +25,7 @@ curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus
 显式参数执行同样的单一计划流程。没有交互终端时，备份后加 `--yes` 接受计划，例如标准 Compose 安装：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.0/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml --yes
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.1/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml --yes
 ```
 
 ## 一份计划，一次确认
@@ -51,7 +51,7 @@ curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus
 ## 下载安装管理器
 
 ```bash
-git clone --branch v0.14.0 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
+git clone --branch v0.14.1 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
 cd electerm-web-captcha-plus
 ```
 
@@ -77,13 +77,13 @@ GitHub 账户 [nljie1103](https://api.github.com/users/nljie1103/ssh_signing_key
 覆盖范围与限制：
 
 - **首次安装信任的是 `bootstrap.sh`。** 它经 HTTPS 从 GitHub 获取。如需独立核对，请在可信设备上将脚本中的指纹与上面的指纹、GitHub 账户列出的密钥进行比较。
-- **从 v0.13.0 及更早版本升级到 v0.14.0 的这一次更新，旧版本不会校验签名**，因为旧版本没有这项功能。使用 v0.14.0 的一键安装命令升级会校验；由 v0.13.0 发起的在线更新不会。此后的每次更新都由已安装的版本校验。
+- **从 v0.13.0 及更早版本升级到更新版本的这一次更新，旧版本不会校验签名**，因为旧版本没有这项功能。使用 v0.14.0 的一键安装命令升级会校验；由 v0.13.0 发起的在线更新不会。此后的每次更新都由已安装的版本校验。
 - **v0.10.0 之前的版本没有签名**，命令、菜单与在线更新都会拒绝，也不能作为回滚目标。安装目录旁保留的代码备份不受影响。
 - 手动 `git clone` 不做任何校验。运行 `install.sh` 之前请先核对标签：
 
 ```bash
 printf 'nljie1103 namespaces="git" ssh-ed25519 %s\n' AAAAC3NzaC1lZDI1NTE5AAAAIKaMTru/13DQskVAnExoZ6Uw7By3E/iB/4H89y1O6Jk4 > /tmp/captcha-plus-signers
-git -c gpg.ssh.allowedSignersFile=/tmp/captcha-plus-signers tag -v v0.14.0
+git -c gpg.ssh.allowedSignersFile=/tmp/captcha-plus-signers tag -v v0.14.1
 ```
 
 该命令需要 Git 2.34 与 OpenSSH 8.2 或更高版本；安装器自带的校验只需要 Python 3。
@@ -92,7 +92,7 @@ git -c gpg.ssh.allowedSignersFile=/tmp/captcha-plus-signers tag -v v0.14.0
 
 ## 已有源码部署
 
-在操作前备份整个宿主数据目录（特别是扩展的 `settings.sqlite` 与 `settings.key`），确保宿主已配置 `ENABLE_AUTH=1`、强 `SERVER_PASS` 与正确的访问来源。自动识别当前目录、同级 `electerm-web`、/opt/electerm-web 或 /app/electerm-web；识别不唯一时必须指定路径。
+在操作前备份整个宿主数据目录（特别是扩展的 `settings.sqlite` 与 `settings.key`），确保宿主已配置 `ENABLE_AUTH=1`、强 `SERVER_PASS` 与正确的访问来源：建议只使用一个 HTTPS 登录域名并填入 `PUBLIC_ORIGIN`（见[登录域名与多域名](providers.zh-CN.md#登录域名与多域名)）。自动识别当前目录、同级 `electerm-web`、/opt/electerm-web 或 /app/electerm-web；识别不唯一时必须指定路径。
 
 停止宿主后安装：
 
@@ -110,7 +110,7 @@ git -c gpg.ssh.allowedSignersFile=/tmp/captcha-plus-signers tag -v v0.14.0
 
 ```bash
 ./install.sh source status --host /opt/electerm-web
-./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.14.0
+./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.14.1
 ./install.sh source uninstall --host /opt/electerm-web --stopped
 ```
 
@@ -128,7 +128,7 @@ CAPTCHA Plus 默认保持注册，上游更新或重启后无需重复操作：
 
 ## 已有官方 Docker Compose 部署
 
-支持标准 `zxdong262/electerm-web` 服务，工作目录 /app/electerm-web，持久化数据卷 /home/electerm/data，DB_PATH 对应同一路径，已启用宿主认证。备份数据卷后执行：
+支持标准 `zxdong262/electerm-web` 服务，工作目录 /app/electerm-web，持久化数据卷 /home/electerm/data，DB_PATH 对应同一路径，已启用宿主认证。建议只使用一个 HTTPS 登录域名并设置 `PUBLIC_ORIGIN`（见[登录域名与多域名](providers.zh-CN.md#登录域名与多域名)）。备份数据卷后执行：
 
 ```bash
 ./install.sh docker install --compose-file /opt/electerm/docker-compose.yml
@@ -160,18 +160,38 @@ CAPTCHA Plus **注册在部署自己的 Compose 文件中**，因此任何重建
 
 ```bash
 ./install.sh docker status --compose-file /opt/electerm/docker-compose.yml
-./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.14.0
+./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.14.1
 ./install.sh docker uninstall --compose-file /opt/electerm/docker-compose.yml
 ```
 
-需要天爱时可附加 `--tianai`。卸载恢复 Compose 文件与原服务，并保留所有数据。对使用额外 Compose 文件、自定义 entrypoint/command、其他数据目录、config.js 挂载、多个副本或直接 docker run 启动的容器，安装器不会自动接管，需要人工合并。请勿把另一个项目的 Compose 文件用于已有容器。
+需要天爱时可附加 `--tianai`。卸载恢复 Compose 文件与原服务，并保留所有数据。对使用额外 Compose 文件、自定义 entrypoint/command、其他数据目录、config.js 挂载或多个副本，安装器不会自动接管，需要人工合并。请勿把另一个项目的 Compose 文件用于已有容器。
+
+## 用 docker run 启动的独立容器
+
+官方镜像直接用 `docker run` 启动、没有 Compose 文件时，用容器名代替 Compose 文件：
+
+```bash
+./install.sh docker install --container electerm-web
+./install.sh docker upgrade --container electerm-web --version v0.14.1
+./install.sh docker uninstall --container electerm-web
+```
+
+其他 Docker 命令（`status`、`authorize-repair`、`repair-ip`、`revoke-repair`、`--online-update`）同样使用 `--container`。安装菜单会自动列出这类容器。
+
+- Docker 不能为已有容器添加挂载，因此安装器按 `docker inspect` 中的原有定义重建它，只增加 CAPTCHA Plus 的挂载和一个标签：名称、镜像、环境变量、命令、数据卷（含匿名卷）、网络与别名、端口、资源限制和重启策略均不变。新容器通过检查之前旧容器一直保留；失败或中途中断时恢复旧容器。
+- 没有 Compose 文件可以登记，因此定义保存在 `/opt/electerm-captcha-plus/<容器名>/container.json`（root，0600；其中含容器的环境变量，请像 .env 一样保护）。需要以 root 运行。
+- 以后修改容器时照常 `docker rm` 后重新 `docker run`：root 宿主代理发现新容器缺少 CAPTCHA Plus 时，会先停止它，再按您的新定义加入挂载并启动，不会让它只凭密码运行。
+- 不支持用 `--rm` 启动的容器（停止时 Docker 会删除它），也不支持属于 Compose 项目的容器（请改用 `--compose-file`）。
 
 ## 以 root 管理的 Docker 主机（宝塔 / aaPanel）
+
+本节适用于任何以 root 管理 Docker 的 Linux 主机，不要求安装面板。
+
 
 大多数 Docker 主机（包括宝塔的 Docker Compose：`/www/server/panel/data/compose/<名称>/docker-compose.yaml`）由 root 管理，官方镜像在容器内也以 root 运行。在这类主机上以 root 运行安装器，可选的宿主组件由 root **宿主代理**承担：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.0/bootstrap.sh | bash -s -- docker upgrade --compose-file /www/server/panel/data/compose/<project>/docker-compose.yaml --online-update
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.1/bootstrap.sh | bash -s -- docker upgrade --compose-file /www/server/panel/data/compose/<project>/docker-compose.yaml --online-update
 ```
 
 **持久化守护。** 在这类主机上，无论是否启用其他功能，宿主代理始终运行并保持 CAPTCHA Plus 注册：Compose 文件中缺少 CAPTCHA Plus 的行时（例如面板保存了自己的副本）把它们加回（同样先校验）；容器在没有 CAPTCHA Plus 挂载的情况下运行时（例如面板用另一份文件重建）按已注册的文件重建；新启动的容器内 CAPTCHA Plus 没有响应时，**停止该容器**，而不是让登录只受宿主密码保护。安装器运行期间它不会动容器。`docker status` 显示最近一次保护动作；卸载会先停止它，再移除注册。
@@ -183,24 +203,24 @@ curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus
 | 能力 | 授权方式 | 允许 |
 | --- | --- | --- |
 | 在线更新 | `docker install`/`upgrade --online-update` | 为已注册的服务安装本扩展的最新正式版本 |
-| 后台反向代理修复 | `docker authorize-repair` | 在授权过期前修复一个 HTTPS 站点一次 |
+| 后台反向代理修复 | `docker authorize-repair` | 在授权过期前，把转发到本服务的 HTTPS 站点修复一次 |
 
 在线更新从不修改 Nginx；修复授权从不安装软件；持久化守护不需要其中任何一项。`docker disable-update` 只撤销在线更新，`docker revoke-repair` 只撤销修复；宿主代理会继续守护注册，直到卸载。
 
 **在线更新。** 宿主代理重新确认请求的标签是最新正式版本，在容器内备份 `settings.sqlite` 与 `settings.key`（`captcha-plus/update-backups`），通过 HTTPS 获取指定的附注标签，要求标签信息与 package 版本一致；若某个标签后来指向的提交与本机记录不同则拒绝；然后运行该版本自带的安装器，只以 `--pull never` 重建已注册的服务（保留正在运行的镜像，绝不隐式更新上游 Electerm Web）。之后验证安装与运行版本、注册状态以及管理路由仍需登录；结果与请求不符时用同一安装器回滚。中断的任务不会重放。
 
-**反向代理修复。** 要求：容器只发布在 `127.0.0.1`（例如 `127.0.0.1:5577:5577`），只连接一个 Docker 网络，Nginx 把 HTTPS 站点的 `location /` 代理到 `http://127.0.0.1:<端口>`，并且 Compose 文件本身没有设置 `PLUS_LOGIN_IP_SOURCE`、`PLUS_TRUSTED_PROXY_IPS` 或 `PLUS_TRUSTED_PROXY_TOKEN`。经 Docker 发布端口的所有连接都来自该网络的网关（例如 `192.0.2.254`），因此修复只信任这个确切地址，**并且必须同时带有**只有 Nginx 会发送的私有令牌；从不信任整个网段，也从不单独信任转发头。
+**反向代理修复。** 要求：容器只发布在 `127.0.0.1`（例如 `127.0.0.1:5577:5577`），可以连接一个或多个 Docker 网络，Nginx 满足[反向代理 IP 一键修复](#反向代理-ip-一键修复)中的要求，并且 Compose 文件本身没有设置 `PLUS_LOGIN_IP_SOURCE`、`PLUS_TRUSTED_PROXY_IPS` 或 `PLUS_TRUSTED_PROXY_TOKEN`。经 Docker 发布端口的所有连接都来自该网络的网关（例如 `192.0.2.254`；连接多个网络时为容器默认路由所在网络的网关），因此修复只信任这个确切地址，**并且必须同时带有**只有 Nginx 会发送的私有令牌；从不信任整个网段，也从不单独信任转发头。
 
 ```bash
 # 后台一键修复一次，默认 24 小时内有效（--grant-hours 可设 1–168），仅可使用一次：
-bash -s -- docker authorize-repair --compose-file /www/server/panel/data/compose/<project>/docker-compose.yaml --domain electerm.example.com
+bash -s -- docker authorize-repair --compose-file /www/server/panel/data/compose/<project>/docker-compose.yaml
 # 或直接在终端修复：
-bash -s -- docker repair-ip --compose-file … --domain electerm.example.com
+bash -s -- docker repair-ip --compose-file …
 # 撤销：恢复 Nginx 站点并移除代理信任：
 bash -s -- docker revoke-repair --compose-file …
 ```
 
-（以上命令前均需加 `curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.0/bootstrap.sh |`。）修复通过固定的 root 修复器为站点加入私有证明（Nginx 先测试再重载），把对应信任写入 `host/proxy-trust.env`（root 所有，只读挂载，由生成的 `config.js` 读取；Compose 文件中设置的值始终优先），重启容器，并要求真实 HTTPS 链路端到端证明客户端地址；任一步失败全部回滚。后台会显示适用于当前部署的准确 `docker authorize-repair` 命令。
+（以上命令前均需加 `curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.1/bootstrap.sh |`。）修复通过固定的 root 修复器为站点加入私有证明（Nginx 先测试再重载），把对应信任写入 `host/proxy-trust.env`（root 所有，只读挂载，由生成的 `config.js` 读取；Compose 文件中设置的值始终优先），重启容器，并要求真实 HTTPS 链路端到端证明客户端地址；任一步失败全部回滚。后台会显示适用于当前部署的准确 `docker authorize-repair` 命令。
 
 **后台状态。** “访问保护”显示以下之一：*未配置*（没有可信 IP 来源，也无需配置）、*需要配置*（前面有本机代理或 Docker 网关，或白名单需要可信来源）、*已配置，当前连接未验证*（例如请求绕过了 Nginx）、*降级*（代理不再发送私有证明，例如站点配置被重新生成）、*已验证*、*修复失败（已回滚）*。
 
@@ -208,7 +228,7 @@ bash -s -- docker revoke-repair --compose-file …
 
 ## 新建 Docker 部署
 
-将 [示例 Compose](../examples/docker-compose.yml) 和 [环境变量示例](../examples/docker.env.example) 复制到独立部署目录，将环境变量示例改名为 .env，权限设为 600，填写自己的强密码、域名和需要的官方镜像标签。示例仅监听 127.0.0.1，适合本地测试或 HTTPS 反向代理。直接通过 HTTP 本地访问时 PUBLIC_ORIGIN 留空；远程 HTTPS 反向代理应填真实 HTTPS origin（无路径、无末尾斜杠）。
+将 [示例 Compose](../examples/docker-compose.yml) 和 [环境变量示例](../examples/docker.env.example) 复制到独立部署目录，将环境变量示例改名为 .env，权限设为 600，填写自己的强密码、登录域名（建议只用一个）和需要的官方镜像标签。示例仅监听 127.0.0.1，适合本地测试或 HTTPS 反向代理。直接通过 HTTP 本地访问时 PUBLIC_ORIGIN 留空；远程 HTTPS 反向代理应填真实 HTTPS origin（无路径、无末尾斜杠）。
 
 ```bash
 mkdir -p /opt/electerm
@@ -251,49 +271,87 @@ chmod 600 /opt/electerm/.env
 
 ## 反向代理 IP 一键修复
 
-访问防护显示“当前可信 IP：无法确认”时，不能直接信任浏览器提交的转发头。Docker 部署使用专门的命令，见[以 root 管理的 Docker 主机](#以-root-管理的-docker-主机宝塔--aapanel)。本机 Nginx + systemd 源码宿主安装或升级时，安装器读取正在运行的 Nginx，按规范的 PUBLIC_ORIGIN 或唯一反代到本服务的 HTTPS 站点推断域名，并在本次运行的单一计划中列出域名、站点文件、后端地址和授权范围；存在多个候选站点时才要求选择。此前（v0.7.1 之前）用终端 repair-ip 修复过的主机，在同一计划中改为迁移：沿用原有代理凭证与 .env，交由固定修复器接管，日后可完整撤销。之后的终端升级沿用正常工作的修复器与规则；早期协议 2 版本的修复器文件在同一计划中更新为本版本文件，固定操作与授权范围不变。之后在控制台「访问防护 → 反向代理 IP 一键修复」确认备份、无 CDN/上游代理以及允许重启，输入当前管理员密码，点击「立即修复」。后台显示执行阶段和最终状态，正常情况下无需再使用终端。
+经反向代理访问时，扩展看到的连接都来自 Nginx（Docker 部署则来自容器网关），不能直接相信浏览器提交的转发头。修复会在该站点的 `location /` 中加入两个只由 Nginx 写入的请求头：访客的真实地址和一个随机私有令牌；扩展只接受来自代理地址、且令牌正确的地址。限流、临时封禁和白名单由此作用于每个访客自己的地址。
 
-如果通过网页升级，或者之前跳过了授权，在宿主补做一次授权（替换为实际域名）：
+适用于普通 Linux、宝塔与 aaPanel，适用于源码部署、Docker Compose 和 `docker run` 启动的独立容器，不依赖面板。Docker 使用自己的命令，见[以 root 管理的 Docker 主机](#以-root-管理的-docker-主机宝塔--aapanel)；以下为源码部署的命令，两者使用同一套 Nginx 分析、修复器和验证。
 
-    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.0/bootstrap.sh | bash -s -- source authorize-repair --domain login.example.com
+### 授权与修复是两步
 
-独立宿主任务进程与在线更新共享独占任务队列。网页只能请求固定修复动作，不传入域名、命令或文件路径；已授权站点及 Nginx 路由固定在 root 所有的专用程序和计划文件中。仅允许该程序的 check/status/apply/rollback/commit 五种固定操作，不授予通用 sudo 权限。专用程序在 Nginx 以 root 解析任何配置之前，先确认运行中配置加载的每个文件和目录（include、模块与 Lua 代码）都归 root 所有且组和其他用户不可写，事后再确认 `nginx -T` 加载的正是这些文件；否则不做任何修改，并在控制台显示原因。内联 Lua 块、嵌入式 Perl 和通配目录的 include 无法这样校验，需手动修复。修复期间网页可能暂时断开，若会话失效需重新登录。宿主任务进程若在修复中途停止（崩溃、重启或断电），再次启动时会撤销该次修复：仅当站点与 .env 仍是本次修复写入的内容时才恢复，并在控制台提示已恢复。系统级修复器不随网页在线升级替换。
+1. **授权**：在宿主终端安装固定的 root 修复器，并允许控制台使用它。授权本身不修改 Nginx。交互安装或升级时可在同一份计划中完成；通过网页升级或跳过了授权时，在宿主补做一次：
 
-**从 v0.6.6 或 v0.6.7 升级。** v0.7.0 更换了修复器。重新授权之前，控制台显示“需要在宿主重新授权”，网页修复不可用；已完成的修复照常生效。在宿主终端运行一次上面的 authorize-repair 命令（或常规一键升级命令），确认一次计划即可。仅当已安装文件与某个正式版本完全一致时，安装器才替换修复器及其 sudo 规则；被改动过的修复器保持原样，交由管理员检查。
+        curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.1/bootstrap.sh | bash -s -- source authorize-repair
 
-**撤销网页修复。** 按指定 systemd 服务卸载，或运行
+2. **修复**：在控制台「访问防护 → 反向代理 IP 一键修复」点击「立即修复」并输入当前管理员密码；或直接在宿主终端运行：
 
-    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.0/bootstrap.sh | bash -s -- source revoke-repair
+        curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.1/bootstrap.sh | bash -s -- source repair-ip
 
-会先删除免密规则，再使用你自己的 sudo 恢复 Nginx 站点，删除私有 include、修复器、计划文件和备份；若 .env 中的代理配置仍是授权时的值，一并删除。修复后被修改过的站点保持原样，以便手动恢复。之后重新安装时会再次请求授权。
+   两者执行同一任务、使用同一修复器。终端方式显示计划并确认一次后以您本人的 sudo 运行；主机尚无修复器时先安装它，但不授予免密规则。
 
-也可以在宿主终端执行修复，而不经过控制台：
+安装器读取正在运行的 Nginx，找出所有把 HTTPS 流量转发到本服务的域名，在一份计划中列出域名、站点文件、监听地址、真实 IP 来源和授权范围。首次授权时可用 `--domain login.example.com` 只处理一个域名；已有的授权始终跟随 Nginx 中当前的全部站点。
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.0/bootstrap.sh | bash -s -- source repair-ip
-```
+修复步骤：核对授权路由 → 备份 → 写入并用 `nginx -t` 校验 → 重载 Nginx → 更新信任设置并重启 Electerm → 端到端验证。**只有最后的端到端验证通过才报告成功**：修复器从两个不同的本机地址经真实 HTTPS 站点访问，并附带伪造的 X-Forwarded-For、X-Real-IP、CF-Connecting-IP 与私有请求头，必须得到各自真实的地址；同时确认登录页与 WebSocket 的响应与修复前一致。任一步失败都会恢复 Nginx 与信任设置，控制台显示失败阶段、域名和原因。任务中途被中断（崩溃、重启、断电）时，宿主任务进程再次启动后撤销该次修复。验证不要求本机信任站点证书（例如 CDN 源站证书），但会提示。
 
-它与「立即修复」执行同一任务、使用同一 root 修复器，显示计划并确认一次后以你本人的 sudo 运行。主机尚无修复器时，先为推断出的站点安装（包含在同一计划中），但不授予免密规则，因此控制台的「立即修复」在运行 authorize-repair 之前仍不可用。仅当存在多个候选站点时才需加 `--domain login.example.com`。
+### 要求
 
-自动修复要求：Nginx 直接接收访客连接、标准 nginx.service，支持 /etc/nginx 或宝塔/aaPanel 的 /www/server/nginx/conf 与 /www/server/panel/vhost/nginx 配置、TLS 443 的唯一站点、明确的 location / 和 loopback proxy_pass、宿主 HOST=127.0.0.1、无 BASE_PATH、用户持有宿主管理权限。
+- Nginx 直接运行在宿主上（不在容器中），配置文件及其目录归 root 所有、其他用户不可写。
+- 站点有监听 IPv4 的 HTTPS server 块，其 `location /`（或 `location ^~ /`）通过 `proxy_pass` 转发到 `http://127.0.0.1:<端口>`、`http://localhost:<端口>`，或只包含该地址的 `upstream`，并显式设置 `Host` 请求头。
+- 源码部署：宿主 `HOST=127.0.0.1`、未设置 `BASE_PATH`、由 systemd 管理。
+- 已有授权请勿手动修改修复器或其 sudo 规则。
 
-支持的 Nginx 运行方式：
+支持的 Nginx：发行版软件包（/etc/nginx）、宝塔/aaPanel（/www/server/nginx，含面板“反向代理”功能写入的 proxy 目录，以及面板用自己的 init 脚本重启的 Nginx），以及安装在其他路径或由其他服务启动的 Nginx/OpenResty。修复器以 root 核对：正在运行的 master 是系统中唯一执行该程序文件的 root 守护进程，与宿主处于同一命名空间；配置按它自己的 `-p`、`-c` 参数读取；所加载的每个文件和目录（include、通配目录、模块与 Lua 文件）都归 root 所有，且 `nginx -T` 加载的正是这些文件。不执行 init 脚本，不读取 PID 文件。
 
-- **nginx.service 有主进程**（Debian/Ubuntu 软件包，或带 PID 文件的原生服务）：主进程必须是 root 的 Nginx master；重载使用 `systemctl reload nginx.service`。
-- **nginx.service 没有主进程**（`MainPID=0`，systemd 运行 init 脚本的服务即如此，例如宝塔/aaPanel 安装的 /etc/init.d/nginx）：master 必须是该服务自身控制组中唯一的 root Nginx master；核对其程序文件、编译时配置和启动时间后，直接向这个已核实的 master 发送重载信号，不以 root 执行任何 init 脚本。
-- **由宝塔/aaPanel 面板重启的 Nginx**：面板用自己的 init 脚本重启 Nginx 时，新的 master 运行在 nginx.service 之外。网页修复照常可用，之后无需再执行 `systemctl restart nginx`：root 修复器只依据与启动方式无关的证据接受该 master，以下条件必须全部满足：
-    - 程序是面板固定路径 `/www/server/nginx/sbin/nginx`，它及其上级目录均归 root 所有；
-    - 程序编译时的前缀与主配置是面板的；
-    - master 是 root 守护进程，与系统处于同一挂载命名空间、PID 命名空间和根目录（不在容器或 chroot 中）；
-    - 它执行的正是该文件（设备号与 inode 相同），命令行没有其他前缀或配置；
-    - 系统中只有这一个此类 master。
+### server_name 冲突
 
-  不读取 PID 文件，不执行 init 脚本，运行中的配置仍须与已授权计划的站点和路由一致。不满足条件的服务外 master 会被拒绝并说明原因，例如复制的程序文件、其他命名空间中的 master，或不属于面板布局的 Nginx；执行一次 `sudo systemctl restart nginx` 即可恢复常规方式。
-- **宝塔/aaPanel 反向代理文件**：站点的 `location /` 位于 /www/server/panel/vhost/nginx/proxy/站点/*.conf，由站点的 server 块 include，即面板“反向代理”功能写入的方式。该 location 中的 `if` 块只能包含 `set`、`expires` 或 `add_header`。修改写入 location 所在的文件，备份与回滚方式相同。
+`nginx -t` 提示 `conflicting server name … ignored` 表示同一地址和端口上有两个 server 块使用了相同的 server_name，Nginx 只使用先加载的那个。
 
-各种方式下，运行中的 master 都不得使用 `-p`，`-c` 只能指向程序编译时的配置文件。命令先识别路由并明确确认，再备份 .env 与 Nginx 配置，配置专用 IP 头和随机私有代理校验值，验证 Nginx 语法、重载 Nginx、重启指定 Electerm 服务，并从独立 loopback 地址实际通过 HTTPS 验证伪造头被覆盖。失败时尝试恢复配置。不会自动打开白名单或添加任何 IP，也不向网页进程授予系统权限。
+- 与本服务无关的站点之间的冲突不影响修复，也不再显示。
+- 本站点生效、只是另有一个被忽略的重复块：照常修复，并列出重复块的文件和行号。
+- 生效的是另一个 server 块，而转发到本服务的块被忽略：停止，不做任何修改，列出两处的文件与行号。请从不应使用该域名的 `server_name` 中删除它，再重新运行。扩展不会替您删除任何 server_name。
 
-成功后刷新控制台，对照自身公网出口地址确认“当前可信 IP”，再添加当前 IP、启用白名单并保存。域名并不证明访客地址。分析只针对所选站点的作用域：include 按 Nginx 的方式就地展开，real_ip 指令按层级继承合并，其他站点的 PROXY protocol 只有与本站点共用同一监听地址时才相关，注释和无关站点不会再导致拒绝。已有的 real-IP 设置若只信任本机或 Cloudflare 公布的地址段，并使用 CF-Connecting-IP（或不递归的 X-Forwarded-For、proxy_protocol），会被接受并写入计划；信任范围过宽、信任修复探测地址 127.0.0.2、对 CDN 使用递归、使用可伪造的请求头或与 PROXY protocol 冲突时会被拒绝。拒绝时说明指令（含令牌的值已隐去）、作用域、文件:行号、是否继承、原因与处理办法，从不输出密钥。远程代理、多层代理或其他未识别的结构仍需管理员核实每一跳。不要将 CDN 或共享代理的地址加入白名单。手动方式仍可设置 PLUS_LOGIN_IP_SOURCE=trusted-proxy 和精确的 PLUS_TRUSTED_PROXY_IPS，前提是可信代理覆盖而非追加单值 X-Forwarded-For；若设置 PLUS_TRUSTED_PROXY_TOKEN，则改为严格核验专用 X-Electerm-Proxy-Token 与单值 X-Electerm-Client-IP。私有校验值必须由宿主和代理安全保存，不得输出给网页或用户端。
+### Cloudflare、CDN 与负载均衡
+
+Nginx 前面还有代理时，必须先由 Nginx 还原访客地址，否则所有访客会共用上游的地址。修复只接受可验证的设置，并在计划中显示：
+
+- **Cloudflare**：在该站点中为 [Cloudflare 公布的全部地址段](https://www.cloudflare.com/ips/)写入 `set_real_ip_from`，并设置 `real_ip_header CF-Connecting-IP;`。不是来自这些地址段的连接即使带有该请求头，也按连接自身的地址处理。
+- **本机或指定地址的负载均衡器**：`set_real_ip_from <确切地址>;` 加 `real_ip_header X-Forwarded-For;`（或 `X-Real-IP`）。
+- **PROXY protocol**：`listen 443 ssl proxy_protocol;`、`set_real_ip_from <负载均衡器地址>;`、`real_ip_header proxy_protocol;`。
+
+信任范围过宽（例如 `0.0.0.0/0`）、信任验证所用的地址 127.0.0.2、对 CDN 使用 `real_ip_recursive on` 加 X-Forwarded-For 等设置会被拒绝，并指出指令、文件、行号与改法。控制台若显示当前可信 IP 属于 Cloudflare 或内网，说明上游地址尚未还原。
+
+### 多个域名
+
+指向同一服务的所有域名属于同一个部署，一次授权、一次修复、逐个验证；任何一个域名验证失败都会使整次修复回滚并指出该域名。无法安全处理的域名会在计划和结果中列出原因并保持原样，不会被静默跳过。之后新增域名，重新运行 `authorize-repair` 或 `repair-ip`；删除其中一个域名不影响其余域名。同一主机上的多个部署按后端端口区分，互不影响。[建议每个部署只使用一个 HTTPS 登录域名](providers.zh-CN.md#登录域名与多域名)。
+
+### 修复器升级
+
+网页在线升级不会替换宿主上的 root 修复器。控制台显示它的状态并给出适用于本机的命令：
+
+| 状态 | 含义与处理 |
+| --- | --- |
+| 来自旧版本 | 仍可使用，但不含本版本的修正。运行一次授权命令即可升级，原有授权继续有效 |
+| 必须升级 | 协议不兼容（v0.6.x）。已完成的修复继续生效；重新运行授权命令 |
+| 与任何发布版本都不一致 | 已被修改或损坏，不会使用。先运行 `revoke-repair`，再重新授权 |
+| 缺少 | 重新授权以安装 |
+
+安装器只替换与某个正式版本完全一致的修复器。它只能执行 check、status、inspect、apply、rollback、commit 六种固定操作，站点与路由固定在 root 所有的计划文件中；网页不能传入域名、命令或文件路径，也不会得到通用 sudo 权限。
+
+### 修复之后
+
+控制台持续检查当前连接：站点配置被面板重新生成、令牌缺失或代理地址改变时显示“降级”并说明原因，重新修复即可。Docker 网络重建后网关改变时，root 宿主代理会自动更新信任地址（令牌不变）。修复本身在服务重启、容器重建、主机重启和在线升级后保持有效。
+
+成功后刷新控制台，对照自己的公网出口地址确认“当前可信 IP”，再按需添加白名单。修复从不自动启用白名单，也不添加任何 IP。不要把 CDN 或共享代理的地址加入白名单。
+
+### 撤销
+
+按指定 systemd 服务卸载，或运行
+
+    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.1/bootstrap.sh | bash -s -- source revoke-repair
+
+会先删除免密规则，再以您的 sudo 恢复 Nginx 站点，删除私有 include、修复器、计划文件和备份；若 .env 中的代理配置仍是授权时的值，一并删除。修复后被修改过的站点保持原样，以便手动恢复。
+
+### 限制与手动配置
+
+以下情况需要手动配置：Nginx 运行在容器中、站点只监听 IPv6、域名只由正则表达式 server_name 匹配、`location /` 以外的转发方式、嵌入式 Perl，以及设置了 `BASE_PATH` 的部署。手动方式：设置 `PLUS_LOGIN_IP_SOURCE=trusted-proxy`、精确的 `PLUS_TRUSTED_PROXY_IPS` 和随机的 `PLUS_TRUSTED_PROXY_TOKEN`（64 位十六进制），并让代理写入单值 `X-Electerm-Client-IP`（访客地址）与 `X-Electerm-Proxy-Token`；令牌只能保存在宿主和代理中，不得输出给网页。不设置令牌时，代理必须覆盖而非追加单值 `X-Forwarded-For`。
 
 ## 管理命令 electerm-captcha
 
@@ -332,6 +390,7 @@ curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus
 
 **备用验证默认关闭。** 管理员开启后（开启时会提示其强度较弱），某个已确认不可用的验证项会临时改由独立的字符验证码承担：
 
+- 商业验证码只在预期已获该平台授权的登录域名上才会替换。未列出或无法判断的域名，即使平台确实发生故障也没有备用验证码；域名不匹配、密钥无效或配置错误从不视为故障（见[登录域名与多域名](providers.zh-CN.md#登录域名与多域名)）。
 - 其他验证项照常保留，全部仍须通过；天爱“全部通过”模式的每个子类型各占一个验证项。
 - 每个备用验证码有自己的答案、编号与有效期，只能满足它所替代的那一项，且只能使用一次。由哪种方式承担某一项只由服务器记录决定，浏览器提交的任何字段都无法改变。
 - 顺序：原验证码 → 有限的自动恢复 → 原生字符验证码 → 纯 JavaScript 字符验证码 → 拒绝登录。纯 JavaScript 版本只使用 Node 内置模块（zlib 生成 PNG、crypto 随机数、内置点阵字形），不依赖原生模块、字体或网络；安装时会自检两种渲染器。
@@ -388,7 +447,7 @@ curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus
 
 ## 已知限制：代理之后的宿主登录退避
 
-官方宿主自带登录退避（`src/app/lib/browser-auth.js`，自 2026-11-25 至少到 6.6.6（提交 5785b2c）及 2026-12-19 的主分支未变，包括固定的 f9bca38、0ea3040 与 5785b2c）。它按 TCP 对端地址统计失败：15 分钟内失败 5 次后返回 429，先等待 1 秒，逐次翻倍，最多 60 秒。
+官方宿主自带登录退避（`src/app/lib/browser-auth.js`，自 2026-11-25 至少到 6.8.9（提交 006a58b）未变，包括所有固定测试的宿主）。它按 TCP 对端地址统计失败：15 分钟内失败 5 次后返回 429，先等待 1 秒，逐次翻倍，最多 60 秒。
 
 - 直接对外提供服务时，每个客户端各有独立额度。
 - 位于 Nginx 之后时，所有访问者都从 127.0.0.1 到达宿主，共用同一额度。任何人的失败（包括扩展因未完成验证码而拒绝的请求）都会让所有人等待，白名单管理员也不例外；每分钟一次失败即可让退避保持在 60 秒。集成场景 `login-limiter` 用官方宿主、Nginx 与本扩展复现了这一行为。

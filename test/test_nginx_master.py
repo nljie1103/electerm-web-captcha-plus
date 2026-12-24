@@ -5,6 +5,7 @@ tools/ci/integration/nginx-repair.sh exercises the same code against a real
 systemd, a generated LSB unit with MainPID 0 and a real Nginx.
 """
 
+import os
 import sys
 import tempfile
 import unittest
@@ -115,10 +116,9 @@ class SelectMasterTests(unittest.TestCase):
         self.assertIsNone(pc.process(99, self.p.proc))
 
 
-class PanelMasterTests(unittest.TestCase):
-    """A master the BT/aaPanel init script started outside nginx.service."""
+class DaemonMasterTests(unittest.TestCase):
+    """A master outside nginx.service: restarted by the panel, by hand or by another unit."""
 
-    prefix, conf = '/www/server/nginx/', '/www/server/nginx/conf/nginx.conf'
     title = (
         'nginx: master process /www/server/nginx/sbin/nginx -c /www/server/nginx/conf/nginx.conf'
     )
@@ -135,12 +135,9 @@ class PanelMasterTests(unittest.TestCase):
         (self.root / 'fs').mkdir()
         (self.root / 'other-fs').mkdir()
         self.namespaces(self.p.proc / 'self', 'mnt:[1]', 'pid:[2]', self.root / 'fs')
-        for patcher in (
-            unittest.mock.patch.object(pc, 'PANEL_BINARY', self.binary),
-            unittest.mock.patch.object(pc, 'trusted_path'),
-        ):
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        patcher = unittest.mock.patch.object(pc, 'trusted_path')
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def namespaces(self, base, mnt, pid, root):
         (base / 'ns').mkdir(parents=True)
@@ -154,21 +151,19 @@ class PanelMasterTests(unittest.TestCase):
         self.namespaces(base, mnt, 'pid:[2]', root or self.root / 'fs')
         (base / 'exe').symlink_to(exe or self.binary)
 
-    def find(self, binary=None, prefix=None, conf=None):
-        return pc.panel_master(
-            binary or self.binary, prefix or self.prefix, conf or self.conf, self.p.proc
-        )
+    def find(self, binary=None):
+        return pc.daemon_master(binary or self.binary, self.p.proc)
 
     def test_the_one_verified_master_is_used(self):
         self.master(70)
         self.master(71, ppid=70, title='nginx: worker process')
         pid, found, how = self.find()
-        self.assertEqual((pid, how), (70, 'panel'))
+        self.assertEqual((pid, how), (70, 'daemon'))
         self.assertEqual(found['start'], 100)
 
-    def test_a_copy_of_the_binary_is_not_the_panel_binary(self):
+    def test_a_copy_of_the_binary_is_not_the_authorized_one(self):
         self.master(70, exe=self.copy)
-        with self.assertRaisesRegex(pc.ConfigError, 'no root BT/aaPanel Nginx master'):
+        with self.assertRaisesRegex(pc.ConfigError, 'No root Nginx master'):
             self.find()
 
     def test_masters_in_another_namespace_or_root_are_refused(self):
@@ -194,21 +189,10 @@ class PanelMasterTests(unittest.TestCase):
         with self.assertRaisesRegex(pc.ConfigError, 'More than one'):
             self.find()
 
-    def test_only_the_panel_build_qualifies(self):
+    def test_only_the_authorized_binary_qualifies(self):
         self.master(70)
-        with self.assertRaisesRegex(pc.ConfigError, 'not the BT/aaPanel one'):
+        with self.assertRaisesRegex(pc.ConfigError, 'No root Nginx master'):
             self.find(binary=self.copy)
-        with self.assertRaisesRegex(pc.ConfigError, 'not the BT/aaPanel build'):
-            self.find(prefix='/usr/share/nginx/')
-        with self.assertRaisesRegex(pc.ConfigError, 'not the BT/aaPanel build'):
-            self.find(conf='/etc/nginx/nginx.conf')
-
-    def test_a_master_with_another_configuration_is_refused(self):
-        self.master(
-            70, title='nginx: master process /www/server/nginx/sbin/nginx -c /tmp/evil.conf'
-        )
-        with self.assertRaisesRegex(pc.ConfigError, 'configuration other than'):
-            self.find()
 
     def test_the_binary_and_its_directories_must_be_root_owned(self):
         self.master(70)
@@ -221,28 +205,43 @@ class PanelMasterTests(unittest.TestCase):
 class MasterOptionsTests(unittest.TestCase):
     prefix, conf = '/www/server/nginx/', '/www/server/nginx/conf/nginx.conf'
 
-    def check(self, title):
-        pc.master_options(title.encode(), self.prefix, self.conf)
+    def check(self, options):
+        title = 'nginx: master process /www/server/nginx/sbin/nginx' + options
+        return pc.master_options(title.encode(), self.prefix, self.conf)
 
-    def test_accepted(self):
-        for title in (
-            'nginx: master process /www/server/nginx/sbin/nginx',
-            'nginx: master process /www/server/nginx/sbin/nginx -c /www/server/nginx/conf/nginx.conf',
-            'nginx: master process /www/server/nginx/sbin/nginx -cconf/nginx.conf',
-            'nginx: master process /usr/sbin/nginx -g daemon on; master_process on;',
+    def test_the_running_configuration_is_the_one_the_master_names(self):
+        for options, expected in (
+            ('', (self.prefix, self.conf, [])),
+            (' -g daemon on; master_process on; -c /tmp/x', (self.prefix, self.conf, [])),
+            (' -c ' + self.conf, (self.prefix, self.conf, ['-c', self.conf])),
+            (' -cconf/nginx.conf', (self.prefix, self.conf, ['-c', 'conf/nginx.conf'])),
+            (
+                ' -p /opt/nginx -c conf/own.conf',
+                (
+                    '/opt/nginx/',
+                    '/opt/nginx/conf/own.conf',
+                    ['-p', '/opt/nginx', '-c', 'conf/own.conf'],
+                ),
+            ),
         ):
-            with self.subTest(title=title):
-                self.check(title)
+            with self.subTest(options=options):
+                self.assertEqual(self.check(options), expected)
 
-    def test_refused(self):
-        for title in (
-            'nginx: master process /www/server/nginx/sbin/nginx -c /tmp/nginx.conf',
-            'nginx: master process /www/server/nginx/sbin/nginx -p /tmp/',
-            'nginx: master process /www/server/nginx/sbin/nginx -p/tmp/',
-            'nginx: master process /www/server/nginx/sbin/nginx -c',
-        ):
-            with self.subTest(title=title), self.assertRaises(pc.ConfigError):
-                self.check(title)
+    def test_unreadable_options_are_refused(self):
+        for options in (' -p relative/', ' -c', ' -p', ' -c /a -c /b'):
+            with self.subTest(options=options), self.assertRaises(pc.ConfigError):
+                self.check(options)
+
+    def test_a_configuration_others_can_write_is_refused_before_nginx_reads_it(self):
+        with tempfile.TemporaryDirectory() as work:
+            conf = Path(work) / 'evil.conf'
+            conf.write_text('events {}')
+            conf.chmod(0o666)
+            _, path, _ = self.check(' -c ' + str(conf))
+            with unittest.mock.patch.object(pc, 'TRUSTED_UID', os.getuid()):
+                with self.assertRaises(pc.ConfigError) as caught:
+                    pc.include_closure(path, self.prefix)
+            self.assertEqual(caught.exception.code, 'nginx-tree-untrusted')
 
 
 VHOST = """server

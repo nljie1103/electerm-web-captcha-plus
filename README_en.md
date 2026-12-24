@@ -7,7 +7,7 @@
 Add CAPTCHA, multi-factor authentication and access controls
 to a self-hosted Electerm Web without replacing its terminal or patching its authentication source.
 
-[![Version](https://img.shields.io/badge/version-v0.14.0-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.14.0)
+[![Version](https://img.shields.io/badge/version-v0.14.1-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.14.1)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -59,9 +59,9 @@ See the [provider credential guide](docs/providers.md) for commercial services.
 | Installer | Linux/macOS, Bash, Python 3, Git, tar |
 | Embedded Tianai (optional) | The bundled Java 21 runtime, installed with `--tianai`; supported only outside BaoTa-managed directories (below) |
 
-Tested host baseline: Electerm Web 6.3.6 (`0ea3040`). Native Settings navigation requires [PR #43](https://github.com/electerm/electerm-web/pull/43) (`f9bca38` or compatible later build); older compatible hosts retain direct URL access. Character images and legacy sliders require working canvas binaries and fonts.
+Tested with Electerm Web 6.3.6 to 6.8.9 (official image up to 6.8.6); versions, digests and deployments are in [What is supported](docs/compatibility.md#tested-electerm-web-versions). Native Settings navigation requires [PR #43](https://github.com/electerm/electerm-web/pull/43) (`f9bca38` or compatible later build); older compatible hosts retain direct URL access. Character images and legacy sliders require working canvas binaries and fonts.
 
-Stable versions are published through GitHub Releases. Before every release, GitHub Actions actually runs, on AMD64 and ARM64: source install, upgrade, rollback and uninstall; Compose install and upgrade of the official Docker 6.3.6 image; and reverse-proxy IP repair on Debian 12 (sudo), Ubuntu 26.04 (sudo-rs), Nginx in the BT/aaPanel directory layout, and that layout on Ubuntu 26.04 with sudo-rs (including Nginx restarted by the panel outside its service). The BT panel itself and commercial accounts still require your own acceptance.
+Stable versions are published through GitHub Releases. Before every release, GitHub Actions actually runs, on AMD64 and ARM64: source install, upgrade, rollback and uninstall; the official Docker image under Compose (6.3.6), with the root host agent and from `docker run` (6.8.6); and reverse-proxy IP repair on Debian 12 (sudo), Ubuntu 26.04 (sudo-rs), Nginx in the BT/aaPanel directory layout, and that layout on Ubuntu 26.04 with sudo-rs (including Nginx restarted by the panel outside its service). The BT panel itself and commercial accounts still require your own acceptance.
 
 ---
 
@@ -74,7 +74,7 @@ Stable versions are published through GitHub Releases. Before every release, Git
 After reviewing and trusting the [bootstrap script](bootstrap.sh), paste this single command in your server terminal (curl required):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.0/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.1/bootstrap.sh | bash
 ```
 
 The script fetches a pinned version and opens the installer menu. It first detects compatible source hosts and official Compose projects read-only (a unique match is selected directly) and shows the deployment, version, service state and components. Every change first shows one complete plan and asks **once**; nothing changes before you confirm.
@@ -93,7 +93,7 @@ Docker hosts administered as root (such as BT/aaPanel): online update and proxy 
 
 New deployments bind to `127.0.0.1:8082` by default and store the generated password in a private `.env` file. Use an HTTPS reverse proxy for remote access. Status and uninstall use the explicit commands; the installer does not elevate the build process, install OS dependencies or overwrite custom configuration; systemd management may request sudo authorization.
 
-Existing Compose deployments require persistent `/home/electerm/data` and matching DB_PATH. CAPTCHA Plus is registered in that Compose file (between marker comments); keep those lines when editing it. Standalone docker run and complex configurations require manual integration. For noninteractive deployments, pass explicit arguments as described in the [installation guide](docs/install.md).
+Existing Compose deployments require persistent `/home/electerm/data` and matching DB_PATH. CAPTCHA Plus is registered in that Compose file (between marker comments); keep those lines when editing it. For a container started with `docker run`, pass `--container NAME` instead of a Compose file; complex configurations require manual integration. For noninteractive deployments, pass explicit arguments as described in the [installation guide](docs/install.md).
 
 <details>
 <summary>Existing manual registrations or custom config.js</summary>
@@ -122,7 +122,7 @@ The console is available even before CAPTCHA is enabled. Saved policy changes ap
 | Environment variable | Purpose |
 |:---|:---|
 | `ENABLE_AUTH` / `SERVER_PASS` | Host authentication and administrator password |
-| `PUBLIC_ORIGIN` | Exact HTTPS proxy origin |
+| `PUBLIC_ORIGIN` | Exact HTTPS proxy origin (the one recommended login domain) |
 | `CAPTCHA_SETTINGS_DIR` | Persistent private settings directory; defaults to captcha-plus under DB_PATH |
 | `PLUS_LOGIN_IP_SOURCE` / `PLUS_TRUSTED_PROXY_IPS` | Trusted IP identification and proxies |
 | `CAPTCHA_TYPE` / `MFA_MODE` | Initial CAPTCHA combination and MFA mode |
@@ -201,7 +201,7 @@ Browser tests require Chromium and OpenSSL; commercial APIs use synthetic respon
 
 ## 🗺️ Roadmap
 
-Unified rate limiting and resource protection shipped in v0.12.0; see [rate limiting](docs/rate-limiting.md). v0.13.0 is a quality release that fixes security and performance issues on the sign-in path and cleans up the repository. v0.14.0 loads CAPTCHAs faster and verifies the release signature before every installation and update; see [performance](docs/performance.md) and [release signatures](docs/install.md#release-signatures). Further plans are on the [roadmap](docs/roadmap.md).
+Unified rate limiting and resource protection shipped in v0.12.0; see [rate limiting](docs/rate-limiting.md). v0.13.0 is a quality release that fixes security and performance issues on the sign-in path and cleans up the repository. v0.14.0 loads CAPTCHAs faster and verifies the release signature before every installation and update; see [performance](docs/performance.md) and [release signatures](docs/install.md#release-signatures). v0.14.1 repairs the reverse proxy's visitor address in more arrangements, supports containers started with `docker run` and states the [hostname rules](docs/providers.md#login-hostnames-and-several-domains) of commercial CAPTCHAs. Further plans are on the [roadmap](docs/roadmap.md).
 
 ---
 
