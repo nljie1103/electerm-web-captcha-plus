@@ -1,13 +1,17 @@
-// The security console: owns the policy draft, the password shared by all
-// sections and every request to the management API. Each section renders
-// from ConsoleContext (settings/console/).
+// The security console: owns the policy draft and every request to the
+// management API. Each section renders from ConsoleContext
+// (settings/console/). It opens only in an authorized Electerm session
+// (settings/console/gate.jsx); after that no operation asks for a password
+// again, except once before a stored secret is shown or the host does work.
 import React from 'react'
-import { useState, useRef, useEffect } from 'react'
+import { useMemo, useState, useRef, useEffect } from 'react'
 import { Alert, Button, Input, Select, Space, Tag, Modal, Spin } from 'antd'
 import { Secret, TOTP } from 'otpauth'
 import { hostnameAdminText } from './hostname-text.js'
 import { emailFields, optionalFields, providerFields, providerProgress, requiresTotpConfirmation } from '../ui/security-form-fields.js'
+import { createClient } from './console/client.js'
 import { ConsoleContext } from './console/context.js'
+import { ConsoleGate, PasswordDialog, SessionEnded } from './console/gate.jsx'
 import { saveBlockMessages, saveBlockReason } from './console/save-rules.js'
 import AuditSection from './console/sections/audit.jsx'
 import AvailabilitySection from './console/sections/availability.jsx'
@@ -19,14 +23,20 @@ import NetworkSection from './console/sections/network.jsx'
 import SecondFactorSection from './console/sections/second-factor.jsx'
 import { Glyph, sections, Overview } from './console-ui.jsx'
 import { authorizeRepairCommand } from './repair-command.js'
+import { policyChanges, weakening } from './policy-changes.js'
+import { smtpFields } from './schema.js'
 import { totpEnrollment } from './totp-label.js'
 import UpdatePanel from './update-panel.jsx'
 
 export default function SecuritySettings({ lang }) {
+  // null until the server has said what this session may do.
+  const [access, setAccess] = useState(null)
+  const [ended, setEnded] = useState(false)
+  // The password dialog's answer, while it is open.
+  const [asking, setAsking] = useState(null)
   const [data, setData] = useState(null)
   const [activeSection, setActiveSection] = useState('overview')
   const [modal, modalContext] = Modal.useModal()
-  const [password, setPassword] = useState('')
   const [recoveryProof, setRecoveryProof] = useState('')
   const [restoreRequirements, setRestoreRequirements] = useState(null)
   const [emailEnrollment, setEmailEnrollment] = useState(null)
@@ -42,9 +52,21 @@ export default function SecuritySettings({ lang }) {
   const [captchaTest, setCaptchaTest] = useState(null)
   const [testProvider, setTestProvider] = useState('')
   const [testMessage, setTestMessage] = useState(null)
+  const [testWindow, setTestWindow] = useState(false)
+  const [mailRecipient, setMailRecipient] = useState(null)
+  const [mailResult, setMailResult] = useState(null)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState(null)
   const pending = useRef(false)
+  const call = useMemo(() => createClient({
+    onSessionEnd: () => setEnded(true),
+    onGate: () => setAccess({ passwordRequired: true, passwordVerified: false }),
+    askPassword: () => new Promise(resolve => setAsking(() => resolve))
+  }), [])
+  const answer = (verified) => {
+    asking?.(verified)
+    setAsking(null)
+  }
   const revealEpoch = useRef(0)
   const hideRevealed = () => {
     revealEpoch.current += 1
@@ -59,6 +81,7 @@ export default function SecuritySettings({ lang }) {
   const clearCaptchaTest = () => {
     cancelTest()
     setCaptchaTest(null)
+    setTestWindow(false)
   }
   const clearDraft = () => {
     setRestoreRequirements(null)
@@ -99,23 +122,22 @@ export default function SecuritySettings({ lang }) {
   // Adapt the exact Plus UI contract to existing protected extension endpoints.
   const request = (path, method = 'GET', body) => {
     const route = path.slice(url.length)
-    if (method === 'GET') return fetch(path, { credentials: 'same-origin', cache: 'no-store' })
+    if (method === 'GET') return call(path)
     let payload = { ...body }
     if (route === '/captcha-test/challenge') {
       path = url + '/test/start'
       payload.provider = payload.provider || ''
-    } else {
-      payload.password = password
-      if (method === 'PUT' || route === '/restore') {
-        path = url + '/save'
-        payload = { ...payload, restore: route === '/restore', totpCode: body.totpProof, emailId: body.emailEnrollmentId, emailCode: body.emailProof }
-      } else if (route === '/email-enrollment')path = url + '/email'
-      else if (route === '/recovery-codes') {
-        path = url + '/recovery'
-        payload.totpCode = recoveryProof
-      }
+    } else if (method === 'PUT' || route === '/restore') {
+      path = url + '/save'
+      payload = { ...payload, restore: route === '/restore', totpCode: body.totpProof, emailId: body.emailEnrollmentId, emailCode: body.emailProof }
+    } else if (route === '/email-enrollment') {
+      path = url + '/email'
+      payload.lang = lang
+    } else if (route === '/recovery-codes') {
+      path = url + '/recovery'
+      payload.totpCode = recoveryProof
     }
-    return fetch(path, { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
+    return call(path, { method: 'POST', body: payload })
   }
   const applySnapshot = (snap) => {
     setData({ ...snap, policy: snap.settings, ipWhitelist: snap.ipStatus, tianaiService: snap.tianaiService })
@@ -140,10 +162,21 @@ export default function SecuritySettings({ lang }) {
       setBusy(false)
     }
   }
-  // The upstream drawer only mounts this component on the active tab.
-  // Leaving the tab discards unsaved drafts and one-time recovery codes.
+  // What this session may do comes first; the settings only follow once the
+  // server lets this session have them.
+  const enter = async () => {
+    const response = await call(url + '/session')
+    if (!response.ok) {
+      if (response.status !== 401) throw new Error('session')
+      return
+    }
+    const next = await response.json()
+    setAccess(next)
+    if (!next.passwordRequired || next.passwordVerified) await load()
+  }
+  // Leaving the page discards unsaved drafts and one-time recovery codes.
   useEffect(() => {
-    run(load)
+    run(enter)
     window.addEventListener('pagehide', cancelTest)
     return () => {
       window.removeEventListener('pagehide', cancelTest)
@@ -217,9 +250,6 @@ export default function SecuritySettings({ lang }) {
   })
   const saveBlock = saveBlockId ? t(...saveBlockMessages[saveBlockId]) : ''
   const canSave = !!data && dirty && !busy && !saveBlock
-  const saveHint = saveBlock || (dirty && !password
-    ? t('Enter your current login password below to save all changes.', '请在下方输入当前登录密码，即可一次保存所有修改。')
-    : '')
   const resetField = (key) => {
     hideRevealed()
     if (key === 'TOTP_SECRET')setEnrollmentSuffix('')
@@ -289,8 +319,8 @@ export default function SecuritySettings({ lang }) {
     if (!response.ok) {
       const detail = await response.json().catch(() => null)
       const errors = {
-        'incorrect-password': t('Incorrect administrator password. Please try again.', '管理员密码不正确，请重新输入。'),
-        'reauth-rate-limited': t('Too many authentication attempts. Try again in one minute.', '验证次数过多，请一分钟后重试。'),
+        'password-verification-required': t('Not shown: the password was not verified.', '未显示：尚未验证密码。'),
+        'operation-rate-limited': t('Too many operations. Try again in one minute.', '操作过于频繁，请一分钟后重试。'),
         'revision-conflict': t('Settings changed. Reload and retry.', '配置版本已变化，请刷新后重试。'),
         'field-not-configured': t('This field is not configured.', '此字段未配置。')
       }
@@ -310,8 +340,8 @@ export default function SecuritySettings({ lang }) {
           size="small"
           type="link"
           aria-label={(visible ? t('Hide', '隐藏') : t('View', '查看')) + ' ' + key}
-          disabled={busy || dirty || !password}
-          title={t('Enter the current login password below. Hidden after 30 seconds or leaving the window.', '请在下方输入当前登录密码。30秒后或离开窗口自动隐藏。')}
+          disabled={busy || dirty}
+          title={t('Hidden after 30 seconds or when you leave the window. Save or discard changes first.', '30秒后或离开窗口自动隐藏。请先保存或放弃修改。')}
           onClick={() => visible ? hideRevealed() : revealField(key)}
         >{visible ? t('Hide', '隐藏') : t('View', '查看')}
         </Button>
@@ -379,17 +409,66 @@ export default function SecuritySettings({ lang }) {
       </div>
     )
   }
+  const saveErrors = (response, detail) => {
+    const errors = {
+      'invalid-ip-whitelist': t('Invalid IP whitelist or missing trusted IP source. Check the addresses and server configuration.', 'IP 白名单地址或网段不合法，或服务器未配置可信 IP 来源，请检查后重试。'),
+      'invalid-rate-limit': t('Invalid rate limit: ', '限流设置不合法：') + (detail?.field || '') + t('. Check its range and that per-second limits do not exceed per-minute limits.', '。请检查取值范围，且每秒限制不得大于每分钟限制。'),
+      'out-of-range': t('Out of range: ', '数值超出范围：') + fieldName(detail?.field),
+      'smtp-invalid': t('Check this mail setting: ', '邮件设置格式不正确：') + fieldName(detail?.field),
+      'tianai-not-configured': t('Tianai runtime unavailable. Check the built-in runtime or external service.', '天爱运行环境不可用，请检查内置组件或外部服务。'),
+      'tianai-not-supported-here': t('Built-in Tianai is not supported in this location (see Tianai runtime below). Choose another CAPTCHA, or move Electerm Web outside the BaoTa-managed directory.', '内置天爱不支持当前位置（见下方“天爱运行时”）。请选择其他验证码，或将 Electerm Web 移到宝塔管理目录之外。'),
+      'email-confirmation-required': t('Email verification is required or invalid. Check the code or resend. The previous sign-in policy stays in force.', '邮箱验证码错误、过期或配置已改变，请重新发码验证。原有登录策略保持不变。'),
+      'totp-confirmation-required': t('Authenticator confirmation required. Check the six-digit code. The previous sign-in policy stays in force.', '需要验证身份验证器，请检查六位动态码。原有登录策略保持不变。'),
+      'password-verification-required': t('Not saved. The stored SMTP password would be sent to a new server: enter it again, or verify your Electerm password.', '未保存。已存储的 SMTP 密码将发送到新的服务器：请重新填写 SMTP 密码，或验证 Electerm 登录密码。'),
+      'operation-rate-limited': t('Too many operations. Try again in one minute.', '操作过于频繁，请一分钟后重试。'),
+      'invalid-or-unavailable-configuration': t('Configuration validation failed. Check the fields of the providers in use.', '配置校验未通过，请检查已选用平台的字段。')
+    }
+    const byStatus = {
+      400: t('Invalid configuration. Check the fields and retry.', '配置不合法，请检查字段后重试。'),
+      401: t('Sign in again.', '请重新登录。'),
+      403: t('Request denied. Check the access origin and authentication configuration.', '请求被拒绝，请检查访问域名及认证配置。'),
+      409: t('Settings changed or no history is available. Reload settings.', '配置版本冲突或没有历史记录，请刷新配置。')
+    }
+    return errors[detail?.error] || byStatus[response.status] || t('Save failed.', '保存失败。')
+  }
+  // Lowering protection is confirmed once, with everything it changes.
+  const confirmWeakening = async (changed) => {
+    const list = policyChanges(data.policy, { ...data.policy, ...changed }).filter(change => weakening[change])
+    if (!list.length) return true
+    return modal.confirm({
+      title: t('These changes lower the protection of your sign-in', '以下修改会降低登录防护'),
+      content: <ul className="console-confirm-list">{list.map(change => <li key={change}>{t(...weakening[change])}</li>)}</ul>,
+      okText: t('Save anyway', '仍然保存'),
+      cancelText: t('Cancel', '取消'),
+      okButtonProps: { danger: true },
+      centered: true,
+      maskClosable: false
+    })
+  }
+  // One request, one revision. The answer is the committed state.
+  const commit = async (body, restore = false) => {
+    setRecoveryCodes([])
+    const response = await request(restore ? url + '/restore' : url, restore ? 'POST' : 'PUT', { revision: data.revision, ...body })
+    if (!response.ok) {
+      setMessage({ type: 'error', text: saveErrors(response, await response.json().catch(() => null)) })
+      return false
+    }
+    const before = data.policy.ENABLE_CONSOLE_PASSWORD
+    const snap = await response.json()
+    applySnapshot(snap)
+    setMessage({ type: 'success', text: t('Saved and active. The next login uses the new policy.', '保存成功，配置已生效，下次登录立即使用新验证策略。') })
+    // The server ends every console session that has not given the password
+    // when this is switched on, this one included.
+    if (before === '0' && snap.settings.ENABLE_CONSOLE_PASSWORD !== '0') setAccess({ passwordRequired: true, passwordVerified: false })
+    return true
+  }
   const write = (restore) => {
     if (!restore && !canSave) return
-    if (!password) {
-      document.getElementById('global-admin-password')?.focus()
-      return
-    }
     return run(async () => {
       if (restore && !restoreRequirements) {
         const check = await request(url + '/check', 'POST', { revision: data.revision, restore: true })
         if (!check.ok) {
-          setMessage({ type: 'error', text: t('Cannot check previous settings. Verify your current password and revision.', '无法检查历史配置，请核对当前密码和配置版本。') })
+          setMessage({ type: 'error', text: t('Cannot check previous settings. Reload and retry.', '无法检查历史配置，请刷新后重试。') })
           return
         }
         const requirements = await check.json()
@@ -408,67 +487,57 @@ export default function SecuritySettings({ lang }) {
           return
         }
       }
-      setRecoveryCodes([])
-      const response = await request(restore ? url + '/restore' : url, restore ? 'POST' : 'PUT', restore
-        ? { revision: data.revision, totpProof, emailEnrollmentId: emailEnrollment?.id, emailProof }
+      if (!restore && !await confirmWeakening(patch)) return
+      const saved = await commit(restore
+        ? { totpProof: totpProof || undefined, emailEnrollmentId: emailEnrollment?.id, emailProof: emailProof || undefined }
         : {
-            revision: data.revision,
             patch,
             ...(totpProof ? { totpProof } : {}),
             ...(needsEmailProof ? { emailEnrollmentId: emailEnrollment.id, emailProof } : {})
-          })
-      if (!response.ok) {
-        const messages = {
-          400: t('Invalid configuration. Check the fields and retry.', '配置不合法，请检查字段后重试。'),
-          401: t('Sign in again.', '请重新登录。'),
-          403: t('Request denied. Check the access origin and authentication configuration.', '请求被拒绝，请检查访问域名及认证配置。'),
-          409: t('Settings changed or no history is available. Reload settings.', '配置版本冲突或没有历史记录，请刷新配置。')
-        }
-        const detail = await response.json().catch(() => null)
-        setMessage({
-          type: 'error',
-          text: detail?.error === 'incorrect-password'
-            ? t('Incorrect administrator password. Please try again.', '管理员密码不正确，请重新输入。')
-            : detail?.error === 'reauth-rate-limited'
-              ? t('Too many authentication attempts. Try again in one minute.', '验证次数过多，请一分钟后重试。')
-              : detail?.error === 'invalid-ip-whitelist'
-                ? t('Invalid IP whitelist or missing trusted IP source. Check the addresses and server configuration.', 'IP 白名单地址或网段不合法，或服务器未配置可信 IP 来源，请检查后重试。')
-                : detail?.error === 'invalid-rate-limit'
-                  ? t('Invalid rate limit: ', '限流设置不合法：') + (detail.field || '') + t('. Check its range and that per-second limits do not exceed per-minute limits.', '。请检查取值范围，且每秒限制不得大于每分钟限制。')
-                  : detail?.error === 'tianai-not-configured'
-                    ? t('Tianai runtime unavailable. Check the built-in runtime or external service.', '天爱运行环境不可用，请检查内置组件或外部服务。')
-                    : detail?.error === 'tianai-not-supported-here'
-                      ? t('Built-in Tianai is not supported in this location (see Tianai runtime below). Choose another CAPTCHA, or move Electerm Web outside the BaoTa-managed directory.', '内置天爱不支持当前位置（见下方“天爱运行时”）。请选择其他验证码，或将 Electerm Web 移到宝塔管理目录之外。')
-                      : ['email-proof-required', 'email-confirmation-required'].includes(detail?.error)
-                          ? t('Email verification is required or invalid. Check the code or resend. Restore cannot activate unverified email.', '邮箱验证码错误、过期或配置已改变，请重新发码验证。恢复旧版不能直接启用未经验证的邮箱。')
-                          : detail?.error === 'totp-confirmation-required' ? t('Authenticator confirmation required. Check the six-digit code.', '需要验证身份验证器，请检查六位动态码。') : messages[response.status] || t('Save failed.', '保存失败。')
-        })
-        return
-      }
-      // Use the authoritative committed revision returned by the save endpoint.
-      applySnapshot(await response.json())
+          }, restore)
+      if (!saved) return
       clearDraft()
-      setPassword('')
       setRecoveryProof('')
-      setMessage({ type: 'success', text: t('Saved and active. The next login uses the new policy.', '保存成功，配置已生效，下次登录立即使用新验证策略。') })
     })
+  }
+  // One group of the page on its own: the rest of the draft stays a draft.
+  const writeGroup = (keys, { withEmailProof = false } = {}) => run(async () => {
+    const part = Object.fromEntries(keys.filter(key => Object.hasOwn(patch, key)).map(key => [key, patch[key]]))
+    if (!Object.keys(part).length || !await confirmWeakening(part)) return
+    if (!await commit({ patch: part, ...(withEmailProof ? { emailEnrollmentId: emailEnrollment?.id, emailProof } : {}) })) return
+    setPatch(previous => Object.fromEntries(Object.entries(previous).filter(([key]) => !Object.hasOwn(part, key))))
+    // The server forgets a code sent for the previous revision.
+    setEmailEnrollment(null)
+    setEmailProof('')
+  })
+  const fieldName = (key) => {
+    const own = {
+      recipient: ['recipient', '收件邮箱'],
+      CAPTCHA_VALIDITY_SECONDS: ['CAPTCHA Verification Validity Period', '验证码验证有效期'],
+      EMAIL_CODE_SECONDS: ['Code validity period', '邮件验证码有效期'],
+      EMAIL_RESEND_SECONDS: ['Resend cooldown', '重新发送间隔'],
+      MFA_MAX_ATTEMPTS: ['Attempts per sign-in', '每次登录最多尝试次数']
+    }[key]
+    const field = [...emailFields, ...Object.values(providerFields).flat()].find(([id]) => id === key)
+    return own ? t(...own) : field ? t(field[1], field[2]) : key || ''
+  }
+  const smtpErrors = {
+    'smtp-refused': t('SMTP port refused the TCP connection. Check the server or hosting network restrictions.', 'SMTP 端口拒绝 TCP 连接，请检查邮件服务器或云电脑出站限制。'),
+    'smtp-connection': t('SMTP connection failed before authentication.', 'SMTP 网络连接失败，尚未完成邮件认证。'),
+    'smtp-auth': t('SMTP authentication failed.', 'SMTP 账号或授权码认证失败。'),
+    'smtp-dns': t('SMTP hostname lookup failed.', 'SMTP 服务器域名解析失败。'),
+    'smtp-timeout': t('SMTP connection timed out.', 'SMTP 连接超时，请检查网络。'),
+    'smtp-tls': t('SMTP TLS negotiation failed.', 'SMTP TLS 握手失败，请检查端口和证书。'),
+    'smtp-config': t('Incomplete or invalid SMTP configuration.', 'SMTP 配置不完整或格式错误。'),
+    'smtp-rejected': t('SMTP server rejected the message.', '邮件服务器拒绝发送或收件人。'),
+    'smtp-unavailable': t('The mail server did not accept the message.', '邮件服务器未接受此邮件。')
   }
   const sendBindingCode = () => run(async () => {
     const mailPatch = Object.fromEntries(emailFields.filter(([key]) => Object.hasOwn(patch, key)).map(([key]) => [key, patch[key]]))
     const response = await request(url + '/email-enrollment', 'POST', { revision: data.revision, patch: mailPatch, ...(restoreRequirements ? { restore: true } : {}) })
     if (!response.ok) {
       const detail = await response.json().catch(() => null)
-      const errors = {
-        'smtp-refused': t('SMTP port refused the TCP connection. Check the server or hosting network restrictions.', 'SMTP 端口拒绝 TCP 连接，请检查邮件服务器或云电脑出站限制。'),
-        'smtp-connection': t('SMTP connection failed before authentication.', 'SMTP 网络连接失败，尚未完成邮件认证。'),
-        'smtp-auth': t('SMTP authentication failed.', 'SMTP 账号或授权码认证失败。'),
-        'smtp-dns': t('SMTP hostname lookup failed.', 'SMTP 服务器域名解析失败。'),
-        'smtp-timeout': t('SMTP connection timed out.', 'SMTP 连接超时，请检查网络。'),
-        'smtp-tls': t('SMTP TLS negotiation failed.', 'SMTP TLS 握手失败，请检查端口和证书。'),
-        'smtp-config': t('Incomplete or invalid SMTP configuration.', 'SMTP 配置不完整或格式错误。'),
-        'smtp-rejected': t('SMTP server rejected the message.', '邮件服务器拒绝发送或收件人。')
-      }
-      setMessage({ type: 'error', text: response.status === 429 ? t('Please wait 60 seconds before resending.', '请等待60秒后重新发送。') : errors[detail?.error] || t('Email delivery failed. Check SMTP and recipient configuration.', '验证码邮件发送失败，请检查 SMTP 配置及收件邮箱。') })
+      setMessage({ type: 'error', text: response.status === 429 ? t('Please wait 60 seconds before resending.', '请等待60秒后重新发送。') : smtpErrors[detail?.error] || (detail?.error ? saveErrors(response, detail) : t('Email delivery failed. Check SMTP and recipient configuration.', '验证码邮件发送失败，请检查 SMTP 配置及收件邮箱。')) })
       return
     }
     setEmailEnrollment(await response.json())
@@ -513,14 +582,20 @@ export default function SecuritySettings({ lang }) {
               : t('CAPTCHA test request failed (HTTP ' + response.status + ').', '验证码测试请求失败（HTTP ' + response.status + '）。')
     setTestMessage({ type: 'error', text: errors[detail?.error] || (verifying && response.status === 401 ? errors['test-proof-rejected'] : fallback) })
   }
-  const beginCaptchaTest = () => run(async () => {
+  // Local CAPTCHAs are tested on this page. A vendor's script never runs in
+  // it: that test has a window of its own (settings/test-window.jsx), and
+  // this page only asks the server how it is going.
+  const beginCaptchaTest = () => {
+    if (!commercialTest) return beginLocalTest()
     clearCaptchaTest()
     setTestMessage(null)
-    if (commercialTest) {
-      setPassword('')
-      setRecoveryProof('')
-      setRecoveryCodes([])
-    }
+    setRecoveryProof('')
+    setRecoveryCodes([])
+    setTestWindow(true)
+  }
+  const beginLocalTest = () => run(async () => {
+    clearCaptchaTest()
+    setTestMessage(null)
     const current = { revision: data.revision, requestId: Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('') }
     activeTest.current = current
     try {
@@ -532,7 +607,7 @@ export default function SecuritySettings({ lang }) {
       }
       const challenge = await response.json()
       if (activeTest.current !== current) return
-      setCaptchaTest({ ...challenge, ...current, isolated: (challenge.challenges || [challenge]).some(part => ['tencent', 'geetest', 'turnstile', 'hcaptcha', 'recaptcha'].includes(part.type)) })
+      setCaptchaTest({ ...challenge, ...current })
     } catch {
       if (activeTest.current === current) {
         cancelTest()
@@ -540,18 +615,24 @@ export default function SecuritySettings({ lang }) {
       }
     }
   })
-  const testMail = () => run(async () => {
-    if (!await confirmAction(t('Send a test message to the saved recipient?', '向已保存的收件地址发送测试邮件？'))) return
-    const response = await request(url + '/smtp-test', 'POST', { revision: data.revision })
-    if (!response.ok) {
-      const detail = await response.json().catch(() => ({}))
-      setMessage({ type: 'error', text: t('SMTP test failed: ', 'SMTP 测试失败：') + (detail.error || response.status) })
-      return
+  // Tests the settings on this page: what is typed but not saved included.
+  const testMail = recipient => run(async () => {
+    setMailResult({ type: 'info', text: t('Sending…', '正在发送…') })
+    const draft = Object.fromEntries(smtpFields.filter(key => Object.hasOwn(patch, key)).map(key => [key, patch[key]]))
+    try {
+      const response = await call(url + '/smtp-test', { method: 'POST', body: { revision: data.revision, recipient, lang, ...(Object.keys(draft).length ? { patch: draft } : {}) } })
+      if (response.ok) return setMailResult({ type: 'success', text: t('SMTP accepted the message. Confirm delivery in your inbox.', 'SMTP 已接受邮件，请确认实际收到。') })
+      const detail = await response.json().catch(() => null)
+      const seconds = Number(response.headers.get('Retry-After')) || 15
+      setMailResult({ type: 'error', text: t('SMTP test failed. ', 'SMTP 测试失败：') + (response.status === 429
+        ? t('Test messages are limited. Try again in ' + seconds + ' seconds.', '测试邮件发送过于频繁，请 ' + seconds + ' 秒后再试。')
+        : detail?.error === 'smtp-invalid' && detail.field === 'recipient'
+          ? t('Enter one valid recipient address.', '请输入一个有效的收件地址。')
+          : smtpErrors[detail?.error] || saveErrors(response, detail)) })
+    } catch (error) {
+      setMailResult(null)
+      throw error
     }
-    const result = await response.json()
-    setMessage(result.auditRecorded === false
-      ? { type: 'warning', text: t('SMTP accepted the message, but recording the audit outcome failed. Check server storage.', 'SMTP 已接受邮件，但审计结果保存失败，请检查服务端存储。') }
-      : { type: 'success', text: t('SMTP accepted the message. Confirm delivery in your inbox.', 'SMTP 已接受邮件，请确认实际收到。') })
   })
   const generateRecovery = () => run(async () => {
     if (!await confirmAction(t('Replace all recovery codes? Existing codes stop working.', '生成新恢复码？现有恢复码将立即失效。'), true)) return
@@ -571,6 +652,7 @@ export default function SecuritySettings({ lang }) {
     beginCaptchaTest,
     bothFactors,
     busy,
+    call,
     canSave,
     captchaTest,
     clearCaptchaTest,
@@ -593,7 +675,8 @@ export default function SecuritySettings({ lang }) {
     mfaEnabled,
     needsEmailProof,
     needsTotpProof,
-    password,
+    mailRecipient,
+    mailResult,
     patch,
     policy,
     providerTitle,
@@ -612,7 +695,7 @@ export default function SecuritySettings({ lang }) {
     setChooseMfa,
     setEmailProof,
     setEnrollmentSuffix,
-    setPassword,
+    setMailRecipient,
     setPatch,
     setRecoveryProof,
     setShowManualSecret,
@@ -625,16 +708,41 @@ export default function SecuritySettings({ lang }) {
     testMail,
     testMessage,
     testProvider,
+    testWindow,
     totpProof,
     update,
     whitelistEnabled,
     whitelistEntries,
-    write
+    write,
+    writeGroup
+  }
+  if (ended) return <SessionEnded t={t} home={location.pathname.replace(/\/captcha-settings\/.*$/, '') + '/'} />
+  if (access?.passwordRequired && !access.passwordVerified) {
+    return (
+      <ConsoleGate
+        t={t}
+        onSessionEnd={() => setEnded(true)}
+        onVerified={(next) => {
+          setAccess(next)
+          run(load)
+        }}
+      />
+    )
   }
   return (
     <ConsoleContext.Provider value={consoleState}>
       <div className="setting-tabs-login-security console-layout">
         {modalContext}
+        <PasswordDialog
+          t={t}
+          open={!!asking}
+          onSessionEnd={() => setEnded(true)}
+          onVerified={(next) => {
+            setAccess(next)
+            answer(true)
+          }}
+          onCancel={() => answer(false)}
+        />
         <aside className="console-sidebar">
           <div className="console-nav-label">{t('WORKSPACE', '安全控制台')}</div>
           <nav aria-label={t('Settings navigation', '设置导航')}>
@@ -671,15 +779,11 @@ export default function SecuritySettings({ lang }) {
                   <UpdatePanel
                     lang={lang}
                     disabled={busy || dirty}
-                    password={password}
-                    onPasswordRequired={() => document.getElementById('global-admin-password')?.focus()}
-                    onAccepted={() => {
-                      setPassword('')
-                      hideRevealed()
-                    }}
+                    call={call}
+                    onAccepted={hideRevealed}
                   />
                 )}
-                {activeSection === 'overview' && <><Overview data={data} t={t} navigate={navigate} /><Alert className="console-guidance" type="info" showIcon message={t('Changes apply to the next login immediately.', '保存后立即生效，下次登录采用新验证策略。')} description={t('Sensitive changes require the administrator password. New email and authenticator bindings require proof. Keep host recovery access.', '敏感操作需要当前管理员密码，新增邮箱及身份验证器绑定须验证。请保留主机恢复权限。')} /></>}
+                {activeSection === 'overview' && <><Overview data={data} t={t} navigate={navigate} /><Alert className="console-guidance" type="info" showIcon message={t('Changes apply to the next login immediately.', '保存后立即生效，下次登录采用新验证策略。')} description={t('New email and authenticator bindings require proof. Changes that lower protection are confirmed first. Keep host recovery access.', '新增邮箱及身份验证器绑定须通过验证，降低防护的修改需先确认。请保留主机恢复权限。')} /></>}
 
                 <NetworkSection />
                 <LimitsSection />
@@ -692,26 +796,7 @@ export default function SecuritySettings({ lang }) {
               </>
             )}
             <div className="plus-security-footer">
-              {data && (
-                <div className="console-global-auth">
-                  <label htmlFor="global-admin-password"><Glyph name="key" size={16} /><span>{t('Current Electerm password', '当前 Electerm 登录密码')}</span></label>
-                  <Input.Password
-                    id="global-admin-password"
-                    aria-label={t('Current Electerm password', '当前 Electerm 登录密码')}
-                    autoComplete="current-password"
-                    value={password}
-                    onChange={(e) => {
-                      hideRevealed()
-                      setPassword(e.target.value)
-                    }}
-                    disabled={busy}
-                    onPressEnter={() => { if (canSave && password)write(false) }}
-                    placeholder={t('Enter once for all sections', '输入一次，适用于所有栏目')}
-                  />
-                  <span className="plus-security-muted">{t('Shared by all sections for saving and viewing hidden fields. After saving, enter the password again or press Save to focus this field; no page reload is required. Revealed values expire after 30 seconds.', '所有栏目共用此密码，可一次保存全部草稿或查看隐藏字段；保存后清空密码；再次保存时点击保存即可定位密码框，无需刷新页面。显示值30秒后隐藏。')}</span>
-                </div>
-              )}
-              {saveHint && <div className="console-save-reason" role="status">{saveHint}</div>}
+              {saveBlock && <div className="console-save-reason" role="status">{saveBlock}</div>}
               {message && <Alert type={message.type} showIcon message={message.text} />}
               <div className="plus-security-footer-row">
                 <span className="plus-security-muted"><span className={'console-dirty-dot ' + (dirty ? 'dirty' : '')} />{dirty ? t('Unsaved changes · ' + Object.keys(patch).length, '有未保存的修改 · ' + Object.keys(patch).length) : t('No unsaved changes', '暂无未保存修改')}</span>

@@ -71,13 +71,14 @@ async function openConsole(t, base) {
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   await authorized
   await page.goto(base + '/captcha-settings/')
+  await page.getByLabel('Electerm password', { exact: true }).fill(password)
+  await page.getByRole('button', { name: 'Open the security console', exact: true }).click()
   await page.getByRole('heading', { name: 'Login security', exact: true }).waitFor({ timeout: 15000 })
   await page.getByRole('navigation', { name: 'Settings navigation' }).getByRole('button', { name: 'CAPTCHA', exact: true }).click()
   const section = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Tianai runtime', exact: true }) })
   await section.waitFor()
   const field = name => section.locator('dt', { hasText: new RegExp('^' + name + '$') }).locator('xpath=following-sibling::dd[1]')
   const save = async () => {
-    await page.getByLabel('Current Electerm password', { exact: true }).fill(password)
     await page.getByRole('button', { name: 'Save settings', exact: true }).click()
     await page.getByText('Saved and active. The next login uses the new policy.', { exact: true }).waitFor()
   }
@@ -152,7 +153,6 @@ test('Tianai in an unsupported location: it cannot be enabled, the console says 
   await page.locator('.ant-alert').filter({ hasText: /^Built-in Tianai is not supported in this location/ }).waitFor()
   assert.equal(await page.getByText('Tianai service not configured', { exact: true }).count(), 0)
   // Saving with Tianai is refused with that reason, and nothing is enabled.
-  await page.getByLabel('Current Electerm password', { exact: true }).fill(password)
   const refused = page.waitForResponse(r => r.url().endsWith('/captcha-settings/api/save'))
   await page.getByRole('button', { name: 'Save settings', exact: true }).click()
   assert.equal((await refused).status(), 422)

@@ -116,27 +116,30 @@ test('cloud-only waiting widgets do not consume the two-minute verification wind
       c = value
     } }, 'fixture-browser')
     await generateWaiting()
-    assert.equal(c.waiting, true)
+    assert.equal(c.challenges[0].waiting, true)
+    assert.equal(c.partExpiresInMs.recaptcha, undefined)
     assert.equal(c.expiresInMs, 1800000)
     const id = c.id
+    const partId = c.challenges[0].id
     now += 10 * 60_000
     await generateWaiting()
     assert.equal(c.id, id)
-    assert.equal(c.waiting, true)
+    assert.equal(c.challenges[0].waiting, true)
     assert.equal(checked, 0)
-    const result = await mfa.verifyCaptchaPart(req({ captchaId: id, part: 'recaptcha', proof: { token: 'fixture-token' }, waiting: true }), now, 'fixture-browser')
+    const result = await mfa.verifyCaptchaPart(req({ captchaId: id, part: 'recaptcha', partId, proof: { token: 'fixture-token' } }), now, 'fixture-browser')
     assert.equal(result.status, 200)
     assert.equal(result.expiresInMs, 120000)
     assert.match(result.receipt, /^[a-f0-9]{64}$/)
     assert.equal(checked, 1)
     assert.equal(await mfa.verifyCaptcha(req({ captchaId: id, captchaReceipt: result.receipt }), now + 120001, 'fixture-browser'), false)
     now = initial + 31 * 60_000
-    assert.equal((await mfa.verifyCaptchaPart(req({ captchaId: id, part: 'recaptcha', proof: { token: 'another-fixture' }, waiting: true }), now, 'fixture-browser')).status, 401)
+    assert.equal((await mfa.verifyCaptchaPart(req({ captchaId: id, part: 'recaptcha', partId, proof: { token: 'another-fixture' } }), now, 'other-browser')).status, 410)
+    assert.equal((await mfa.verifyCaptchaPart(req({ captchaId: id, part: 'recaptcha', partId, proof: { token: 'another-fixture' } }), now)).status, 410)
     await generateWaiting()
     assert.notEqual(c.id, id)
     const idleId = c.id
     now += 31 * 60_000
-    assert.equal((await mfa.verifyCaptchaPart(req({ captchaId: idleId, part: 'recaptcha', proof: { token: 'expired-wait-fixture' }, waiting: true }), now, 'fixture-browser')).status, 410)
+    assert.equal((await mfa.verifyCaptchaPart(req({ captchaId: idleId, part: 'recaptcha', partId: c.challenges[0].id, proof: { token: 'expired-wait-fixture' } }), now, 'fixture-browser')).status, 410)
     assert.equal(checked, 1)
   } finally { Date.now = originalNow }
 })
@@ -183,7 +186,10 @@ test('browser combination preserves verified parts across an independent failure
   let status = 200
   const res = { json: (value) => {
     body = value
-  }, sendStatus: (value) => { status = value }, set() {
+  }, sendStatus: (value) => { status = value }, status(value) {
+    status = value
+    return this
+  }, set() {
     return this
   } }
   const get = async (data = {}, browser = 'fixture-browser') => {
@@ -216,7 +222,7 @@ test('browser combination preserves verified parts across an independent failure
 })
 
 test('automatic Turnstile success and local expiry do not expire other waiting widgets', async () => {
-  const mfa = createLoginMfa({ ...functionalLimits, ENABLE_AUTH: '1', CAPTCHA_TYPE: 'turnstile,image,recaptcha' }, {
+  const mfa = createLoginMfa({ ...functionalLimits, CAPTCHA_VALIDITY_SECONDS: '300', ENABLE_AUTH: '1', CAPTCHA_TYPE: 'turnstile,image,recaptcha' }, {
     characterFactory: async () => ({ answer: 'ABCD2', publicData: { type: 'image' } }),
     cloudProviders: {
       turnstile: { publicConfig: {}, verify: async () => true },
@@ -265,7 +271,15 @@ test('automatic Turnstile success and local expiry do not expire other waiting w
     assert.match(end.receipt, /^[a-f0-9]{64}$/)
     assert.ok(end.expiresInMs <= 120000)
     assert.equal(await mfa.verifyCaptcha(req({ captchaId: c.id, captchaReceipt: end.receipt }), now + end.expiresInMs + 1, 'fixture-browser'), false)
-    assert.equal(await mfa.verifyCaptcha(req({ captchaId: c.id, captchaReceipt: end.receipt }), now, 'fixture-browser'), true)
+    // What expired stays expired: only that part is done again, and the
+    // receipt it completes is a new one.
+    now += end.expiresInMs + 1
+    assert.equal(await mfa.verifyCaptcha(req({ captchaId: c.id, captchaReceipt: end.receipt }), now, 'fixture-browser'), false)
+    const newGoogle = (await get({ captchaId: c.id, retryPart: 'recaptcha' })).part
+    const again = await verify(newGoogle, { token: 'google-second' })
+    assert.notEqual(again.receipt, end.receipt)
+    assert.equal(await mfa.verifyCaptcha(req({ captchaId: c.id, captchaReceipt: end.receipt }), now, 'fixture-browser'), false)
+    assert.equal(await mfa.verifyCaptcha(req({ captchaId: c.id, captchaReceipt: again.receipt }), now, 'fixture-browser'), true)
   } finally { Date.now = realNow }
 })
 

@@ -24,12 +24,12 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 |:---|:---|:---|
 | 扩展入口 | `index.js` | 实现宿主的 `login`（`challenge`、`beforePassword`、`verify`、`clientFile`）、`settings` 与 `appExtend` 接口；持有当前策略，保存后原子替换。 |
 | 宿主兼容 | `host-compat.js`、`scripts/manager/host_compat.py` | 扩展在扩展接口之外依赖 Electerm Web 的内容：管理接口绑定的会话 Cookie，以及识别兼容宿主的文件。`test/host-compat.test.js` 在每个固定宿主版本上逐项核对。 |
-| 登录引擎 | `login/` | `engine.js` 组合 `captcha.js`（一次性验证码挑战与回执、按客户端的签发限流）与 `second-factor.js`（邮箱 OTP、带防重放的 TOTP、恢复码）；`legacy-captcha.js` 生成本地字符与滑块验证码，`smtp.js` 负责发信。状态只保存在进程内存。`client-files.js` 提供登录页的构建文件。 |
+| 登录引擎 | `login/` | `engine.js` 组合 `captcha.js`（一次性验证码挑战与回执，每项有自己的状态与期限，按客户端的签发限流）与 `second-factor.js`（邮箱 OTP、带防重放的 TOTP、恢复码）；`validity.js` 是验证有效期的唯一规则；`legacy-captcha.js` 生成本地字符与滑块验证码，`smtp.js` 负责发信，`mail-text.js` 保存邮件文字。状态只保存在进程内存。`client-files.js` 提供登录页的构建文件。 |
 | 限流 | `limits/` | 每个进程一个保护引擎（`engine.js`，由 `index.js` 创建），所有受保护路径共用：验证码签发、刷新与校验、登录、二次验证、恢复码、邮件与健康探测。`catalog.js` 列出每项限制的默认值、范围以及关闭限流后仍生效的强制上限；`window.js` 为有界滑动窗口，`gate.js` 为并发控制与有界先进先出队列，`identity.js` 生成客户端、IPv6 前缀与会话标识，`policy.js` 负责校验，`outcomes.js` 生成 429 与 503 响应，`stats.js` 为聚合计数，`status-file.js` 写入 `electerm-captcha limits` 读取的状态文件。见 [rate-limiting.zh-CN.md](rate-limiting.zh-CN.md)。 |
 | 验证码适配 | `captcha/` | 每种验证码一个适配器（`image`、`altcha`、`tianai`、`tencent`、`geetest`、`turnstile`、`hcaptcha`、`recaptcha`），全部由服务端核验。`health.js` 与 `health-probes.js` 监测其可用性，`errors.js` 区分供应商不可用与答案被拒绝，`vendor-http.js` 是商业校验接口唯一的 HTTP 客户端（见下文）。 |
-| 设置服务 | `settings/routes.js`、`settings/routes/`、`schema.js`、`validation.js`、`field-status.js`、`managed-settings.js`、`store.js`、`login-guard.js`、`ip-whitelist.js`、`updates.js`、`update-queue.js` | `/captcha-settings` 下需认证的管理接口（每组路由一个模块，共用 `routes/context.js`）、配置模式与校验、控制台可获知的字段状态、加密配置存储、登录防护（IP 封禁、全局暂停）、可信 IP 来源与白名单、版本检查及更新请求队列。 |
-| 控制台界面 | `settings/native-security.jsx`、`settings/console/`、`settings/*.jsx`、`settings/*.css` | React 与 Ant Design 安全控制台，由 esbuild 构建为 `settings/native.js`。`native-security.jsx` 持有草稿、共用密码与全部接口请求；各栏目（`console/sections/`）通过 `ConsoleContext` 渲染，`console/save-rules.js` 判断草稿能否保存。厂商 SDK 测试在独立沙箱页面（`isolated-test`）中运行。 |
-| 登录界面 | `form.jsx`、`ui/`、`scripts/build.js` | 登录表单组件。`form.js` 只是一个加载器（`ui/entry.js`），由宿主通过 `clientFile` 提供；它在从 `client/` 加载表单的同时请求挑战。`ui/sdk-loader.js` 是厂商 SDK 唯一的加载器，`ui/request.js` 是唯一发送请求的位置（见[登录页的文件与请求](#登录页的文件与请求)）。 |
+| 设置服务 | `settings/routes.js`、`settings/routes/`、`schema.js`、`validation.js`、`field-status.js`、`managed-settings.js`、`store.js`、`login-guard.js`、`ip-whitelist.js`、`updates.js`、`update-queue.js`、`console-session.js`、`policy-changes.js` | `/captcha-settings` 下需认证的管理接口（每组路由一个模块，共用 `routes/context.js`，见[控制台授权](#控制台授权)）、配置模式与校验、控制台可获知的字段状态、加密配置存储、登录防护（IP 封禁、全局暂停）、可信 IP 来源与白名单、版本检查及更新请求队列。 |
+| 控制台界面 | `settings/native-security.jsx`、`settings/console/`、`settings/*.jsx`、`settings/*.css` | React 与 Ant Design 安全控制台，由 esbuild 构建为 `settings/native.js`。`native-security.jsx` 持有草稿与全部接口请求（`console/client.js`），位于 `console/gate.jsx` 的密码步骤之后；各栏目（`console/sections/`）通过 `ConsoleContext` 渲染，`console/save-rules.js` 判断草稿能否保存。本地验证码在页面内测试（`native-test.jsx`），商业验证码在独立窗口中测试（`test-window.jsx`）。 |
+| 登录界面 | `form.jsx`、`ui/`、`scripts/build.js` | 登录表单组件。`form.js` 只是一个加载器（`ui/entry.js`），由宿主通过 `clientFile` 提供；它在从 `client/` 加载表单的同时请求挑战。`ui/captcha-controller.js` 保存每一部分的状态，`ui/sdk-loader.js` 是厂商 SDK 唯一的加载器，`ui/request.js` 是唯一发送请求的位置（见[登录页的文件与请求](#登录页的文件与请求)）。 |
 | 天爱运行 | `runtime/`、`services/tianai/`、`assets/tianai/` | 在回环地址、随机端口上以独立令牌启动经过校验的内置 JAR，空闲时退出；SDK 构建为沙箱框架使用的一个自包含文档。 |
 | 安装器 | `bootstrap.sh`、`scripts/quick_install.py`、`scripts/install.py`、`scripts/manager/`、`scripts/manage-host.js` | 源码宿主与官方 Docker Compose 部署的一键安装、升级、查询与卸载，带暂存、备份与回滚。`install.py` 是命令行入口，每个操作都按同一顺序执行：只读检测（`manager/preflight.py` 以及 `provision_updater` 与 `proxy_repair/terminal_setup` 的 `assess` 函数）、一份执行计划与一次确认（`manager/consent.py`）、执行，最后给出一份结果（`manager/report.py`），内容来自事后重新检查（`manager/results.py`）：成功、部分成功或失败；只有重新确认版本、注册与行为都恢复后，才把回滚记为已核实。`host_actions.py` 包含安装、升级、卸载之外的操作（授权、重启、备份、恢复、清理、新建 Docker 部署）。`manager/signature.py` 在执行下载版本的任何内容之前校验其发布签名，供 `bootstrap.sh`、管理命令与更新服务使用。执行已计划操作的代码以将要操作的事实调用 `consent.approved()`：不在已确认计划中的操作不会执行，事实与计划不符则停止运行。`quick_install.py` 负责识别部署、询问组件并交给 `install.py`。`manager/target.py` 描述一个部署，`components.py` 负责一次输入的组件选择与天爱运行时，`access.py` 负责各部署方式的两项宿主授权，`status.py` 提供菜单状态，`health.py` 是全面检查，`logs.py` 与 `redaction.py` 负责日志，`backups.py` 与 `restore.py` 负责本地备份，`removal.py` 负责完全卸载，`messages.py` 是所有固定消息的中文。`manager/` 还包含供置备、更新代理与代理修复共用的宿主管理模块（`common`、`host_env`、`host_compat`、`deploy`、`systemd`、`source_install`、`docker_install`）。 |
 | 宿主任务 | `scripts/update-agent.py`、`scripts/provision_updater.py`、`scripts/job_errors.py` | 可选的更新服务（以部署用户运行的 systemd 服务）处理控制台发起的在线更新与反向代理修复。 |
@@ -38,8 +38,8 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 
 ## 登录流程
 
-1. 登录表单向 `challenge` 请求已配置的各验证码部分。每部分在服务端生成，并绑定浏览器 Cookie 与 TCP 对端；通过验证后获得一次性回执。
-2. `beforePassword` 先执行登录防护（临时 IP 封禁、全局暂停；IPv6 访问者与限流一样按 `RL_IPV6_PREFIX` 网段计算）与登录限流（按客户端、全局、并发及按账号退避；被拒绝时返回 429 与 `Retry-After`），再要求每个已配置部分都有有效且未使用的回执，之后宿主才校验密码。在这一步被拒绝的请求计入该地址的封禁，但不计入全局暂停；白名单地址不受全局暂停影响（见 docs/install.zh-CN.md 的“登录保护”）。宿主自带的退避按 TCP 对端统计所有拒绝（见该文档的已知限制）。
+1. 登录表单向 `challenge` 请求已配置的各验证码部分。每部分在服务端生成，并绑定浏览器 Cookie 与 TCP 对端；服务端接受的部分在有效期内有效（`login/validity.js`），之后单独失效：依赖它的回执被撤回，其他部分保留，该部分重新验证后签发新回执。回执只能使用一次。
+2. `beforePassword` 先执行登录防护（临时 IP 封禁、全局暂停；IPv6 访问者与限流一样按 `RL_IPV6_PREFIX` 网段计算）与登录限流（按客户端、全局、并发及按账号退避；被拒绝时返回 429 与 `Retry-After`），再要求每个已配置部分都有有效且未使用的回执，之后宿主才校验密码。如有部分在此前过期，响应会指明是哪一项（`captcha-expired`），页面只重做该项并保留密码。在这一步被拒绝的请求计入该地址的封禁，但不计入全局暂停；白名单地址不受全局暂停影响（见 docs/install.zh-CN.md 的“登录保护”）。宿主自带的退避按 TCP 对端统计所有拒绝（见该文档的已知限制）。
 3. 密码正确后执行 `verify`。启用邮箱 OTP 或 TOTP 时开始第二步，只有第二步通过宿主才签发会话。白名单地址跳过验证码与二次验证，但不跳过密码。
 4. 保存配置时先完整准备新策略再原子替换；旧策略下未完成的挑战、回执及第二步全部失效。已有宿主会话不会被撤销，因为会话归宿主管理（见 [host-extension-api.md](host-extension-api.md)）。
 
@@ -49,7 +49,7 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 
 1. 加载器同时发送首个 `challenge` 请求、向该挑战列出的厂商建立连接，并导入表单。
 2. 得知挑战内容后，表单立即开始加载所需部分：厂商 SDK（各自从厂商加载原版，每个页面一次）、ALTCHA 代码、天爱框架。挑战中没有的供应商不会加载任何内容，也不会联系其域名。
-3. 各部分相互独立。浏览器最多同时核验两项，每次只请求一个新挑战；服务端对每一部分只允许一个进行中的请求（`entry.busy`），并为响应编号（`sequence`），响应乱序到达时页面保留最新状态。响应慢或正在启动的供应商不会拖住其他部分，回执仍要求全部部分通过。
+3. 各部分相互独立。浏览器最多同时核验两项，每次只请求一个新挑战；服务端对每一部分只允许一个进行中的请求（`entry.busy`），并为响应编号（`sequence`），响应乱序到达时页面保留最新状态。`ui/captcha-controller.js` 是每一部分的状态机（uninitialized、loading、initializing、ready、verifying、verified、expired、failed、unavailable），已被替换的组件发出的事件会被忽略。响应慢或正在启动的供应商不会拖住其他部分，回执仍要求全部部分通过。
 4. 每个请求都有时限，未经访客操作不会重复发送；只有厂商脚本获取失败时会再请求一次。
 
 天爱 SDK 运行在不透明源的沙箱框架中，浏览器不会缓存这类框架的子资源。因此其文档直接包含 SDK，由文档自身缓存。其内容安全策略以哈希指定两段脚本，不允许任何网络访问。
@@ -57,6 +57,18 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 `captcha/vendor-http.js` 将到校验接口的连接保持 45 秒，并在签发含商业验证码的挑战时预先建立一条连接，校验因此不必从 DNS、TCP 与 TLS 开始。共享的只有连接：每个令牌在自己的请求中发送，结果只使用一次。只有请求从未离开本机，或厂商提供幂等键（Turnstile）时，才重试一次。重定向、过大的响应、超时与网络错误从不视为成功。设置 `NODE_USE_ENV_PROXY` 或 `--use-env-proxy` 时，请求与 v0.14.0 之前一样经 Node 自带的 `fetch` 发送。
 
 测量结果见 [performance.zh-CN.md](performance.zh-CN.md)。
+
+## 控制台授权
+
+`settings/routes/context.js` 构造三条检查链，每个路由使用其中一条：
+
+1. `protect`：宿主自己的 `requireSession`（会话 Cookie、有效期，以及读取之外请求的来源），再核对管理员身份。不采信请求对自身的任何声明。页面、资源与密码步骤只使用这一条。
+2. `manage`：另需当前会话的控制台授权，除非生效策略为 `ENABLE_CONSOLE_PASSWORD=0`。全部数据与操作都使用它。`change` 再要求 JSON 内容类型，跨站表单无法发送。
+3. `elevated`：无论设置如何，另需在当前会话中验证过密码。显示已保存的密钥与启动宿主任务使用它。
+
+`settings/console-session.js` 在内存中保存授权，以会话 Cookie 与身份的哈希为键：它不会比会话更久，不能转移到其他会话，重启后失效，浏览器中也没有任何东西代表它。保存开启该设置的策略会清除全部授权。
+
+商业验证码测试是没有 opener 的顶层窗口。其内容安全策略只允许请求本服务器的 `api/test/` 与厂商，禁止嵌入本来源的框架、弹出窗口和顶层跳转；其背后的引擎（`settings/routes/tests.js`）使用独立的挑战，测试回执不是登录回执。
 
 ## 可用性与备用验证
 

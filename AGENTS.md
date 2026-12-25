@@ -138,18 +138,102 @@ limits:
   that background jobs survived (`processesPreserved`) and re-check
   `gh api user --jq .login`.
 - Run anything longer than a few seconds as a background job with a
-  persistent log under the workspace `logs/`, and make long jobs resumable
-  (the release driver resumes from the published tag). Keep each MCP call
-  short (about 13 s or less; longer calls fail with gateway errors) and wait
-  with short polls.
+  persistent log under the workspace `logs/`, and make long jobs resumable.
+  Keep each MCP call short, with a timeout below three minutes, and look at
+  the log again instead of holding one call open.
 - Do not restart the machine or its jobs without a reason; preserve the
   workspace and the GitHub CLI authentication.
 - Respect platform limits and cooldowns; never work around them. When the
-  machine cannot be used (cooldown, quota, platform error), report the exact
-  blocker and the evidence, and continue with work that does not need it.
+  machine cannot be used (cooldown, quota, platform error), follow "Working
+  without supervision" below, and continue with work that does not need it.
 - An MCP timeout or error is not evidence that the machine failed: check its
   state and the job logs before retrying, and never repeat a step that may
   already have happened (a push, a tag) without verifying first.
+
+## Working without supervision (mandatory)
+
+The owner's permanent rules of 2026-12-25 for every development task and
+release. They are not recommendations.
+
+### Publishing is GitHub's job
+
+- The whole publishing process runs in GitHub Actions and never depends on
+  Instabox staying online. GitHub Actions alone verifies the release, prepares
+  its contents, verifies the signatures and publishes the Release.
+- Once development, tests, signed commits, the signed tag and the pushes are
+  complete, the release workflow has been triggered: finish the task at once.
+  Do not poll GitHub Actions or wait for the publication.
+- **The task ends when the release workflow has been triggered.** Once the
+  implementation, the required pre-release tests, the security review, the
+  signed commits and the pushes are done and the official release workflow was
+  triggered successfully, development is complete: give the final report
+  immediately and end the task. Completion does not include the end of the
+  workflow, CI, CodeQL, artifacts, the automated release verification or the
+  publication of the Release; GitHub Actions finishes these on its own.
+- No long sleeps, no continuous polling, no conversation kept open and no
+  Instabox kept online to watch GitHub Actions after that point.
+- A triggered workflow is not a finished workflow, and neither is a published
+  Release: report the status that is actually known. This boundary never
+  allows skipping a required pre-release test or a publication safeguard, and
+  a statement known to be wrong is corrected before the tag is pushed.
+- No background script on Instabox waits for GitHub Actions to publish a
+  Release afterwards. A suspended or stopped machine, a lost MCP connection or
+  an ended conversation must not keep a triggered release from being published.
+- Every signing requirement, security check and integrity guarantee stays.
+  Never bypass a failed check and never expose a private signing key.
+
+### MCP failures and timeouts
+
+- Every MCP call, remote command and external request has a reasonable, bounded
+  timeout wherever that is technically possible. Where a tool cannot enforce
+  one, use another bounded way (`timeout`, a background job with a log).
+- When an MCP server is offline, disconnected, unresponsive, or answers with a
+  timeout or a temporary connection error, recover and retry automatically: at
+  most two retries after the first failure, with a short delay between them.
+- Before retrying anything that changes files, commits, releases or system
+  state, verify whether the previous attempt succeeded.
+- When the connection is still unavailable after those retries, stop the
+  affected operation at once and notify the owner.
+- Never wait indefinitely for an MCP server, machine, command or service, and
+  never repeat a failing command without a recovery strategy.
+- Long-running commands use bounded execution, a background process or a limited
+  number of status checks.
+
+### Reporting when the owner is needed
+
+When automatic recovery fails, report immediately:
+
+1. which MCP server or remote machine is unavailable;
+2. which command or operation failed;
+3. the actual error message;
+4. how many recovery attempts were made;
+5. the current development progress;
+6. whether changes have been saved, committed or pushed;
+7. exactly what the owner must do to restore access.
+
+Do not go on waiting silently, and do not present development as progressing
+while a required tool is unavailable.
+
+### Recovery and continuity
+
+- Preserve all completed work, including valid uncommitted changes. Never
+  discard, overwrite or needlessly recreate it.
+- Once access is back, inspect the actual state of the repository and the
+  environment first, then resume at the point of interruption instead of
+  starting the task again.
+- Continue alone whenever a problem can be solved safely without the owner.
+  Interrupt the owner only for a genuine blocker that needs the owner's action.
+
+### Communication and completion
+
+- No unnecessary intermediate reports and no repeated requests for
+  confirmation. Development, tests, commits, pushes and triggering the release
+  workflow are completed autonomously.
+- A genuine blocker is the explicit exception: report it immediately. Never
+  leave a session silently blocked.
+- The final report has the implementation results, the test results, the
+  remaining limitations, the commit URL, the Release URL and the release
+  workflow URL.
 
 ## Code style and structure
 
@@ -237,8 +321,10 @@ limits:
   belongs to another project.
 - Annotated tag `vX.Y.Z`, message `Electerm Web CAPTCHA Plus vX.Y.Z`, tagger
   as above, pointing at the exact commit that passed every required check.
-- GitHub Release: published by the owner's account `nljie1103`, never by
-  `github-actions[bot]`. Title and description are entirely Simplified
+- GitHub Release: belongs to the owner's account `nljie1103`, never to
+  `github-actions[bot]`: the owner's CLI creates it as a draft before the tag
+  is pushed, and the release workflow publishes that draft (see "Release
+  gate"). Title and description are entirely Simplified
   Chinese, taken unchanged from `.github/releases/vX.Y.Z.md`: first line
   `# vX.Y.Z · 中文摘要`, then the heading lines `## 新增与修复`, `## 迁移`
   (say `无需操作。` when nothing is needed) and `## 验收与限制`, plus `## 安全`
@@ -254,8 +340,8 @@ limits:
   backticks or code blocks. `tools/check-release.py` rejects English prose
   (outside code, a run of three or more Latin words with two lowercase ones)
   in the notes and in the published Release, and a published Release whose
-  title or description differs from the notes. Stable releases only: never
-  draft or prerelease unless the owner asks.
+  title or description differs from the notes. Stable releases only: no
+  prerelease and no draft left behind unless the owner asks.
 - Never rewrite published history, move a published tag or edit an earlier
   release without the owner's explicit approval.
 - Keep the version identical in `package.json`, `package-lock.json`,
@@ -281,24 +367,24 @@ limits:
   `release/vX.Y.Z` (the squashed release commit, for CI and release
   validation) are temporary and exist only while that version is in
   progress.
-- After a stable release has been published and verified (release gate step
-  11), clean up that version's temporary branches, locally and on GitHub:
+- After a stable release has been published and verified, that version's
+  temporary branches are deleted:
   1. Confirm nothing necessary is missing: each branch's tree equals the
      tagged release (`git diff --quiet origin/<branch> vX.Y.Z`), or every
      difference is already on a newer development branch. Never delete a
      branch whose unique changes have not been carried forward.
-  2. `git push origin --delete dev/vX.Y.Z release/vX.Y.Z` (and any
-     `-rN` candidate branches of that version), then `git branch -D` the
-     same names locally, and `git fetch --prune`.
+  2. Delete `dev/vX.Y.Z` and `release/vX.Y.Z` (and any `-rN` candidate
+     branches of that version) on GitHub.
   3. Confirm `python3 tools/check-release.py --branches` passes: GitHub
      lists only `main` and the branches of versions newer than the latest
      published release. The Branches workflow (`.github/workflows/branches.yml`)
      runs the same check after every branch deletion and every six hours,
      so a branch left behind fails visibly.
-- Cleanup is automatic: after a successful, verified publication the release
-  driver deletes the version's temporary branches whose tree equals the tag
-  (step 1) and then runs the `--branches` check; a branch that still differs
-  is kept and reported, never deleted blindly.
+- The release workflow does this by itself after a successful, verified
+  publication (`tools/clean-release-branches.sh`); a branch that still differs
+  is kept and reported, never deleted blindly. Local copies of the branches
+  are deleted at the start of the next task (`git fetch --prune`,
+  `git branch -D`).
 - Deleting a branch never touches what must be kept: commits reachable from
   `main`, version tags, GitHub Releases, Actions run records and the
   repository rulesets. Never delete or move a tag or a release to clean up.
@@ -385,7 +471,8 @@ only by the owner, never by a development session.
 
 ## Release gate
 
-1. Start from the latest `main`.
+1. Start from the latest `main`, or from the next version's `dev/` branch when
+   it already exists.
 2. Implement the change with regression tests, written before the fix where
    practical.
 3. Pass Stage A on Instabox.
@@ -394,28 +481,36 @@ only by the owner, never by a development session.
 6. Fast-forward `main` to that commit (the ruleset rejects commits without
    passing checks).
 7. Verify `main` equals the tested commit.
-8. Create and push the annotated tag. `--require-checks` also requires
-   `main` to point at exactly the tagged commit.
-9. The release workflow (validation only, read-only token, it cannot
-   publish) verifies the tag, the owner identity of author, committer and
-   tagger, GitHub's verified signature, version consistency, release notes,
-   required checks and the maintainer privacy scan on the tagged commit,
-   and fails closed. Fast-forwarding `main` starts another CI run on the
-   same commit; the workflow waits for it and requires the newest run of
-   every check to have succeeded. If it ever fails only because checks were
-   still running, re-run that same workflow after they pass; never re-tag.
-10. The owner's authenticated CLI on Instabox publishes the stable GitHub
-    Release with `tools/publish-release.sh vX.Y.Z`. It requires the newest
-    release workflow run for that tag and commit to have succeeded, repeats
-    the release checks, refuses when a release already exists, and verifies
-    the published release's author (`nljie1103`), state and pinned installer.
-11. Verify the published release, tag, commit, signature, publisher,
-    installer URL and versions (`--published` also compares the Release
-    title and description with the notes and checks they are Chinese).
-12. Delete the version's temporary branches as described under Branches and
-    confirm `--branches` passes.
+8. Create the owner's draft Release, then push the signed, annotated tag.
+   `--require-checks` also requires `main` to point at exactly the tagged
+   commit.
+9. End the task. The pushed tag has triggered the release workflow
+   (`.github/workflows/release.yml`), which finishes on its own.
 
-Never bypass a failed or missing check to publish.
+`tools/start-release.sh vX.Y.Z`, run by the owner's authenticated CLI with the
+release commit checked out, does steps 6 to 8 in that order, stops at the first
+condition that does not hold, prints the workflow and Release URLs and ends.
+Run again after an interruption, it first looks at what already happened.
+
+GitHub Actions then works without Instabox, a session or anyone waiting:
+
+- **Verify** (read-only token): the tag and commit signatures, the owner
+  identity of author, committer and tagger, GitHub's verified signature,
+  version consistency, release notes, required checks and the maintainer
+  privacy scan on the tagged commit. Fast-forwarding `main` starts another CI
+  run on the same commit; the workflow waits for it and requires the newest
+  run of every check to have succeeded.
+- **Publish** (`contents: write`, only after Verify succeeded and on the same
+  tag object): `tools/publish-release.py` gives the owner's draft the tagged
+  title and description, publishes it, and verifies the publisher
+  (`nljie1103`), state, latest version, notes and pinned installer. Then the
+  version's temporary branches are deleted as described under Branches.
+
+It fails closed: after any failure the draft stays unpublished, or the run is
+red. GitHub notifies the owner. Correct the cause and re-run that same workflow;
+never re-tag, never publish by hand, never bypass a failed or missing check.
+The workflow uses only the repository's own short-lived token. The signing key
+and the owner's GitHub login are never stored in GitHub Actions.
 
 ## Privileged code
 
@@ -623,10 +718,10 @@ Never bypass a failed or missing check to publish.
 
 ## Delivery report
 
-For every release report, in English (see "Language"): what changed, local test results and
-counts, GitHub Actions run links and results, interactive results with
-confirmation counts, which results are real and which simulated or emulated,
-security findings, open limitations and unresolved compatibility, migration
-steps for existing hosts, the final commit SHA, the tag, the release URL,
-confirmation that the published installer references the new version, which
-temporary branches were deleted, and the next priorities.
+For every release, in English (see "Language"), as soon as the release workflow
+has been triggered: the implementation results; the test results, saying which
+are real and which simulated or emulated; the remaining limitations, with the
+migration steps for existing hosts; and the commit URL, the Release URL and the
+release workflow URL. The Release is still pending at that moment: say so, and
+never state that a workflow passed or a Release is public unless that was
+verified.

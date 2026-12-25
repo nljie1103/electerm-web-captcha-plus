@@ -51,7 +51,8 @@ export function Overview({ data, t, navigate }) {
           [t('Authenticator (TOTP)', '身份验证器（TOTP）'), policy.ENABLE_TOTP === '1'],
           [t('IP temporary ban', '单 IP 临时封禁'), policy.ENABLE_LOGIN_IP_BAN === '1'],
           [t('Global login pause', '全局暂停登录'), policy.ENABLE_LOGIN_GLOBAL_PAUSE === '1'],
-          [t('Rate limiting', '限流'), policy.RATE_LIMIT_ENABLED !== '0']
+          [t('Rate limiting', '限流'), policy.RATE_LIMIT_ENABLED !== '0'],
+          [t('Password on entering this console', '进入安全控制台时验证密码'), policy.ENABLE_CONSOLE_PASSWORD !== '0']
         ].map(([label, on]) => <div className="console-policy-row" key={label}><span>{label}</span><span className={'console-status ' + (on ? 'on' : '')}>{on ? t('Enabled', '已启用') : t('Off', '未启用')}</span></div>)}
         <div className="console-policy-row"><span>{t('Unused recovery codes', '未使用恢复码')}</span><strong>{data.recoveryCount}</strong></div>
       </section>

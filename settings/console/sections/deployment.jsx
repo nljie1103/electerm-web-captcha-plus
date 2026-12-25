@@ -58,7 +58,7 @@ export default function DeploymentSection() {
     <>
       <section className="plus-security-section" hidden={activeSection !== 'deployment'}>
         <div className="plus-security-heading"><h3>{t('Host settings', '宿主启动参数')}</h3><Tag>{t('Read only', '只读')}</Tag></div>
-        <p className="plus-security-muted">{t('Change these parameters on the host. Private values are hidden by default; enter the current password to view them individually.', '这些参数需在宿主修改。私有值默认隐藏，输入当前密码后可逐项查看。')}</p>
+        <p className="plus-security-muted">{t('Change these parameters on the host. Private values are hidden by default and shown one at a time after password verification.', '这些参数需在宿主修改。私有值默认隐藏，验证密码后可逐项查看。')}</p>
         <div className="plus-security-grid">{Object.entries(data.deployment || {}).map(([key, item]) => <div className="plus-security-field" key={key}><label>{key}</label><Input aria-label={key} readOnly value={revealed?.field === key ? revealed.value : Object.hasOwn(item, 'value') ? item.value || t('Unset', '未设置') : item.configured ? t('Configured (hidden)', '已配置（隐藏）') : t('Unset', '未设置')} />{!Object.hasOwn(item, 'value') && item.configured && renderReveal(key)}<span className="plus-security-field-meta">{deploymentDescriptions[key] && t(...deploymentDescriptions[key])}</span></div>)}</div>
         <EnvironmentStatus environment={data.environment} lang={lang} t={t} />
         <div className="plus-security-heading"><h3>{t('Tianai runtime', '天爱运行环境')}</h3><Tag>{data.tianaiService?.mode === 'embedded' ? (data.tianaiService.running ? t('Running', '运行中') : t('Not running', '未运行')) : t('External', '外部服务')}</Tag></div>

@@ -105,3 +105,24 @@ test('Tencent SDK sends ticket verification to the endpoint matching the configu
     proto.DescribeCaptchaResult = original
   }
 })
+
+test('GeeTest and Tencent: wrong keys and used tokens are named as documented, anything else is only refused', async () => {
+  const told = async (adapter, given) => {
+    const reasons = []
+    assert.equal(await adapter.verify(given, '192.0.2.1', undefined, reason => reasons.push(reason)), false)
+    return reasons
+  }
+  const gee = body => told(createGeeTest(geeConfig, async () => new Response(JSON.stringify(body))), proof)
+  for (const code of ['-50101', '-50102', '-50103', '-50104', '-50105', '50103']) assert.deepEqual(await gee({ status: 'error', code }), ['captcha-config'], code)
+  for (const code of ['-50003', '-50305', '-50308']) assert.deepEqual(await gee({ status: 'error', code }), ['captcha-expired'], code)
+  for (const body of [{ status: 'error', code: '-50005' }, { status: 'error', code: 'constructor' }, { status: 'success', result: 'fail', reason: 'pass_token error' }, {}, null]) assert.deepEqual(await gee(body), [], JSON.stringify(body))
+  const ticket = { ticket: 'demo-ticket', randstr: 'abc' }
+  const ten = async handler => told(await createTencent(tc, { DescribeCaptchaResult: handler }), ticket)
+  for (const [CaptchaCode, reasons] of [[8, ['captcha-expired']], [9, ['captcha-expired']], [16, ['captcha-config']], [100, ['captcha-config']], [7, []], [15, []], [21, []], [undefined, []]]) assert.deepEqual(await ten(async () => ({ CaptchaCode })), reasons, String(CaptchaCode))
+  const failed = (code, requestId = 'fixture-request') => async () => {
+    throw Object.assign(new Error('fixture'), { code, requestId })
+  }
+  for (const code of ['AuthFailure', 'AuthFailure.SecretIdNotFound', 'AuthFailure.SignatureFailure', 'UnauthorizedOperation.Unauthorized']) assert.deepEqual(await ten(failed(code)), ['captcha-config'], code)
+  for (const code of ['InternalError', 'RequestLimitExceeded', 'AuthFailureElsewhere', undefined]) assert.deepEqual(await ten(failed(code)), [], String(code))
+  assert.deepEqual(await ten(failed('ECONNRESET', '')), ['captcha-unavailable'])
+})

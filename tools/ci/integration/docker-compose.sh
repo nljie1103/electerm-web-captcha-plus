@@ -61,6 +61,16 @@ docker compose -f "$compose" up -d --force-recreate --wait >/dev/null 2>&1
 wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
 pass 'docker compose up --force-recreate: CAPTCHA Plus loaded'
 
+step 'Security console: an Electerm session, then the password once; settings outlive the container'
+password=$(sed -n 's/^SERVER_PASS=//p' "$work/.env")
+# A setting that v0.13.0, installed on this volume further below, knows too.
+console_session "http://127.0.0.1:$port" "$password" '{"RL_IP_LOGIN_PER_MINUTE":"11"}'
+docker compose -f "$compose" up -d --force-recreate --wait >/dev/null 2>&1
+wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
+console_session "http://127.0.0.1:$port" "$password"
+[ "$(console_setting RL_IP_LOGIN_PER_MINUTE)" = 11 ] || fail 'the setting was lost'
+pass 'the same rules and the saved setting in the new container'
+
 step 'Upgrades keep two known-good backups'
 for round in 1 2; do
   with_tty y bash "$repo/install.sh" docker upgrade --compose-file "$compose" >"$work/upgrade-$round.log" 2>&1 || { cat "$work/upgrade-$round.log"; fail "upgrade $round failed"; }
@@ -72,7 +82,9 @@ wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
 # Installer state lives beside the Compose file, named after the service.
 backups=$(find "$work/.captcha-plus-electerm-web" -maxdepth 1 -name 'extension-backup-*' | wc -l)
 [ "$backups" = 2 ] || fail "expected 2 retained backups, found $backups"
-pass 'three upgrades, two backups kept'
+console_session "http://127.0.0.1:$port" "$password"
+[ "$(console_setting RL_IP_LOGIN_PER_MINUTE)" = 11 ] || fail 'the setting was lost in an upgrade'
+pass 'three upgrades, two backups and the settings kept'
 
 step 'Uninstall restores the official service'
 with_tty UNINSTALL bash "$repo/install.sh" docker uninstall --compose-file "$compose" >"$work/uninstall.log" 2>&1 || { cat "$work/uninstall.log"; fail 'uninstall failed'; }

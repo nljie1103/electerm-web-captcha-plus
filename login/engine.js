@@ -12,7 +12,7 @@ export function createLoginMfa(env, options = {}) {
   // Both parts keep their counters in one state object, which callers may
   // share across engine instances (see index.js).
   const shared = { ...options, securityState: options.securityState || {} }
-  const { challenge, verifyCaptcha, verifyCaptchaPart } = createCaptchaChallenges(env, captchaPolicy, shared)
+  const { challenge, verifyCaptcha, verifyCaptchaPart, captchaState, connectivity } = createCaptchaChallenges(env, captchaPolicy, shared)
   const { start, hasPending, verify, sendAlternativeEmail } = createSecondFactor(env, factorPolicy, shared)
-  return { active, type: captchaPolicy.type, email, totp, challenge, verifyCaptcha, verifyCaptchaPart, start, hasPending, verify, sendAlternativeEmail }
+  return { active, type: captchaPolicy.type, email, totp, challenge, verifyCaptcha, verifyCaptchaPart, captchaState, connectivity, start, hasPending, verify, sendAlternativeEmail }
 }

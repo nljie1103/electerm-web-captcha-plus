@@ -13,6 +13,11 @@ const loginGuardLimit = (key, value) => {
   const [min, max] = securityFields[key].range
   if (!/^[0-9]{1,5}$/.test(value) || +value < min || +value > max) throw new TypeError('Invalid login protection limit')
 }
+// A whole number of the field's range, in the unit its name says.
+const inRange = (key, value) => {
+  const [min, max] = securityFields[key].range
+  if (!/^[0-9]{1,4}$/.test(value) || +value < min || +value > max) throw Object.assign(new TypeError('Out of range: ' + key), { code: 'out-of-range', field: key })
+}
 const port = (value) => {
   if (!/^[0-9]{1,5}$/.test(value) || +value < 1 || +value > 65535) throw new TypeError('Invalid port')
 }
@@ -35,6 +40,10 @@ const rules = {
   TIANAI_TYPE: parseTianaiTypes,
   TIANAI_MODE: parseTianaiMode,
   MFA_MODE: parseMfaMode,
+  ENABLE_CONSOLE_PASSWORD: flag('Invalid flag'),
+  ...Object.fromEntries(Object.keys(securityFields)
+    .filter(key => ['validity', 'factor'].includes(securityFields[key].group))
+    .map(key => [key, value => inRange(key, value)])),
   ENABLE_EMAIL_2FA: flag('Invalid flag'),
   ENABLE_TOTP: flag('Invalid flag'),
   TIANAI_IDLE_SLEEP: flag('Invalid flag'),

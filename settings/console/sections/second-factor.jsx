@@ -3,11 +3,12 @@ import React from 'react'
 import { Alert, Button, Input, QRCode, Radio, Space, Switch, Tag } from 'antd'
 import { Secret } from 'otpauth'
 import { newTotpSuffix } from '../../totp-label.js'
-import { emailFields, validTotpProof } from '../../../ui/security-form-fields.js'
+import { validTotpProof } from '../../../ui/security-form-fields.js'
 import { useConsole } from '../context.js'
+import EmailSections from './email.jsx'
 
 export default function SecondFactorSection() {
-  const { activeSection, bothFactors, busy, canSave, confirmAction, data, dirty, emailEnrollment, emailProof, enrollmentName, enrollmentUri, generateRecovery, hideRevealed, mfaEnabled, needsEmailProof, needsTotpProof, password, patch, policy, recoveryCodes, recoveryProof, renderField, renderReveal, resetField, revealed, sendBindingCode, setChooseMfa, setEmailProof, setEnrollmentSuffix, setPatch, setRecoveryProof, setShowManualSecret, setTotpProof, showManualSecret, t, testMail, totpProof, update, write } = useConsole()
+  const { activeSection, bothFactors, busy, canSave, confirmAction, data, dirty, enrollmentName, enrollmentUri, generateRecovery, hideRevealed, mfaEnabled, needsTotpProof, patch, policy, recoveryCodes, recoveryProof, renderReveal, resetField, revealed, setChooseMfa, setEnrollmentSuffix, setPatch, setRecoveryProof, setShowManualSecret, setTotpProof, showManualSecret, t, totpProof, update, write } = useConsole()
   return (
     <>
       <section className="plus-security-section" hidden={activeSection !== 'mfa'}>
@@ -33,7 +34,7 @@ export default function SecondFactorSection() {
         {!mfaEnabled && <p className="plus-security-muted">{t('Disabled. Only password and selected CAPTCHA are required.', '已关闭二次验证，仅需密码及所选人机验证码。')}</p>}
         {mfaEnabled && (
           <>
-            <div className="plus-security-toggle"><span>{t('Email verification', '邮箱验证码')}</span><Switch aria-label={t('Email verification', '邮箱验证码')} checked={policy.ENABLE_EMAIL_2FA === '1'} disabled={busy} onChange={v => update('ENABLE_EMAIL_2FA', v ? '1' : '0')} /></div>
+            <div className="plus-security-toggle"><span>{t('Email verification', '邮箱验证码')}</span><Tag color={policy.ENABLE_EMAIL_2FA === '1' ? 'green' : undefined}>{policy.ENABLE_EMAIL_2FA === '1' ? t('On', '已开启') : t('Off; switch it on below', '未开启，可在下方开启')}</Tag></div>
             <div className="plus-security-toggle">
               <span>{t('Authenticator (TOTP)', '身份验证器（TOTP）')}</span>
               <Switch
@@ -64,25 +65,7 @@ export default function SecondFactorSection() {
           </>
         )}
       </section>
-      <section className="plus-security-section" hidden={activeSection !== 'mfa'}>
-        <div className="plus-security-heading"><h3>{t('Email configuration', '邮箱与 SMTP 配置')}</h3><Tag>{policy.ENABLE_EMAIL_2FA === '1' ? t('Enabled', '已选择启用') : t('Off', '未启用')}</Tag></div>
-        <p className="plus-security-muted">{t('Use STARTTLS on port 587 or TLS on port 465.', '使用 587 端口的 STARTTLS 或 465 端口的 TLS，收件邮箱为管理员固定地址。')}</p>
-        <div className="plus-security-grid">{emailFields.map(renderField)}</div>
-        {needsEmailProof && (
-          <div className="plus-security-subsection">
-            <h4>{t('Verify email before enabling', '首次绑定 / 更换邮箱验证')}</h4>
-            <p>{t('A real six-digit code is sent to the configured recipient using the current SMTP draft. Enter it before saving.', '使用当前 SMTP 配置向收件邮箱发送真实六位验证码，验证通过后才能启用或更换邮箱。')}</p>
-            <Button disabled={busy || !password} onClick={sendBindingCode}>{emailEnrollment ? t('Resend binding code', '重新发送绑定验证码') : t('Send binding code', '发送绑定验证码')}</Button>
-            {emailEnrollment && (
-              <>
-                <Input aria-label={t('Email binding code', '邮箱绑定验证码')} autoComplete="one-time-code" inputMode="numeric" maxLength={6} value={emailProof} disabled={busy} onChange={e => setEmailProof(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))} placeholder={t('Enter six-digit code from email', '请输入邮件中的六位验证码')} />
-                <Button type="primary" disabled={!canSave} onClick={() => write(false)}>{t('Confirm email binding and save', '确认邮箱绑定并保存')}</Button>
-              </>
-            )}
-          </div>
-        )}
-        <Button disabled={busy || dirty || !password} onClick={testMail}>{t('Send SMTP test email', '发送 SMTP 测试邮件')}</Button>
-      </section>
+      <EmailSections />
       <section className="plus-security-section" hidden={activeSection !== 'mfa'}>
         <div className="plus-security-heading"><h3>{t('Authenticator enrollment', '身份验证器绑定')}</h3><Tag>{data.configuredSecrets.TOTP_SECRET || data.policy.ENABLE_TOTP === '1' ? t('Existing configuration', '已有配置') : t('Not enrolled', '未绑定')}</Tag></div>
         <p className="plus-security-muted">{t('Generate a new secret, scan with an authenticator app, enter the current code, then confirm and save.', '生成密钥后使用身份验证器扫码，再输入当前六位动态验证码，确认并保存。')}</p>
@@ -156,7 +139,7 @@ export default function SecondFactorSection() {
         <div className="plus-security-heading"><h3>{t('Recovery codes', '一次性恢复码')}</h3><Tag>{data.recoveryCount} {t('unused', '个未使用')}</Tag></div>
         <p className="plus-security-muted">{t('Available after TOTP is active. Replacing codes invalidates the old ones.', '身份验证器绑定生效后可生成，替换会使旧恢复码失效。')}</p>
         {data.policy.ENABLE_TOTP === '1' && <Input aria-label={t('Current authenticator code', '当前身份验证器动态码')} value={recoveryProof} inputMode="numeric" maxLength={6} onChange={e => setRecoveryProof(e.target.value)} />}
-        <Button disabled={busy || data.restartRequired || data.policy.ENABLE_TOTP !== '1' || dirty || !password || !validTotpProof(recoveryProof)} onClick={generateRecovery}>{t('Generate / replace recovery codes', '生成 / 替换恢复码')}</Button>
+        <Button disabled={busy || data.restartRequired || data.policy.ENABLE_TOTP !== '1' || dirty || !validTotpProof(recoveryProof)} onClick={generateRecovery}>{t('Generate / replace recovery codes', '生成 / 替换恢复码')}</Button>
         {recoveryCodes.length > 0 && <Alert type="warning" message={t('Copy these codes now; shown once and each works once.', '请立即保存恢复码，仅展示一次，每个仅可使用一次。')} description={<pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{recoveryCodes.join(String.fromCharCode(10))}</pre>} />}
       </section>
     </>

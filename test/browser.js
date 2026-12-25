@@ -12,25 +12,20 @@ import { requireTool } from './tools.js'
 
 const { chromium } = requireTool('playwright')
 
-// The sandboxed test frame runs out of process. After Playwright's automatic
-// scroll, Chromium can still route a click to the <iframe> element instead of
-// into the frame. Only a click the frame never received is sent again.
-async function clickInFrame(page, locator) {
-  await locator.scrollIntoViewIfNeeded()
-  const target = await locator.elementHandle()
-  await target.evaluate((element) => {
-    element.addEventListener('pointerdown', () => {
-      element.dataset.pointer = '1'
-    }, { once: true })
-  })
-  for (let attempt = 0; attempt < 10; attempt++) {
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-    await target.click()
-    await page.waitForTimeout(100)
-    // The frame may be gone: the click arrived and ended the test.
-    if (await target.evaluate(element => element.dataset.pointer === '1').catch(() => true)) return
-  }
-  throw new Error('No click reached the frame')
+// The console's door: the password once in this Electerm session.
+async function openConsole(page, base, password) {
+  await page.goto(base + '/captcha-settings/')
+  await page.getByRole('heading', { name: 'Verify your Electerm password', exact: true }).waitFor({ timeout: 15000 })
+  await page.getByLabel('Electerm password', { exact: true }).fill(password)
+  await page.getByRole('button', { name: 'Open the security console', exact: true }).click()
+  await page.getByRole('heading', { name: 'Login security', exact: true }).waitFor({ timeout: 15000 })
+}
+// A commercial test runs in a window of its own.
+async function openTestWindow(page) {
+  await page.getByRole('button', { name: 'Test saved CAPTCHA', exact: true }).click()
+  const opened = page.context().waitForEvent('page')
+  await page.getByRole('link', { name: 'Open the test window', exact: true }).click()
+  return opened
 }
 
 for (const type of ['image', 'slider', 'image,altcha']) {
@@ -278,7 +273,7 @@ test('failover replaces only the unavailable slot on the production login page',
   // the fallback. The configured answer does not open the fallback slot.
   await inputs.nth(1).fill(values.answer)
   await buttons.nth(1).click()
-  await page.getByText('This verification failed or expired', { exact: true }).waitFor()
+  await page.getByText('This verification failed', { exact: true }).waitFor()
   assert.equal(await page.getByRole('button', { name: 'Sign in', exact: true }).isDisabled(), true)
   assert.equal(await inputs.count(), 1)
   // Each slot with its own answer: the fallback again after a retry.
@@ -368,7 +363,8 @@ test('native host session opens visual settings, saves multiple providers and ac
   }
   const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL, executablePath: process.env.CHROMIUM_PATH })
   t.after(() => browser.close())
-  const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1280, height: 900 } })
+  const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 900 } })
+  const page = await context.newPage()
   const navigate = async (name) => {
     await page.getByRole('navigation', { name: 'Settings navigation' }).getByRole('button', { name, exact: true }).click()
   }
@@ -394,7 +390,7 @@ test('native host session opens visual settings, saves multiple providers and ac
     const opened = page.waitForEvent('popup')
     await link.click()
     const popup = await opened
-    await popup.getByRole('heading', { name: 'Login security', exact: true }).waitFor({ timeout: 15000 })
+    await popup.getByRole('heading', { name: 'Verify your Electerm password', exact: true }).waitFor({ timeout: 15000 })
     assert.equal(popup.url(), base + '/captcha-settings/')
     assert.equal(page.url(), base + '/')
     assert.ok(await page.evaluate(() => window.store.logined))
@@ -405,8 +401,24 @@ test('native host session opens visual settings, saves multiple providers and ac
     console.log('PASS legacy host ignores settings metadata')
   }
   await page.goto(base + '/captcha-settings/')
-  await page.getByRole('heading', { name: 'Login security', exact: true }).waitFor({ timeout: 15000 })
+  const door = page.getByLabel('Electerm password', { exact: true })
+  await door.fill('incorrect-fixture')
+  await page.getByRole('button', { name: 'Open the security console', exact: true }).click()
+  await page.getByText('Incorrect password. Try again.', { exact: true }).waitFor()
+  assert.equal(await page.locator('.console-metric').count(), 0)
+  assert.equal(await door.inputValue(), '')
+  await openConsole(page, base, password)
   await page.locator('.console-metric').first().waitFor()
+  // Once per Electerm session: not after a reload, not in another tab, and
+  // no field for it anywhere in the console.
+  await page.reload()
+  await page.locator('.console-metric').first().waitFor()
+  const tab = await context.newPage()
+  await tab.goto(base + '/captcha-settings/')
+  await tab.locator('.console-metric').first().waitFor()
+  await tab.close()
+  assert.equal(await page.getByLabel(/Electerm password/).count(), 0)
+  assert.equal(await page.locator('input[autocomplete="current-password"]').count(), 0)
   assert.equal(await page.locator('.console-metric').count(), 4)
   await navigate('Deployment')
   assert.equal(await page.getByRole('textbox', { name: 'SERVER_PASS', exact: true }).inputValue(), 'Configured (hidden)')
@@ -418,13 +430,7 @@ test('native host session opens visual settings, saves multiple providers and ac
   await page.getByText('宿主管理员登录密码，默认隐藏，验证密码后可查看。', { exact: true }).waitFor()
   await page.getByRole('button', { name: '切换英文', exact: true }).click()
 
-  const adminCredential = page.getByLabel('Current Electerm password', { exact: true })
   const viewDir = page.getByRole('button', { name: 'View CAPTCHA_SETTINGS_DIR', exact: true })
-  assert.equal(await viewDir.isDisabled(), true)
-  await adminCredential.fill('incorrect-fixture')
-  await viewDir.click()
-  await page.getByText('Incorrect administrator password. Please try again.', { exact: true }).waitFor()
-  await adminCredential.fill(password)
   await viewDir.click()
   await page.getByRole('button', { name: 'Hide CAPTCHA_SETTINGS_DIR', exact: true }).waitFor()
   assert.equal(await page.getByRole('textbox', { name: 'CAPTCHA_SETTINGS_DIR', exact: true }).inputValue(), join(dir, 'private-settings'))
@@ -445,8 +451,7 @@ test('native host session opens visual settings, saves multiple providers and ac
   await viewDir.waitFor({ timeout: 35000 })
   assert.equal(await page.getByRole('textbox', { name: 'CAPTCHA_SETTINGS_DIR', exact: true }).inputValue(), 'Configured (hidden)')
   assert.equal(await page.getByRole('button', { name: 'Copy CAPTCHA_SETTINGS_DIR', exact: true }).count(), 0)
-  await adminCredential.fill('')
-  console.log('PASS individual field, incorrect password, clipboard, manual hide, blur and 30-second timeout')
+  console.log('PASS entry password, individual field, clipboard, manual hide, blur and 30-second timeout')
   // Multiple independent drafts must remain saveable on the same page.
   await navigate('Access protection')
   const repeatedSave = page.getByRole('button', { name: 'Save settings', exact: true })
@@ -456,21 +461,16 @@ test('native host session opens visual settings, saves multiple providers and ac
   for (let i = 1; i <= 2; i++) {
     await ban.click()
     assert.equal(await repeatedSave.isEnabled(), true)
-    await repeatedSave.click()
-    assert.equal(await adminCredential.evaluate(el => document.activeElement === el), true)
-    await adminCredential.fill(password)
     const result = page.waitForResponse(r => r.url() === base + '/captcha-settings/api/save' && r.request().method() === 'POST')
-    if (i === 2) await adminCredential.press('Enter')
-    else await repeatedSave.click()
+    await repeatedSave.click()
     const response = await result
     assert.equal(response.status(), 200)
     assert.equal((await response.json()).revision, initialRevision + i)
     await page.getByText('Saved and active. The next login uses the new policy.', { exact: true }).waitFor()
-    assert.equal(await adminCredential.inputValue(), '')
     assert.equal(await repeatedSave.isDisabled(), true)
   }
   assert.equal(await ban.getAttribute('aria-checked'), initialBan)
-  console.log('PASS consecutive saves with new revisions and no page refresh')
+  console.log('PASS consecutive saves with new revisions, no password and no page refresh')
 
   await navigate('CAPTCHA')
   const providerSelect = page.getByRole('combobox', { name: 'CAPTCHA providers', exact: true })
@@ -478,23 +478,24 @@ test('native host session opens visual settings, saves multiple providers and ac
   await page.locator('.ant-select-dropdown:visible').getByText('Character CAPTCHA', { exact: true }).click()
   await page.locator('.ant-select-dropdown:visible').getByText('ALTCHA proof of work', { exact: true }).click()
   await page.keyboard.press('Escape')
-  await page.getByText('Enter your current login password below to save all changes.', { exact: true }).waitFor()
   assert.equal(await page.getByRole('button', { name: 'Save settings', exact: true }).isEnabled(), true)
-  const credential = page.getByLabel('Current Electerm password', { exact: true })
-  await page.getByRole('button', { name: 'Save settings', exact: true }).click()
-  assert.equal(await credential.evaluate(el => document.activeElement === el), true)
-  await credential.fill(password)
+  // The validity period: shown with its default, refused outside its range.
+  const validity = page.getByLabel('CAPTCHA Verification Validity Period', { exact: true })
+  assert.equal(await validity.inputValue(), '120')
+  for (const bad of ['0', '-5', '30', '601', '']) {
+    await validity.fill(bad)
+    await page.getByText('Enter a whole number from 60 to 600 (default 120).', { exact: true }).waitFor()
+    assert.equal(await page.getByRole('button', { name: 'Save settings', exact: true }).isDisabled(), true, 'validity ' + bad)
+  }
+  await validity.fill('240')
   await navigate('Access protection')
-  assert.equal(await credential.inputValue(), password)
   await page.getByRole('switch', { name: 'IP temporary ban', exact: true }).click()
   await navigate('CAPTCHA')
-  assert.equal(await credential.inputValue(), password)
   assert.match(await page.locator('.ant-select').first().innerText(), /Character CAPTCHA/)
   await page.locator('.ant-collapse-header').filter({ hasText: 'GeeTest GT4' }).click()
   await page.locator('#plus-GEETEST_ID').fill('fixture-provider-id')
   await page.locator('#plus-GEETEST_KEY').fill('fixture-provider-secret')
   await navigate('Overview')
-  assert.equal(await credential.inputValue(), password)
   await page.getByRole('button', { name: 'Save settings', exact: true }).click()
   await page.getByText('Saved and active. The next login uses the new policy.', { exact: true }).waitFor({ timeout: 15000 })
   const newPolicy = await (await page.request.get(base + '/captcha-settings/api')).json()
@@ -502,10 +503,9 @@ test('native host session opens visual settings, saves multiple providers and ac
   assert.equal(newPolicy.settings.ENABLE_LOGIN_IP_BAN, '1')
   assert.equal(newPolicy.settings.GEETEST_ID, 'fixture-provider-id')
   assert.equal(newPolicy.configuredSecrets.GEETEST_KEY, true)
-  assert.equal(await credential.inputValue(), '')
+  assert.equal(newPolicy.settings.CAPTCHA_VALIDITY_SECONDS, '240')
   assert.equal(newPolicy.restartRequired, false)
   await navigate('CAPTCHA')
-  await credential.fill(password)
   const viewProvider = page.getByRole('button', { name: 'View GEETEST_KEY', exact: true })
   if (!await viewProvider.isVisible()) await page.locator('.ant-collapse-header').filter({ hasText: 'GeeTest GT4' }).click()
   await viewProvider.click()
@@ -521,13 +521,13 @@ test('native host session opens visual settings, saves multiple providers and ac
   await page.getByRole('button', { name: 'Test saved CAPTCHA', exact: true }).click()
   const nativeFrame = page.locator('.plus-security-captcha-test')
   await nativeFrame.locator('altcha-widget').getByRole('checkbox').click({ timeout: 15000 })
-  await nativeFrame.getByRole('button', { name: 'Verify provider response', exact: true }).click({ timeout: 20000 })
-  await nativeFrame.getByText(/Server verification passed, configuration revision /).waitFor()
+  await nativeFrame.getByText(/Server verification passed, configuration revision /).waitFor({ timeout: 20000 })
   await page.getByRole('button', { name: 'Cancel test', exact: true }).click()
-  await page.getByLabel('Current Electerm password', { exact: true }).fill(password)
+  // Three separate things: the server, a test message, the sign-in factor.
   await navigate('Two-factor authentication')
+  for (const name of ['SMTP configuration', 'SMTP test', 'Email verification at sign-in']) await page.getByRole('heading', { name, exact: true }).waitFor()
+  assert.equal(await page.getByLabel('Test recipient', { exact: true }).inputValue(), 'recipient@example.invalid')
   await page.getByRole('button', { name: 'Send SMTP test email', exact: true }).click()
-  await confirm()
   await page.getByText('SMTP accepted the message. Confirm delivery in your inbox.', { exact: true }).waitFor()
   assert.equal(mail.inbox.testReceived, true)
   await page.getByRole('button', { name: 'Generate enrollment QR code', exact: true }).click()
@@ -549,15 +549,53 @@ test('native host session opens visual settings, saves multiple providers and ac
   await page.getByRole('button', { name: 'Restore previous', exact: true }).click()
   await confirm()
   await page.getByText('Saved and active. The next login uses the new policy.', { exact: true }).waitFor()
+  await navigate('Two-factor authentication')
+  const smtpGroup = page.getByRole('region', { name: 'SMTP configuration', exact: true })
+  await smtpGroup.getByLabel('Sender email', { exact: true }).fill('Electerm <sender@example.invalid>')
+  await navigate('Access protection')
+  await page.getByRole('switch', { name: 'Global login pause', exact: true }).click()
+  await navigate('Two-factor authentication')
+  await smtpGroup.getByRole('button', { name: 'Save configuration', exact: true }).click()
+  await page.getByText('Saved and active. The next login uses the new policy.', { exact: true }).waitFor()
+  const mailSaved = await (await page.request.get(base + '/captcha-settings/api')).json()
+  assert.deepEqual([mailSaved.settings.SMTP_FROM, mailSaved.settings.ENABLE_EMAIL_2FA, mailSaved.settings.ENABLE_LOGIN_GLOBAL_PAUSE], ['Electerm <sender@example.invalid>', '0', '0'], 'only this group')
+  await page.getByText('Unsaved changes · 1', { exact: true }).waitFor()
+  // The factor: a code has to arrive first.
+  const factor = page.getByRole('region', { name: 'Email verification at sign-in', exact: true })
+  await factor.getByRole('switch', { name: 'Email verification', exact: true }).click()
+  await factor.getByRole('button', { name: 'Send binding code', exact: true }).click()
+  await factor.getByLabel('Email binding code', { exact: true }).waitFor()
+  await page.waitForTimeout(100)
+  const enable = factor.getByRole('button', { name: 'Confirm and enable', exact: true })
+  assert.equal(await enable.isDisabled(), true)
+  await factor.getByLabel('Email binding code', { exact: true }).fill(mail.inbox.binding === '000000' ? '000001' : '000000')
+  await enable.click()
+  await page.getByText(/The previous sign-in policy stays in force\./).waitFor()
+  await factor.getByLabel('Email binding code', { exact: true }).fill(mail.inbox.binding)
+  await enable.click()
+  await page.getByText('Saved and active. The next login uses the new policy.', { exact: true }).waitFor()
+  assert.equal((await (await page.request.get(base + '/captcha-settings/api')).json()).settings.ENABLE_EMAIL_2FA, '1')
+  await factor.getByRole('switch', { name: 'Email verification', exact: true }).click()
+  await factor.getByRole('button', { name: 'Save email verification', exact: true }).click()
+  const warned = page.getByRole('dialog')
+  await warned.getByText('Turn off email verification at sign-in', { exact: true }).waitFor()
+  await warned.getByRole('button', { name: 'Save anyway', exact: true }).click()
+  await page.waitForFunction(async () => (await (await fetch('api')).json()).settings.ENABLE_EMAIL_2FA === '0')
+  const mailOff = await (await page.request.get(base + '/captcha-settings/api')).json()
+  assert.equal(mailOff.settings.SMTP_FROM, 'Electerm <sender@example.invalid>')
+  await warned.waitFor({ state: 'hidden' })
+  await page.getByRole('button', { name: 'Discard changes', exact: true }).click()
+  await confirm()
+  console.log('PASS SMTP configuration, test and email factor are separate, without a password')
   await navigate('CAPTCHA')
   const chooseProvider = async (name) => {
     await page.getByRole('combobox', { name: 'CAPTCHA providers', exact: true }).click()
     await page.locator('.ant-select-dropdown:visible').getByText(name, { exact: true }).click()
     await page.keyboard.press('Escape')
   }
-  const saveSettings = async () => {
-    await page.getByLabel('Current Electerm password', { exact: true }).fill(password)
+  const saveSettings = async (weaker = false) => {
     await page.getByRole('button', { name: 'Save settings', exact: true }).click()
+    if (weaker) await page.getByRole('dialog').getByRole('button', { name: 'Save anyway', exact: true }).click()
     await page.getByText('Saved and active. The next login uses the new policy.', { exact: true }).waitFor()
   }
   await chooseProvider('Character CAPTCHA')
@@ -579,8 +617,8 @@ test('native host session opens visual settings, saves multiple providers and ac
   const done = page.waitForResponse(r => r.url() === base + '/api/get-constants' && r.status() === 200)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   await done
-  await page.goto(base + '/captcha-settings/')
-  await page.getByRole('heading', { name: 'Login security', exact: true }).waitFor()
+  // A new Electerm session: the password once more.
+  await openConsole(page, base, password)
   await navigate('Access protection')
   await page.getByRole('switch', { name: 'IP temporary ban', exact: true }).click()
   await page.getByRole('switch', { name: 'Global login pause', exact: true }).click()
@@ -594,7 +632,7 @@ test('native host session opens visual settings, saves multiple providers and ac
   await page.getByRole('checkbox', { name: 'Slider puzzle', exact: true }).check()
   await page.getByRole('checkbox', { name: 'Rotation', exact: true }).uncheck()
   await page.getByRole('checkbox', { name: 'Word click', exact: true }).uncheck()
-  await saveSettings()
+  await saveSettings(true)
   const saved = await (await page.request.get(base + '/captcha-settings/api')).json()
   assert.equal(saved.settings.ENABLE_LOGIN_IP_BAN, '1')
   assert.equal(saved.settings.ENABLE_LOGIN_GLOBAL_PAUSE, '1')
@@ -679,7 +717,7 @@ test('TOTP QR names are unique per draft and stable during editing on HTTP', { t
   const authorized = page.waitForResponse(r => r.url() === base + '/api/get-constants' && r.status() === 200)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   await authorized
-  await page.goto(base + '/captcha-settings/')
+  await openConsole(page, base, password)
   await page.getByRole('navigation', { name: 'Settings navigation' }).getByRole('button', { name: 'Two-factor authentication', exact: true }).click()
   await page.getByRole('switch', { name: 'Enable two-factor authentication', exact: true }).click()
   await page.getByRole('switch', { name: 'Authenticator (TOTP)', exact: true }).click()
@@ -749,11 +787,11 @@ test('commercial test is isolated from admin form and permits saving without rel
   const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL, executablePath: process.env.CHROMIUM_PATH })
   t.after(() => browser.close())
   const page = await browser.newPage({ locale: 'en-US' })
-  await page.route(/^https?:\/\//, (route) => {
+  await page.context().route(/^https?:\/\//, (route) => {
     const url = route.request().url()
     if (url.startsWith('https://challenges.cloudflare.com/turnstile/v0/api.js')) {
       return route.fulfill({contentType: 'application/javascript', body:
-        'window.turnstile={render(root,o){let inaccessible=false;try{parent.document.querySelector("#global-admin-password")}catch{inaccessible=true}const b=document.createElement("button");b.textContent=inaccessible?"Isolated vendor widget":"UNSAFE";b.onclick=()=>o.callback(o.cData);root.append(b);return 1},remove(){}};window.plusNativeReady_turnstile?.()'})
+        'window.turnstile={render(root,o){const alone=window.opener===null&&window.parent===window&&!document.querySelector(".console-layout");const b=document.createElement("button");b.textContent=alone?"Isolated vendor widget":"UNSAFE";b.onclick=()=>o.callback(o.cData);root.append(b);return 1},remove(){}};window.plusNativeReady_turnstile?.()'})
     }
     return new URL(url).origin === new URL(base).origin ? route.continue() : route.abort()
   })
@@ -762,21 +800,53 @@ test('commercial test is isolated from admin form and permits saving without rel
   const authorized = page.waitForResponse(r => r.url() === base + '/api/get-constants' && r.status() === 200)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   await authorized
-  await page.goto(base + '/captcha-settings/')
+  await openConsole(page, base, password)
   const nav = page.getByRole('navigation', { name: 'Settings navigation' })
   await nav.getByRole('button', { name: 'CAPTCHA', exact: true }).click()
   await page.getByRole('combobox', { name: 'Provider to test', exact: true }).click()
   await page.locator('.ant-select-dropdown:visible').getByText('Cloudflare Turnstile', { exact: true }).click()
-  await page.getByRole('button', { name: 'Test saved CAPTCHA', exact: true }).click()
-  const frame = page.frameLocator('iframe[title="Isolated commercial CAPTCHA test"]')
-  await clickInFrame(page, frame.getByRole('button', { name: 'Isolated vendor widget' }))
-  await clickInFrame(page, frame.getByRole('button', { name: 'Verify provider response', exact: true }))
+  const testWindow = await openTestWindow(page)
+  const widget = testWindow.getByRole('button', { name: 'Isolated vendor widget' })
+  await widget.waitFor()
+  assert.equal(await testWindow.locator('.console-test-window').evaluate(e => getComputedStyle(e).maxWidth), '640px', 'the window has its styles')
+  // What a vendor's script can reach from there: its test, nothing else.
+  const reached = await testWindow.evaluate(async () => {
+    const attempt = async (fn) => {
+      try {
+        return await fn()
+      } catch (error) { return error.name }
+    }
+    const outcome = {}
+    for (const path of ['api', 'api/audit', 'api/session', 'api/save', 'api/reveal-field', '../api/get-constants']) outcome[path] = await attempt(async () => (await fetch(path, path === 'api/save' ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"revision":0,"patch":{}}' } : {})).status)
+    outcome.popup = window.open(location.href.replace('test-window.html', '')) === null
+    const frame = document.createElement('iframe')
+    frame.src = location.href.replace('test-window.html', '')
+    document.body.append(frame)
+    await new Promise(resolve => setTimeout(resolve, 500))
+    outcome.frame = await attempt(() => frame.contentDocument?.querySelector('#root') ? 'readable' : 'nothing')
+    frame.remove()
+    outcome.worker = await attempt(async () => {
+      await navigator.serviceWorker.register('test-window.js')
+      return 'registered'
+    })
+    outcome.status = (await fetch('api/test/status')).status
+    return outcome
+  })
+  assert.deepEqual(reached, { 'api': 'TypeError', 'api/audit': 'TypeError', 'api/session': 'TypeError', 'api/save': 'TypeError', 'api/reveal-field': 'TypeError', '../api/get-constants': 'TypeError', 'popup': true, 'frame': 'nothing', 'worker': 'SecurityError', 'status': 200 })
+  assert.equal(await testWindow.getByText(/Server verification passed/).count(), 0, 'a widget on show is not a result')
+  await widget.click()
+  await testWindow.getByText(/Server verification passed, configuration revision /).waitFor()
   await page.getByText(/Server verification passed, configuration revision /).waitFor()
+  // Again, without a reload: a new widget, a new challenge.
+  await testWindow.getByRole('button', { name: 'Start again', exact: true }).click()
+  await testWindow.getByText(/Server verification passed/).waitFor({ state: 'hidden' })
+  await testWindow.getByRole('button', { name: 'Isolated vendor widget' }).click()
+  await testWindow.getByText(/Server verification passed, configuration revision /).waitFor()
+  await testWindow.close()
   assert.equal(await page.evaluate(() => typeof window.turnstile), 'undefined')
-  await page.getByRole('button', { name: 'Cancel test', exact: true }).click()
+  await page.getByRole('button', { name: 'Close test', exact: true }).click()
   await nav.getByRole('button', { name: 'Access protection', exact: true }).click()
   await page.getByRole('switch', { name: 'IP temporary ban', exact: true }).click()
-  await page.getByLabel('Current Electerm password', { exact: true }).fill(password)
   await page.getByRole('button', { name: 'Save settings', exact: true }).click()
   await page.getByText('Saved and active. The next login uses the new policy.', { exact: true }).waitFor()
   assert.equal((await (await page.request.get(base + '/captcha-settings/api')).json()).revision, 1)
@@ -793,7 +863,6 @@ test('commercial test is isolated from admin form and permits saving without rel
   await page.getByText('Correct the highlighted limit in Rate Limiting & Resource Protection.', { exact: true }).waitFor()
   assert.equal(await save.isDisabled(), true, 'a per-second limit above its per-minute limit is not saved')
   await issuePerSecond.fill('3')
-  await page.getByLabel('Current Electerm password', { exact: true }).fill(password)
   await save.click()
   await page.getByText('Saved and active. The next login uses the new policy.', { exact: true }).waitFor()
   assert.equal((await (await page.request.get(base + '/captcha-settings/api')).json()).settings.RL_IP_ISSUE_PER_SECOND, '3')
@@ -803,7 +872,6 @@ test('commercial test is isolated from admin form and permits saving without rel
   assert.equal(limits.scope, 'process')
   await page.getByRole('button', { name: 'Restore recommended defaults', exact: true }).click()
   assert.equal(await issuePerSecond.inputValue(), '2')
-  await page.getByLabel('Current Electerm password', { exact: true }).fill(password)
   await save.click()
   await page.getByText('Saved and active. The next login uses the new policy.', { exact: true }).waitFor()
   assert.equal((await (await page.request.get(base + '/captcha-settings/api')).json()).settings.RL_IP_ISSUE_PER_SECOND, '2')
@@ -853,11 +921,11 @@ test('Google checkbox test accepts absent action and default score', { timeout: 
   const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL, executablePath: process.env.CHROMIUM_PATH })
   t.after(() => browser.close())
   const page = await browser.newPage({ locale: 'en-US' })
-  await page.route(/^https?:\/\//, (route) => {
+  await page.context().route(/^https?:\/\//, (route) => {
     const url = route.request().url()
     if (url.startsWith('https://www.google.com/recaptcha/enterprise.js')) {
       return route.fulfill({contentType: 'application/javascript', body:
-        'window.grecaptcha={enterprise:{render(root,o){if(o.action!==undefined)throw Error("Unexpected action");let inaccessible=false;try{parent.document.querySelector("#global-admin-password")}catch{inaccessible=true}const b=document.createElement("button");b.textContent=inaccessible?"Isolated vendor widget":"UNSAFE";b.onclick=()=>o.callback("fixture-google-token");root.append(b);return 1},reset(){}}};window.plusNativeReady_recaptcha?.()'})
+        'window.grecaptcha={enterprise:{render(root,o){if(o.action!==undefined)throw Error("Unexpected action");const alone=window.opener===null&&window.parent===window&&!document.querySelector(".console-layout");const b=document.createElement("button");b.textContent=alone?"Isolated vendor widget":"UNSAFE";b.onclick=()=>o.callback("fixture-google-token");root.append(b);return 1},reset(){}}};window.plusNativeReady_recaptcha?.()'})
     }
     return new URL(url).origin === new URL(base).origin ? route.continue() : route.abort()
   })
@@ -866,7 +934,7 @@ test('Google checkbox test accepts absent action and default score', { timeout: 
   const authorized = page.waitForResponse(r => r.url() === base + '/api/get-constants' && r.status() === 200)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   await authorized
-  await page.goto(base + '/captcha-settings/')
+  await openConsole(page, base, password)
   const nav = page.getByRole('navigation', { name: 'Settings navigation' })
   await nav.getByRole('button', { name: 'CAPTCHA', exact: true }).click()
   await page.getByRole('combobox', { name: 'Provider to test', exact: true }).click()
@@ -874,16 +942,15 @@ test('Google checkbox test accepts absent action and default score', { timeout: 
     el.scrollTop = el.scrollHeight
   })
   await page.locator('.ant-select-dropdown:visible').getByText('Google reCAPTCHA', { exact: true }).click()
-  await page.getByRole('button', { name: 'Test saved CAPTCHA', exact: true }).click()
-  const frame = page.frameLocator('iframe[title="Isolated commercial CAPTCHA test"]')
-  await clickInFrame(page, frame.getByRole('button', { name: 'Isolated vendor widget' }))
-  await clickInFrame(page, frame.getByRole('button', { name: 'Verify provider response', exact: true }))
+  const testWindow = await openTestWindow(page)
+  await testWindow.getByRole('button', { name: 'Isolated vendor widget' }).click()
+  await testWindow.getByText(/Server verification passed, configuration revision /).waitFor()
   await page.getByText(/Server verification passed, configuration revision /).waitFor()
+  await testWindow.close()
   assert.equal(await page.evaluate(() => typeof window.grecaptcha), 'undefined')
-  await page.getByRole('button', { name: 'Cancel test', exact: true }).click()
+  await page.getByRole('button', { name: 'Close test', exact: true }).click()
   await nav.getByRole('button', { name: 'Access protection', exact: true }).click()
   await page.getByRole('switch', { name: 'IP temporary ban', exact: true }).click()
-  await page.getByLabel('Current Electerm password', { exact: true }).fill(password)
   await page.getByRole('button', { name: 'Save settings', exact: true }).click()
   await page.getByText('Saved and active. The next login uses the new policy.', { exact: true }).waitFor()
   assert.equal((await (await page.request.get(base + '/captcha-settings/api')).json()).revision, 1)
@@ -942,20 +1009,18 @@ test('authorized web IP repair button submits only a fixed job', { timeout: 4500
     const response = await route.fetch({ url: local + url.pathname + url.search })
     return route.fulfill({ response })
   })
-  await page.goto(origin + '/terminal/captcha-settings/')
+  await openConsole(page, origin + '/terminal', password)
   await page.getByRole('navigation', { name: 'Settings navigation' }).getByRole('button', { name: 'Access protection', exact: true }).click()
   await page.getByText('Host authorized', { exact: true }).waitFor()
   const repair = page.getByRole('button', { name: 'Repair now', exact: true })
   assert.equal(await repair.isDisabled(), true)
   await page.getByRole('checkbox', { name: /Visitors reach this Nginx directly/ }).check()
-  await page.getByLabel('Current Electerm password', { exact: true }).fill(password)
   await repair.click()
   await page.getByText('Repair queued', { exact: true }).waitFor()
   const { readFile } = await import('node:fs/promises')
   const job = JSON.parse(await readFile(join(queue, 'request.json'), 'utf8'))
   assert.deepEqual(Object.keys(job).sort(), ['action', 'id'])
   assert.equal(job.action, 'repair-ip')
-  assert.equal(await page.getByLabel('Current Electerm password', { exact: true }).inputValue(), '')
   await rm(join(queue, 'request.json'))
   const refreshed = page.waitForResponse(r => r.url() === origin + '/terminal/captcha-settings/api' && r.status() === 200)
   await writeFile(join(queue, 'status.json'), JSON.stringify({ state: 'succeeded', updatedAt: Date.now(), operation: 'repair-ip', repairDomain: 'fixture.example', phase: 'health' }))

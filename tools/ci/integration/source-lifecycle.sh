@@ -175,6 +175,15 @@ expect_confirmations 1 "$log" 'upgrade after the rollback'
 wait_status 401 http://127.0.0.1:5577/captcha-settings/
 wait_grants true false 'after the rollback and the upgrade'
 
+step 'Security console: an Electerm session, then the password once; settings outlive a restart'
+password=$(sed -n 's/^SERVER_PASS=//p' "$HOST_DIR/.env")
+console_session http://127.0.0.1:5577 "$password" '{"CAPTCHA_VALIDITY_SECONDS":"180"}'
+admin systemctl restart electerm-web.service </dev/null
+wait_status 401 http://127.0.0.1:5577/captcha-settings/
+console_session http://127.0.0.1:5577 "$password"
+[ "$(console_setting CAPTCHA_VALIDITY_SECONDS)" = 180 ] || fail 'the setting was lost'
+pass 'the same rules and the saved setting after a restart'
+
 step 'Backup and restore: extension, settings and key together'
 policy() {
   node --input-type=module -e "

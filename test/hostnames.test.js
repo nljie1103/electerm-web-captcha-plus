@@ -175,7 +175,7 @@ test('a token issued on another hostname is refused as a hostname mismatch, repe
     const asked = await d.ask(good)
     // Listed or not: the token must come from the hostname in use.
     const result = await d.verify(good, asked, 'turnstile', token(i % 2 ? other : 'evil.example', asked))
-    assert.deepEqual([result.status, result.error, result.receipt], [401, 'turnstile-hostname', undefined])
+    assert.deepEqual([result.status, result.error, result.receipt], [422, 'turnstile-hostname', undefined])
   }
   const google = deployment('recaptcha,image', { RECAPTCHA_HOSTNAME: good + ',' + other })
   const asked = await google.ask(good)
@@ -214,11 +214,11 @@ test('where nothing says which hostnames are authorized, an outage does not weak
   await d.outage()
   assert.equal(d.health.failoverActive('hcaptcha'), true)
   const asked = await d.ask(good)
-  assert.deepEqual([asked.status, asked.body.type, asked.body.fallback], [200, 'hcaptcha', undefined])
+  assert.deepEqual([asked.status, asked.body.challenges.map(part => part.type), asked.body.fallback], [200, ['hcaptcha'], undefined])
   // The host accepts PUBLIC_ORIGIN only, so there the hostname is known.
   const single = deployment('hcaptcha', { PUBLIC_ORIGIN: 'https://' + good })
   await single.outage()
-  assert.equal((await single.ask(good)).body.original, 'hcaptcha')
+  assert.equal((await single.ask(good)).body.challenges[0].original, 'hcaptcha')
 })
 
 test('providers with different lists: every one must allow the domain', async () => {
@@ -250,13 +250,13 @@ test('credentials, rate limits, expiry and unknown answers have their own names 
     for (let i = 0; i < 6; i++) {
       const asked = await d.ask(good)
       const result = await d.verify(good, asked, provider, token(good, asked))
-      assert.deepEqual([result.status, result.error, result.receipt], [401, error, undefined], provider + ' ' + JSON.stringify(answer) + status)
+      assert.deepEqual([result.status, result.error, result.receipt], [error === 'captcha-rate-limited' ? 503 : 422, error, undefined], provider + ' ' + JSON.stringify(answer) + status)
       if (error) assert.ok(captchaErrorText(error, 'zh') && !isHostnameError(error), error)
     }
     await d.outage(false)
     assert.deepEqual(d.signals, [])
     assert.equal(d.health.failoverActive(provider), false)
-    assert.equal((await d.ask(good)).body.type, provider)
+    assert.deepEqual((await d.ask(good)).body.challenges.map(part => part.type), [provider])
   }
 })
 

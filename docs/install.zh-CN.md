@@ -7,7 +7,7 @@
 先备份现有宿主数据与密钥，确认信任 [bootstrap.sh](../bootstrap.sh)。在有交互终端且已安装 curl、Git、Python 3、Bash、tar 的服务器上执行：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.2/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.15.0/bootstrap.sh | bash
 ```
 
 执行后进入管理菜单。菜单先只读检测部署（唯一部署直接选中；多个部署时选择；没有检测到时手动输入路径或新建 Docker 部署），再显示系统、部署、版本、服务与扩展状态、天爱运行时、两项授权、真实访客 IP 和关联域名。打开菜单不访问 GitHub，不唤醒天爱，不重启服务，也不修改任何内容。
@@ -42,7 +42,7 @@ curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus
 显式参数执行同样的单一计划流程。没有交互终端时，备份后加 `--yes` 接受计划，例如标准 Compose 安装：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.2/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml --yes
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.15.0/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml --yes
 ```
 
 ## 一份计划，一次确认
@@ -79,7 +79,7 @@ curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus
 ## 下载安装管理器
 
 ```bash
-git clone --branch v0.14.2 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
+git clone --branch v0.15.0 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
 cd electerm-web-captcha-plus
 ```
 
@@ -111,7 +111,7 @@ GitHub 账户 [nljie1103](https://api.github.com/users/nljie1103/ssh_signing_key
 
 ```bash
 printf 'nljie1103 namespaces="git" ssh-ed25519 %s\n' AAAAC3NzaC1lZDI1NTE5AAAAIKaMTru/13DQskVAnExoZ6Uw7By3E/iB/4H89y1O6Jk4 > /tmp/captcha-plus-signers
-git -c gpg.ssh.allowedSignersFile=/tmp/captcha-plus-signers tag -v v0.14.2
+git -c gpg.ssh.allowedSignersFile=/tmp/captcha-plus-signers tag -v v0.15.0
 ```
 
 该命令需要 Git 2.34 与 OpenSSH 8.2 或更高版本；安装器自带的校验只需要 Python 3。
@@ -138,7 +138,7 @@ git -c gpg.ssh.allowedSignersFile=/tmp/captcha-plus-signers tag -v v0.14.2
 
 ```bash
 ./install.sh source status --host /opt/electerm-web
-./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.14.2
+./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.15.0
 ./install.sh source uninstall --host /opt/electerm-web --stopped
 ```
 
@@ -188,7 +188,7 @@ CAPTCHA Plus **注册在部署自己的 Compose 文件中**，因此任何重建
 
 ```bash
 ./install.sh docker status --compose-file /opt/electerm/docker-compose.yml
-./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.14.2
+./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.15.0
 ./install.sh docker uninstall --compose-file /opt/electerm/docker-compose.yml
 ```
 
@@ -200,7 +200,7 @@ CAPTCHA Plus **注册在部署自己的 Compose 文件中**，因此任何重建
 
 ```bash
 ./install.sh docker install --container electerm-web
-./install.sh docker upgrade --container electerm-web --version v0.14.2
+./install.sh docker upgrade --container electerm-web --version v0.15.0
 ./install.sh docker uninstall --container electerm-web
 ```
 
@@ -219,7 +219,7 @@ CAPTCHA Plus **注册在部署自己的 Compose 文件中**，因此任何重建
 大多数 Docker 主机（包括宝塔的 Docker Compose：`/www/server/panel/data/compose/<名称>/docker-compose.yaml`）由 root 管理，官方镜像在容器内也以 root 运行。在这类主机上以 root 运行安装器，可选的宿主组件由 root **宿主代理**承担：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.2/bootstrap.sh | bash -s -- docker upgrade --compose-file /www/server/panel/data/compose/<project>/docker-compose.yaml --online-update
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.15.0/bootstrap.sh | bash -s -- docker upgrade --compose-file /www/server/panel/data/compose/<project>/docker-compose.yaml --online-update
 ```
 
 **持久化守护。** 在这类主机上，无论是否启用其他功能，宿主代理始终运行并保持 CAPTCHA Plus 注册：Compose 文件中缺少 CAPTCHA Plus 的行时（例如面板保存了自己的副本）把它们加回（同样先校验）；容器在没有 CAPTCHA Plus 挂载的情况下运行时（例如面板用另一份文件重建）按已注册的文件重建；新启动的容器内 CAPTCHA Plus 没有响应时，**停止该容器**，而不是让登录只受宿主密码保护。安装器运行期间它不会动容器。`docker status` 显示最近一次保护动作；卸载会先停止它，再移除注册。
@@ -250,7 +250,7 @@ bash -s -- docker revoke-web-repair --compose-file …
 bash -s -- docker revoke-repair --compose-file …
 ```
 
-（终端修复不需要也不消耗后台授权。以上命令前均需加 `curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.2/bootstrap.sh |`。）修复通过固定的 root 修复器为站点加入私有证明（Nginx 先测试再重载），把对应信任写入 `host/proxy-trust.env`（root 所有，只读挂载，由生成的 `config.js` 读取；Compose 文件中设置的值始终优先），重启容器，并要求真实 HTTPS 链路端到端证明客户端地址；任一步失败全部回滚。后台会显示适用于当前部署的准确 `docker authorize-repair` 命令。
+（终端修复不需要也不消耗后台授权。以上命令前均需加 `curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.15.0/bootstrap.sh |`。）修复通过固定的 root 修复器为站点加入私有证明（Nginx 先测试再重载），把对应信任写入 `host/proxy-trust.env`（root 所有，只读挂载，由生成的 `config.js` 读取；Compose 文件中设置的值始终优先），重启容器，并要求真实 HTTPS 链路端到端证明客户端地址；任一步失败全部回滚。后台会显示适用于当前部署的准确 `docker authorize-repair` 命令。
 
 **后台状态。** “访问保护”显示以下之一：*未配置*（没有可信 IP 来源，也无需配置）、*需要配置*（前面有本机代理或 Docker 网关，或白名单需要可信来源）、*已配置，当前连接未验证*（例如请求绕过了 Nginx）、*降级*（代理不再发送私有证明，例如站点配置被重新生成）、*已验证*、*修复失败（已回滚）*。
 
@@ -283,6 +283,25 @@ chmod 600 /opt/electerm/.env
 
 测试：`npm run test:installer`（安装器回归，Docker 子进程为模拟）。请先在独立环境验证真实镜像、权限及数据备份，再部署到生产。
 
+## 安全控制台
+
+`/captcha-settings/` 属于打开它的 Electerm 登录会话。宿主对每个页面和每个请求都检查该会话，控制台另有两条规则：
+
+| 规则 | 设置 |
+|:---|:---|
+| 每个页面、资源和请求都要求管理员账号真实且未过期的 Electerm 登录会话 | 无；不能关闭 |
+| 每个会话首次进入控制台时验证一次 Electerm 登录密码 | 访问防护 → **进入安全控制台时验证密码**（`ENABLE_CONSOLE_PASSWORD`），新部署与已有部署均默认开启 |
+
+此后修改任何配置都不再要求密码。验证状态只保存在服务端内存中，只属于当前会话：退出登录、会话过期、重新登录、满 12 小时、服务重启，或有人开启该设置时即失效。同一会话 5 分钟内输错 5 次，或全部会话一分钟内输错 20 次，此步骤会暂时锁定；登录本身不受影响。
+
+即使关闭该设置，以下两类操作每个会话仍需验证一次密码，因为仅凭一个已打开的会话不应足够：显示已保存的密钥，以及启动宿主任务（在线更新、代理修复）。如果修改 SMTP 服务器会把已保存的 SMTP 密码发往别处，则需重新填写该密码，或验证 Electerm 密码。
+
+降低防护的修改（关闭某项验证码、二次验证或进入密码，开放白名单）会列出影响并确认一次。绑定新邮箱或身份验证器仍须输入对应验证码。以上操作均写入审计。
+
+**验证码测试。** “测试已保存的验证码”使用已保存的配置，不会登录，也不会修改任何设置，并分别给出各阶段结果：配置有效；验证平台能响应本服务器（厂商有公开方法时还会确认密钥被接受：Turnstile、hCaptcha、reCAPTCHA）；验证组件已显示；已完成验证操作；服务端核验时平台接受了令牌；整个测试完成。最后两项只由服务端判定。商业验证码在同一域名下的独立窗口中测试，因为厂商组件需要真实的来源与域名；v0.14 及之前它们运行在没有来源的沙箱框架中，Turnstile 与 reCAPTCHA 在其中无法完成。该窗口不能打开控制台页面、读取设置，也不能访问本服务器上测试之外的任何地址。
+
+**邮件分为三步。** 页面分三组、各自保存：*邮件服务器*（SMTP 地址、端口、账号、发件人）；发往任意一个地址的*测试邮件*（最快 15 秒一封，每小时最多 10 封；使用当前填写的内容，无论是否已保存）；以及*邮箱二次登录验证*，只有输入发往该邮箱的验证码后才能开启。配置或测试邮件服务器不会改变任何人的登录方式。验证码有效 5 分钟（`EMAIL_CODE_SECONDS`，60–600 秒），60 秒后可重新发送（`EMAIL_RESEND_SECONDS`，30–600 秒），一次登录输错 5 次即结束，身份验证器的动态码一并计入（`MFA_MAX_ATTEMPTS`，3–10）。邮件语言跟随发起请求的页面。
+
 ## 在线更新
 
 登录安全控制台的“在线更新”仅检查 GitHub 正式 Release，忽略 Draft 和 Pre-release。首次安装时选择在线更新组件、使用 `--online-update`，或在菜单“组件管理 → 在线更新”启用；安装器随后注册独立的 systemd 宿主任务服务并开机启动。升级保留现有状态。**在线更新授权只允许更新 CAPTCHA Plus，不包含 Nginx 修复。**源码标准 systemd 服务缺少非交互式停启权限时，本次运行的计划在“新增授权”下列出仅限目标服务的 stop/start 两条命令；确认一次后安装器用 visudo 校验 sudoers，并以安装自身的停启（忽略缓存密码的非交互 sudo，兼容 sudo-rs 和传统 sudo）实际验证。已创建的有效授权直接复用（按 sudoers 列表识别，传统 sudo 与 Ubuntu 26.04 的 sudo-rs 均适用），之后的安装和升级不再询问；更新服务产生新的心跳才报告成功；不授予其他 sudo 或 Docker 权限。以 root 管理的 Docker 主机由 root 宿主代理提供在线更新（见[以 root 管理的 Docker 主机](#以-root-管理的-docker-主机宝塔--aapanel)）；具备 Docker 权限且 UID 与容器设置目录所有者一致的非 root 管理员，仍可使用下文的按用户运行的更新服务。不会向任何人授予 Docker 权限。不满足条件或拒绝授权时，扩展仍正常安装并明确提示。未连接宿主更新服务时可以复制固定版本安装命令。直接升级采用显式启用的独立宿主进程：网页不能提交任意命令、宿主路径或 Docker 参数，也不会直接获得 root 或 Docker socket。
@@ -299,13 +318,13 @@ chmod 600 /opt/electerm/.env
 
 保留实际 Compose 项目名（必要时追加 --project-name）。该进程需要宿主 Docker 权限，配置目录必须与容器内的私有扩展配置目录对应、属主 UID 一致。无法安全共享配置目录的命名卷或容器 UID 不一致时，继续通过终端安装，不要放宽目录权限或挂载 Docker socket。可选 --tianai 用于准备内置 Java 运行时。
 
-在线更新要求当前管理会话、管理员密码及备份/重启确认。独立进程再次检查正式版本、校验[发布签名](#发布签名)、备份 settings.sqlite 和 settings.key 后调用安装管理器；数据库备份保存在私有 update-backups 目录，仍须自行备份整个宿主数据目录。已有代码保留机制不等于完整宿主回滚。更新期间网页可能短暂断开；任务异常中断后检查宿主日志和状态，不自动重放。失败时控制台显示固定原因（例如下载失败、发布签名未通过校验、健康检查未通过、修复器检查未通过），不包含路径、命令输出或密钥。
+在线更新要求当前管理会话、在该会话中验证过一次 Electerm 密码（见[安全控制台](#安全控制台)）以及备份/重启确认。独立进程再次检查正式版本、校验[发布签名](#发布签名)、备份 settings.sqlite 和 settings.key 后调用安装管理器；数据库备份保存在私有 update-backups 目录，仍须自行备份整个宿主数据目录。已有代码保留机制不等于完整宿主回滚。更新期间网页可能短暂断开；任务异常中断后检查宿主日志和状态，不自动重放。失败时控制台显示固定原因（例如下载失败、发布签名未通过校验、健康检查未通过、修复器检查未通过），不包含路径、命令输出或密钥。
 
 源码部署的宿主任务服务同时承担在线更新与网页修复，但每项能力分别授权并写入 root 所有的服务单元（`--no-update`、`--no-repair` 表示未授权）；网页修复另外需要修复器自己的 sudo 规则。撤销一项不影响另一项；两项都撤销后，服务与免密停启权限一并移除。
 
 独立更新服务由宿主安装器或管理员维护，不会由网页自动安装或提权。更新前的备份见[备份与恢复](#备份与恢复)。
 
-商业验证码测试在无同源权限沙箱中运行，仅通过固定测试操作桥接服务端核验。测试后无需刷新即可继续保存；真实供应商兼容性仍需现场核验。在线升级显示阶段，源码升级通过本地 HTTP 健康检查后才完成；激活失败时尝试恢复旧代码。
+在线升级显示阶段，源码升级通过本地 HTTP 健康检查后才完成；激活失败时尝试恢复旧代码。
 
 ## 备份与恢复
 
@@ -328,6 +347,15 @@ chmod 600 /opt/electerm/.env
 | Electerm Web 程序、数据、数据卷与管理员密码，系统 Java，无关站点，其他部署 | 保留 | 保留 |
 
 两种方式都显示一份计划、确认一次，结束后确认官方服务已恢复。其他部署仍需要时保留 `electerm-captcha` 命令。卸载后登录只受 Electerm Web 自己的密码保护。脚本可用 `--yes` 代替输入。
+
+## 迁移到 v0.15.0
+
+无需更改配置，已保存的设置、验证码凭据、身份验证器与恢复码全部保留。
+
+- 首次进入安全控制台时会要求输入一次 Electerm 登录密码；不需要时可在“访问防护”中关闭。
+- 验证码在服务端接受后统一有效 120 秒（此前为数分钟，且因平台而异）。如访客需要更多时间输入密码，可在“人机验证”中延长至最多 600 秒。
+- 只调用管理接口的脚本：不再接受请求中的 `password` 字段作为授权，需先在同一会话中 `POST /captcha-settings/api/session`。
+- 退回较早版本：v0.15.0 保存过设置后，较早版本遇到新增字段会拒绝启动，而不是忽略它们。请恢复升级前的自动备份（菜单 4，或 `restore --backup <编号>`），它会同时恢复旧版本及其设置。“回滚到正式版本”会保留当前设置；如果该版本无法读取，安装器会自动退回 v0.15.0。
 
 ## 从 v0.14.1 迁移
 
@@ -359,11 +387,11 @@ chmod 600 /opt/electerm/.env
 
 1. **授权**：在宿主终端安装固定的 root 修复器，并允许控制台使用它。授权本身不修改 Nginx。**首次安装时选择了 Nginx 组件即已完成，不需要重复执行**；当时没有选择时，可在菜单中授权，或运行：
 
-        curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.2/bootstrap.sh | bash -s -- source authorize-repair
+        curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.15.0/bootstrap.sh | bash -s -- source authorize-repair
 
-2. **修复**：在控制台「访问防护 → 反向代理 IP 一键修复」点击「立即修复」并输入当前管理员密码；或直接在宿主终端运行：
+2. **修复**：在控制台「访问防护 → 反向代理 IP 一键修复」点击「立即修复」（每个会话只需验证一次 Electerm 密码）；或直接在宿主终端运行：
 
-        curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.2/bootstrap.sh | bash -s -- source repair-ip
+        curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.15.0/bootstrap.sh | bash -s -- source repair-ip
 
    两者执行同一任务、使用同一修复器。终端方式显示计划并确认一次后以您本人的 sudo 运行；主机尚无修复器时先安装它，但不授予免密规则。
 
@@ -425,7 +453,7 @@ Nginx 前面还有代理时，必须先由 Nginx 还原访客地址，否则所�
 
 与撤销网页修复授权不同，这一操作会还原代理。按指定 systemd 服务卸载，或运行
 
-    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.2/bootstrap.sh | bash -s -- source revoke-repair
+    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.15.0/bootstrap.sh | bash -s -- source revoke-repair
 
 会先删除免密规则，再以您的 sudo 恢复 Nginx 站点，删除私有 include、修复器、计划文件和备份；若 .env 中的代理配置仍是授权时的值，一并删除。若管理员在修复之后改过同一位置，会在修改任何内容之前停止并说明冲突。
 
@@ -458,6 +486,19 @@ Nginx 前面还有代理时，必须先由 Nginx 还原访客地址，否则所�
 | `uninstall` | 标准卸载（安装器的计划，输入 `UNINSTALL` 确认一次） |
 
 有多个部署时，用 `--deployment 编号或路径` 选择（编号见 `status`）；只读命令默认列出全部。`update`、`repair` 需要访问 GitHub：它们把对应的正式版本下载到私有临时目录，再运行该版本的安装器，计划与确认与终端安装完全相同；`--yes` 表示接受显示的计划。安全设置仍在后台安全控制台修改。卸载最后一个部署时一并删除该命令；不是本安装器写入的同名文件从不覆盖或删除。在线更新工作进程不会安装或修改该命令。
+
+## 验证码有效期与重试
+
+服务端接受的验证码在**验证码验证有效期**内有效（控制台：人机验证；`CAPTCHA_VALIDITY_SECONDS`，60 至 600 秒，默认 120 秒），所有验证平台一致。有效期从本服务器接受验证时开始，且不会延长。它不是厂商令牌的有效期：令牌只在厂商规定的时间内向厂商核验一次，再次出现即拒绝。
+
+- 每项验证码有各自的状态和计时。某一项过期时只需重做该项，其他项保持不变；全部过期时，全部留在页面上并可重新完成。
+- 登录页显示剩余时间。过期的项会说明并提供重试；页面可见时，商业验证组件会自动恢复。电脑休眠或断网之后，页面会重新检查。
+- 登录前一刻验证码过期不算密码错误：密码保留，只重做过期的项。
+- 尚未作答的挑战另行计算：字符图片或滑块可在两分钟内作答，之后提供新的。**换一张**或点击图片可随时更换。
+- 商业验证平台使用自己的加载、等待和成功状态，本扩展不再叠加；只有组件 8 秒仍未出现或失败时才给出提示。
+- 同一浏览器以最后打开的登录页为准；较早的标签页会提示需要重新完成验证码。
+- 第二步验证有自己的期限（5 分钟；邮件验证码更长时与其一致）。验证码在此期间过期不会再次要求，因为它们已随正确的密码一并使用；第二步结束后，需从全部验证码重新开始登录。
+- 修改有效期只对新的挑战生效；保存设置会使所有未完成的挑战失效。
 
 ## 验证码可用性与备用验证
 
@@ -517,7 +558,7 @@ Nginx 前面还有代理时，必须先由 Nginx 还原访客地址，否则所�
 | 请求 | 限制 |
 |:---|:---|
 | 获取验证码 | 扩展按已验证客户端、IPv6 前缀、会话与全局的签发限制，以及按服务商的资源预算（[rate-limiting.zh-CN.md](rate-limiting.zh-CN.md)） |
-| 完成单个验证码步骤 | 挑战有有效期且绑定浏览器；更换某一步骤按一次新签发计算 |
+| 完成单个验证码步骤 | 挑战有有效期且绑定浏览器；更换本地挑战按一次签发计算，重新显示商业验证组件按一次重新生成计算 |
 | 未完成验证码即登录 | 扩展的登录限流、地址封禁（启用时）与宿主自身的退避（见下文） |
 | 密码错误，或邮件、TOTP 验证码错误 | 按账号退避、地址封禁、全局暂停（均在启用时）与宿主自身的退避 |
 

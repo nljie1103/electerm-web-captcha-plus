@@ -3,11 +3,11 @@ import CaptchaStatus from './captcha-status.jsx'
 import { useEffect, useRef, useState } from './host.js'
 import { loadAltcha } from './altcha-widget.js'
 
-export default function AltchaCaptcha({ challenge, lang, disabled, onProof, onError }) {
+export default function AltchaCaptcha({ challenge, lang, disabled, onProof, onError, onReady }) {
   const root = useRef(null)
   const [loading, setLoading] = useState(true)
-  const callbacks = useRef({ onProof, onError })
-  callbacks.current = { onProof, onError }
+  const callbacks = useRef({})
+  callbacks.current = { onProof, onError, onReady }
   useEffect(() => {
     setLoading(true)
     let disposed = false
@@ -20,7 +20,7 @@ export default function AltchaCaptcha({ challenge, lang, disabled, onProof, onEr
         callbacks.current.onProof({ payload: detail.payload })
       } else if (['error', 'expired'].includes(detail?.state) || (hadProof && detail?.state === 'unverified')) {
         hadProof = false
-        callbacks.current.onError()
+        callbacks.current.onError(detail?.state === 'expired' ? 'captcha-expired' : undefined)
       }
     }
     async function mount() {
@@ -31,6 +31,7 @@ export default function AltchaCaptcha({ challenge, lang, disabled, onProof, onEr
       widget.addEventListener('statechange', state)
       root.current.appendChild(widget)
       setLoading(false)
+      callbacks.current.onReady?.()
     }
     mount().catch((error) => {
       if (!disposed) callbacks.current.onError(error.message === 'sdk-timeout' ? 'sdk-timeout' : 'sdk-unavailable')

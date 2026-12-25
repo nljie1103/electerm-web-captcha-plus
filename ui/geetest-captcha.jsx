@@ -1,17 +1,15 @@
 import React from './host.js'
-import { useEffect, useRef, useState } from './host.js'
-import CaptchaStatus from './captcha-status.jsx'
+import { useEffect, useRef } from './host.js'
 import { loadSdk } from './sdk-loader.js'
 
 // How long a loaded SDK may take to show its widget (it fetches its own
 // resources first). Loading the SDK has its own deadline (sdk-loader.js).
 const readyMs = 20_000
 
-export default function GeeTestCaptcha({ challenge, lang, disabled, onProof, onError }) {
+export default function GeeTestCaptcha({ challenge, lang, disabled, onProof, onError, onReady }) {
   const root = useRef(null)
-  const [loading, setLoading] = useState(true)
-  const callbacks = useRef({ onProof, onError })
-  callbacks.current = { onProof, onError }
+  const callbacks = useRef({})
+  callbacks.current = { onProof, onError, onReady }
   useEffect(() => {
     let disposed = false
     let settled = false
@@ -21,12 +19,11 @@ export default function GeeTestCaptcha({ challenge, lang, disabled, onProof, onE
       if (disposed || settled) return
       settled = true
       clearTimeout(timer)
-      callbacks.current.onError(['sdk-timeout', 'sdk-unavailable'].includes(code) ? code : 'challenge-error')
+      callbacks.current.onError(['sdk-timeout', 'sdk-unavailable'].includes(code) ? code : 'widget-error')
     }
-    setLoading(true)
     loadSdk('geetest').then((init) => {
       if (disposed || settled || !root.current) return
-      timer = setTimeout(fail, readyMs)
+      timer = setTimeout(fail, readyMs, 'sdk-timeout')
       init({ captchaId: challenge.captchaId, product: 'popup', protocol: 'https://', language: lang === 'zh' ? 'zho' : 'eng' }, (captcha) => {
         if (disposed || settled) {
           captcha.destroy?.()
@@ -49,7 +46,7 @@ export default function GeeTestCaptcha({ challenge, lang, disabled, onProof, onE
         captcha.onReady(() => {
           if (disposed || settled) return
           clearTimeout(timer)
-          setLoading(false)
+          callbacks.current.onReady?.()
         })
         captcha.appendTo(root.current)
       })
@@ -64,7 +61,6 @@ export default function GeeTestCaptcha({ challenge, lang, disabled, onProof, onE
   }, [challenge, lang])
   return (
     <div className="plus-geetest-native" inert={disabled ? true : undefined}>
-      {loading && <CaptchaStatus type="geetest" lang={lang} state="loading" />}
       <div ref={root} />
     </div>
   )

@@ -1,10 +1,11 @@
-// Reveal one hidden value after password reauthorization, with an audit entry.
+// Show one hidden value, with an audit entry. Needs the password once in this
+// session (elevated in context.js), also where the console itself does not.
 import { route } from './context.js'
 import { configuredFieldValue, savedCommercialCredentials } from '../field-status.js'
 
 export function mountReveal(app, ctx) {
-  const { bootstrap, failed, open, err, proofLimit, protect, reauthorize } = ctx
-  app.post(route + '/api/reveal-provider', ...protect, reauthorize, proofLimit, (req, res) => {
+  const { bootstrap, change, changeLimit, elevated, failed, open, err } = ctx
+  app.post(route + '/api/reveal-provider', ...change, elevated, changeLimit, (req, res) => {
     let store
     try {
       store = open()
@@ -17,7 +18,7 @@ export function mountReveal(app, ctx) {
       store?.close()
     }
   })
-  app.post(route + '/api/reveal-field', ...protect, reauthorize, proofLimit, (req, res) => {
+  app.post(route + '/api/reveal-field', ...change, elevated, changeLimit, (req, res) => {
     let store
     try {
       store = open()

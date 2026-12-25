@@ -27,12 +27,12 @@ console (settings/native.js) ▶ appExtend ─▶ settings/routes.js
 |:---|:---|:---|
 | Extension entry | `index.js` | Implements the host's `login` (`challenge`, `beforePassword`, `verify`, `clientFile`), `settings` and `appExtend` contracts; owns the active policy and swaps it atomically after a save. |
 | Host compatibility | `host-compat.js`, `scripts/manager/host_compat.py` | What the extension relies on in Electerm Web beyond its extension contract: the session cookie the management API binds to and the files that identify a compatible host. `test/host-compat.test.js` checks each item against every pinned host. |
-| Login engine | `login/` | `engine.js` composes `captcha.js` (one-time CAPTCHA challenges and receipts, per-client issuance limits) and `second-factor.js` (email OTP, TOTP with replay protection, recovery codes); `legacy-captcha.js` renders the local image and slider challenges and `smtp.js` sends mail. All state is in process memory. `client-files.js` serves the login page's built files. |
+| Login engine | `login/` | `engine.js` composes `captcha.js` (one-time CAPTCHA challenges and receipts, each part with its own state and deadline, per-client issuance limits) and `second-factor.js` (email OTP, TOTP with replay protection, recovery codes); `validity.js` is the one rule for how long a verification counts; `legacy-captcha.js` renders the local image and slider challenges, `smtp.js` sends mail and `mail-text.js` holds its wording. All state is in process memory. `client-files.js` serves the login page's built files. |
 | Rate limiting | `limits/` | One protection engine (`engine.js`, created once per process in `index.js`) used by every protected path: CAPTCHA issuance, regeneration and verification, sign-in, MFA, recovery codes, email and health probes. `catalog.js` lists every limit with its default, range and the mandatory ceilings that stay on when rate limiting is switched off; `window.js` holds bounded sliding windows, `gate.js` concurrency with bounded FIFO queues, `identity.js` the client, IPv6-prefix and session keys, `policy.js` validation, `outcomes.js` the 429 and 503 answers, `stats.js` aggregate counters and `status-file.js` the file read by `electerm-captcha limits`. See [rate-limiting.md](rate-limiting.md). |
 | Providers | `captcha/` | One adapter per CAPTCHA type (`image`, `altcha`, `tianai`, `tencent`, `geetest`, `turnstile`, `hcaptcha`, `recaptcha`), each verifying on the server. `health.js` and `health-probes.js` monitor their availability; `character-js.js` is the pure JavaScript fallback renderer; `errors.js` separates an unavailable provider from a rejected answer; `vendor-http.js` is the one HTTP client of the commercial verification APIs (see below). |
-| Settings server | `settings/routes.js`, `settings/routes/`, `schema.js`, `validation.js`, `field-status.js`, `managed-settings.js`, `store.js`, `login-guard.js`, `ip-whitelist.js`, `updates.js`, `update-queue.js` | Authenticated management API under `/captcha-settings` (one module per route group sharing `routes/context.js`), the settings schema and its validation, what the console may learn about each field, the encrypted settings store, login guard (IP ban, global pause), trusted IP source and whitelist, release checks and the update request queue. |
-| Console UI | `settings/native-security.jsx`, `settings/console/`, `settings/*.jsx`, `settings/*.css` | React and Ant Design security console, built by esbuild into `settings/native.js`. `native-security.jsx` owns the draft, the shared password and every API request; each section (`console/sections/`) renders from `ConsoleContext`, and `console/save-rules.js` decides when a draft may be saved. Vendor SDK tests run in a separate sandboxed page (`isolated-test`). |
-| Login UI | `form.jsx`, `ui/`, `scripts/build.js` | Login form components. `form.js` is only a loader (`ui/entry.js`), which the host serves through `clientFile`; it requests the challenge while the form itself loads from `client/`. `ui/sdk-loader.js` is the one loader of the vendor SDKs, `ui/request.js` the one place that sends requests (see [The login page's files and requests](#the-login-pages-files-and-requests)). |
+| Settings server | `settings/routes.js`, `settings/routes/`, `schema.js`, `validation.js`, `field-status.js`, `managed-settings.js`, `store.js`, `login-guard.js`, `ip-whitelist.js`, `updates.js`, `update-queue.js`, `console-session.js`, `policy-changes.js` | Authenticated management API under `/captcha-settings` (one module per route group sharing `routes/context.js`, see [Console authorization](#console-authorization)), the settings schema and its validation, what the console may learn about each field, the encrypted settings store, login guard (IP ban, global pause), trusted IP source and whitelist, release checks and the update request queue. |
+| Console UI | `settings/native-security.jsx`, `settings/console/`, `settings/*.jsx`, `settings/*.css` | React and Ant Design security console, built by esbuild into `settings/native.js`. `native-security.jsx` owns the draft and every API request (`console/client.js`), behind the password step of `console/gate.jsx`; each section (`console/sections/`) renders from `ConsoleContext`, and `console/save-rules.js` decides when a draft may be saved. Local CAPTCHAs are tested in the page (`native-test.jsx`), commercial ones in a window of their own (`test-window.jsx`). |
+| Login UI | `form.jsx`, `ui/`, `scripts/build.js` | Login form components. `form.js` is only a loader (`ui/entry.js`), which the host serves through `clientFile`; it requests the challenge while the form itself loads from `client/`. `ui/captcha-controller.js` holds the state of every CAPTCHA part, `ui/sdk-loader.js` is the one loader of the vendor SDKs, `ui/request.js` the one place that sends requests (see [The login page's files and requests](#the-login-pages-files-and-requests)). |
 | Tianai runtime | `runtime/`, `services/tianai/`, `assets/tianai/` | Starts the checksum-verified bundled JAR on loopback with an ephemeral port and a per-process token; one shared, budgeted start with warm-up, idle sleep that waits for outstanding challenges, crash recovery and keep-alive (see below). The SDK is built into one self-contained document for its sandboxed frame. |
 | Installer | `bootstrap.sh`, `scripts/quick_install.py`, `scripts/install.py`, `scripts/manager/`, `scripts/manage-host.js` | One-command install, upgrade, status and uninstall for source hosts and official Docker Compose deployments, with staging, backups and rollback. `install.py` is the command line and runs every action in one order: read-only inspection (`manager/preflight.py` and the `assess` functions of `provision_updater` and `proxy_repair/terminal_setup`), one execution plan and one confirmation (`manager/consent.py`), execution, and one result (`manager/report.py`) built from what an inspection finds afterwards (`manager/results.py`): success, partial success, or failure with a rollback that counts as verified only when the earlier version, registration and behaviour are found again. `host_actions.py` holds the actions besides install, upgrade and uninstall (permissions, restart, backup, restore, cleaning, a new Docker deployment). Code that performs a planned operation asks `consent.approved()` with the facts it is about to act on; an operation outside the accepted plan is not performed, and facts that differ from it stop the run. `quick_install.py` finds the deployment, asks for the components and hands over to `install.py`. `manage_cli.py` is the persistent `electerm-captcha` command (launcher and records in `manager/command.py`); it reuses the menu (`tui.py`) and `install.py`, and runs installs and upgrades from an installed copy through an exact release downloaded by `manager/release.py`. `manager/signature.py` verifies a release's signature before anything from it runs, for `bootstrap.sh`, the command and the update agents. `manager/target.py` describes one deployment, `components.py` the one-answer component selection and the Tianai runtime, `access.py` the two host permissions per deployment type, `status.py` the menu's state, `health.py` the full check, `logs.py` and `redaction.py` the logs, `backups.py` and `restore.py` local backups, `removal.py` the complete uninstall, `messages.py` the Chinese wording of every fixed message. `manager/` also holds the shared host management (`common`, `host_env`, `host_compat`, `deploy`, `systemd`, `source_install`, `docker_install`) that provisioning, the update agent and proxy repair use. |
 | Host jobs | `scripts/update-agent.py`, `scripts/provision_updater.py`, `scripts/job_errors.py` | The opt-in update agent (a systemd service running as the deployment user) processes online updates and proxy repairs requested from the console. Each is a capability of its own: an option in its root-owned unit withholds it (`--no-update`, `--no-repair`), and the service goes when neither is left. |
@@ -43,13 +43,18 @@ console (settings/native.js) ▶ appExtend ─▶ settings/routes.js
 
 1. The login form asks `challenge` for the configured CAPTCHA parts. Each
    part is generated on the server and bound to the browser cookie and the
-   TCP peer; a verified part yields a one-time receipt.
+   TCP peer. A part the server accepted counts for the validity period
+   (`login/validity.js`) and then ends alone: the receipt that needed it is
+   withdrawn, the other parts stay, and a new one is issued when that part
+   was verified again. A receipt is used once.
 2. `beforePassword` applies the login guard (temporary IP ban, global pause;
    an IPv6 client is its `RL_IPV6_PREFIX` network, as for the rate limits),
    and the sign-in rate limits (per client, global, concurrency and the
    per-account backoff; a refusal answers 429 with `Retry-After`), then
    requires every configured part to have a valid, unused receipt. Only
-   then does the host check the password. A request refused at that point
+   then does the host check the password. When a part expired on the way, the
+   answer says which (`captcha-expired`), so the page repeats that part and
+   keeps the password. A request refused at that point
    counts toward its address's ban but not toward the global pause, which an
    allowlisted address is not held by (docs/install.md, Login protection).
    The host's own backoff counts every refusal per TCP peer (known
@@ -84,7 +89,10 @@ path.
 3. Parts are independent. The browser verifies at most two at a time and
    asks for one new challenge at a time; the server allows one request per
    part (`entry.busy`) and numbers its answers (`sequence`), so the page
-   keeps the newest state when answers cross. A slow or starting provider
+   keeps the newest state when answers cross. `ui/captcha-controller.js` is
+   the state machine of each part (uninitialized, loading, initializing,
+   ready, verifying, verified, expired, failed, unavailable); an event of a
+   widget that was replaced since is ignored. A slow or starting provider
    never holds up another part, and the receipt still needs every part.
 4. Every request has a deadline and none is repeated without the visitor.
    Only a vendor script that could not be fetched is requested once more.
@@ -105,6 +113,32 @@ answer, a timeout or a network error is never a success. With
 `fetch`, as before v0.14.0.
 
 Measurements are in [performance.md](performance.md).
+
+## Console authorization
+
+`settings/routes/context.js` builds three chains, and every route uses one:
+
+1. `protect`: the host's own `requireSession` (session cookie, expiry and,
+   for anything but reading, the request's origin), then the administrator's
+   identity. Nothing a request says about itself is read. The page, its
+   assets and the password step use only this.
+2. `manage`: also the console authorization of this session, unless the
+   active policy says `ENABLE_CONSOLE_PASSWORD=0`. All data and all
+   operations use it. `change` adds the JSON content type, which a cross-site
+   form cannot send.
+3. `elevated`: also a password verified in this session whatever the setting
+   says. Showing a stored secret and starting a task on the host use it.
+
+`settings/console-session.js` keeps the authorization in memory, keyed by a
+hash of the session cookie and the identity: it cannot outlive the session,
+move to another one or survive a restart, and nothing in the browser
+represents it. Saving a policy that switches the setting on clears them all.
+
+A test of a commercial CAPTCHA is a top-level window without an opener. Its
+Content-Security-Policy limits its requests to `api/test/` of this server and
+to the vendors, forbids frames of this origin, popups and top navigation, and
+the engine behind it (`settings/routes/tests.js`) has its own challenges: a
+test receipt is no sign-in receipt.
 
 ## Availability and fallback
 

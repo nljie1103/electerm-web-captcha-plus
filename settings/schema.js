@@ -25,6 +25,13 @@ export const securityFields = Object.freeze({
   ENABLE_IP_WHITELIST: field('0'),
   IP_WHITELIST: field(''),
   CAPTCHA_TYPE: field('none'),
+  // How long a CAPTCHA the server accepted counts, for every provider alike
+  // (login/validity.js). Never the life of a vendor's token.
+  CAPTCHA_VALIDITY_SECONDS: field('120', { group: 'validity', range: [60, 600] }),
+  // The password once per Electerm session before the security console opens
+  // (settings/console-session.js). The Electerm session itself is always
+  // required; no setting turns that off.
+  ENABLE_CONSOLE_PASSWORD: field('1', { group: 'console' }),
   TIANAI_TYPE: field('SLIDER'),
   TIANAI_MODE: field('random'),
   // The managed Tianai runtime (runtime/managed-tianai.js): sleep after the
@@ -52,6 +59,11 @@ export const securityFields = Object.freeze({
   SMTP_PASS: secret({ group: 'email' }),
   SMTP_FROM: field(undefined, { group: 'email' }),
   AUTH_EMAIL: field(undefined, { group: 'email' }),
+  // Emailed codes (login/second-factor.js). Sending limits are among the rate
+  // limits (RL_EMAIL_*); the number of attempts is for the whole second step.
+  EMAIL_CODE_SECONDS: field('300', { group: 'factor', range: [60, 600] }),
+  EMAIL_RESEND_SECONDS: field('60', { group: 'factor', range: [30, 600] }),
+  MFA_MAX_ATTEMPTS: field('5', { group: 'factor', range: [3, 10] }),
   ENABLE_TOTP: field('0'),
   TOTP_SECRET: secret(),
   // Commercial CAPTCHA providers, each in the order the console shows its
@@ -99,6 +111,16 @@ export const loginGuardDefaults = Object.freeze(Object.fromEntries(
   Object.entries(securityFields).filter(([, spec]) => spec.group === 'guard').map(([key, spec]) => [key, spec.default])
 ))
 export const emailFields = keysWhere(spec => spec.group === 'email')
+// What a verified CAPTCHA's validity may be, in seconds.
+export const validity = Object.freeze({
+  default: Number(securityFields.CAPTCHA_VALIDITY_SECONDS.default),
+  min: securityFields.CAPTCHA_VALIDITY_SECONDS.range[0],
+  max: securityFields.CAPTCHA_VALIDITY_SECONDS.range[1]
+})
+// The mail server itself, and the recipient of sign-in codes: saved, tested
+// and switched on separately.
+export const smtpFields = Object.freeze(emailFields.filter(key => key.startsWith('SMTP_')))
+export const factorFields = keysWhere(spec => spec.group === 'factor')
 export const availabilityFields = keysWhere(spec => spec.group === 'availability')
 export const tianaiRuntimeFields = keysWhere(spec => spec.group === 'tianai')
 export const rateLimitFields = keysWhere(spec => spec.group === 'limits')

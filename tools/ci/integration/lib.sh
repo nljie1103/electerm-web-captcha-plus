@@ -69,6 +69,51 @@ expect_confirmations() {
   pass "$3: $1 confirmation(s)"
 }
 
+# console_session <base-url> <password> [<patch as JSON>]: who gets into the
+# security console of a running deployment without a sign-in CAPTCHA. Nothing
+# without the Electerm session; with it nothing but the password step; after
+# the password everything, without giving it again; nothing after sign-out.
+# CONSOLE_STATE is the console's answer to the last request that got one.
+console_session() {
+  local url=$1 password=$2 patch=${3:-} api=$1/captcha-settings/api work jar revision
+  work=$(mktemp -d)
+  jar=$work/jar
+  : > "$jar"
+  console_request() {
+    curl -s -o "$work/answer" -w '%{http_code}' --max-time 15 --noproxy '*' -b "$jar" -c "$jar" \
+      -H "Origin: $url" -H 'Content-Type: application/json' "$@" || true
+  }
+  console_password() { printf '{"password":"%s"}' "$1"; }
+  console_expect() { [ "$2" = "$1" ] || { head -c 300 "$work/answer"; fail "console: $3 answered $2, expected $1"; }; }
+  console_expect 401 "$(console_request "$api")" 'reading without a session'
+  console_expect 401 "$(console_password "$password" | console_request -d @- "$api/session")" 'the password step without a session'
+  console_expect 401 "$(console_request -H "Cookie: electerm_session=$(printf 'a%.0s' $(seq 64))" "$api")" 'a made-up session'
+  sleep 1 # two sign-ins a second are allowed
+  console_expect 200 "$(console_password "$password" | console_request -d @- "$url/api/login")" 'the sign-in'
+  console_expect 200 "$(console_request "$url/captcha-settings/")" 'the page in a session'
+  console_expect 403 "$(console_request "$api")" 'reading before the password step'
+  console_expect 403 "$(console_request -d '{"revision":0,"patch":{"ENABLE_CONSOLE_PASSWORD":"0"}}' "$api/save")" 'switching the password step off before it'
+  console_expect 403 "$(console_password wrong | console_request -d @- "$api/session")" 'a wrong password'
+  console_expect 200 "$(console_password "$password" | console_request -d @- "$api/session")" 'the right password'
+  console_expect 200 "$(console_request "$api")" 'reading after it'
+  if [ -n "$patch" ]; then
+    revision=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["revision"])' "$work/answer")
+    console_expect 200 "$(console_request -d "{\"revision\":$revision,\"patch\":$patch}" "$api/save")" 'a change without the password'
+  fi
+  CONSOLE_STATE=$(cat "$work/answer")
+  sleep 1
+  console_expect 200 "$(console_password "$password" | console_request -d @- "$url/api/login")" 'a new sign-in'
+  console_expect 403 "$(console_request "$api")" 'reading in the new session'
+  console_expect 204 "$(console_request -d '{}' "$url/api/logout")" 'the sign-out'
+  console_expect 401 "$(console_request "$api")" 'reading after the sign-out'
+  pass "console at $url: session, then the password once; nothing without them"
+}
+
+# console_setting <key>: a setting in CONSOLE_STATE.
+console_setting() {
+  python3 -c 'import json, sys; print(json.load(sys.stdin)["settings"][sys.argv[1]])' "$1" <<<"$CONSOLE_STATE"
+}
+
 installed_version() {
   node -p "require('$1/package.json').version"
 }

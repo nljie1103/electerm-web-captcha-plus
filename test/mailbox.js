@@ -43,6 +43,11 @@ export async function openMailbox(dir, { allowTest = false } = {}) {
           inbox.testReceived = true
           return done()
         }
+        const binding = message.match(/Your email binding code: (\d{6})/)
+        if (session.secure && binding) {
+          inbox.binding = binding[1]
+          return done()
+        }
         if (!session.secure || !match) return done(new Error('Expected email code over TLS'))
         inbox.code = match[1]
         inbox.recipient = session.envelope.rcptTo[0].address

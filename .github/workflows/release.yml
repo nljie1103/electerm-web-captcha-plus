@@ -1,10 +1,17 @@
-# Release gate for an annotated vX.Y.Z tag. Validation only: it verifies that
-# the tagged commit is on main, is signed and verified by GitHub, is the
-# owner's, passed every required check, and that the release passes the
-# maintainer privacy scan. It cannot publish (read-only token); the owner
-# publishes from the authenticated GitHub CLI with tools/publish-release.sh,
-# which requires this workflow to have succeeded on the same tag and commit.
-# Fails closed.
+# Releases a signed, annotated vX.Y.Z tag on its own. Nothing outside GitHub
+# is needed once the tag is pushed: not the machine it was pushed from, no
+# session and no one waiting (AGENTS.md, "Release gate").
+#
+#   verify   read-only token: the tagged commit is on main, the tag and commit
+#            carry the owner's signatures and identity, versions, notes and
+#            every required check are right, and the maintainer privacy scan
+#            finds nothing.
+#   publish  only after that, on the same tag object: publishes the draft
+#            Release the owner created with tools/start-release.sh, verifies
+#            it and deletes the version's temporary branches.
+#
+# Fails closed: any failure leaves the draft unpublished. Re-run the workflow
+# after the cause is gone; never move the tag.
 name: Release
 
 on:
@@ -26,15 +33,20 @@ jobs:
     permissions:
       contents: read
       checks: read
+    outputs:
+      tag-object: ${{ steps.tag.outputs.object }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: Tagged commit is on main
+        id: tag
         run: |
           git fetch --no-tags origin +refs/tags/"$TAG":refs/tags/"$TAG" main
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          [ "$(git rev-parse "$TAG^{commit}")" = "$GITHUB_SHA" ]
+          echo "object=$(git rev-parse "refs/tags/$TAG")" >>"$GITHUB_OUTPUT"
         env:
           TAG: ${{ github.ref_name }}
       - name: Tag, owner identity, signature, versions, notes and required checks
@@ -50,3 +62,31 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
           PRIVACY_SCAN_KEY: ${{ secrets.PRIVACY_SCAN_KEY }}
+
+  publish:
+    name: Publish release
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag that was verified
+        run: git fetch --no-tags origin +refs/tags/"$TAG":refs/tags/"$TAG"
+        env:
+          TAG: ${{ github.ref_name }}
+      - name: Publish the owner's draft and verify the Release
+        run: python3 tools/publish-release.py "$TAG"
+        env:
+          TAG: ${{ github.ref_name }}
+          VERIFIED_TAG: ${{ needs.verify.outputs.tag-object }}
+          GH_TOKEN: ${{ github.token }}
+      - name: Delete the version's temporary branches
+        run: tools/clean-release-branches.sh "$TAG"
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}

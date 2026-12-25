@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { jobErrorText } from './job-errors.js'
 import { Alert, Button, Checkbox, Input, Space, Tag } from 'antd'
 
-export default function UpdatePanel({ lang, disabled, password, onPasswordRequired, onAccepted }) {
+export default function UpdatePanel({ lang, disabled, call, onAccepted }) {
   const zh = lang === 'zh'
   const t = (en, cn) => zh ? cn : en
   const [result, setResult] = useState(null)
@@ -18,7 +18,7 @@ export default function UpdatePanel({ lang, disabled, password, onPasswordRequir
     setError(false)
     setCopied(false)
     try {
-      const response = await fetch('api/update', { credentials: 'same-origin', cache: 'no-store' })
+      const response = await call('api/update')
       const data = await response.json()
       setResult(data)
       if (data.agent)setAgent(data.agent)
@@ -34,7 +34,7 @@ export default function UpdatePanel({ lang, disabled, password, onPasswordRequir
     let alive = true
     const poll = async () => {
       try {
-        const response = await fetch('api/update/status', { credentials: 'same-origin', cache: 'no-store' })
+        const response = await call('api/update/status')
         if (response.ok && alive) setAgent(await response.json())
       } catch { /* The host can be offline briefly during a restart. */ }
     }
@@ -45,18 +45,14 @@ export default function UpdatePanel({ lang, disabled, password, onPasswordRequir
     }
   }, [])
   const launch = async () => {
-    if (!password) {
-      onPasswordRequired?.()
-      return
-    }
     if (disabled || !confirmed || !result?.updateAvailable || !canUpdate) return
     setSubmitting(true)
     setStartError('')
     try {
-      const response = await fetch('api/update/start', { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tag: result.latest.tag, backupConfirmed: true, password }) })
+      const response = await call('api/update/start', { method: 'POST', body: { tag: result.latest.tag, backupConfirmed: true } })
       const data = await response.json()
       if (!response.ok) {
-        setStartError(data.error === 'incorrect-password' ? 'password' : 'unavailable')
+        setStartError(data.error === 'password-verification-required' ? 'password' : 'unavailable')
         return
       }
       setAgent({ available: true, state: 'queued', tag: data.tag })
@@ -91,7 +87,7 @@ export default function UpdatePanel({ lang, disabled, password, onPasswordRequir
       {active && !repair && <Alert type="info" showIcon message={phaseText[agent?.phase] || t('Update queued or running', '更新已提交，等待执行')} description={t('The service may restart briefly.', '服务可能短暂重启。')} />}
       {agent?.state === 'succeeded' && !repair && <Alert type="success" showIcon message={t('Host update completed. Reload the page to load the new version.', '宿主更新完成，请刷新页面加载新版。')} action={<Button onClick={() => location.reload()}>{t('Reload page', '刷新页面')}</Button>} />}
       {agent?.state === 'failed' && !repair && <Alert type="error" showIcon message={t('Host update failed', '宿主更新失败')} description={[phaseText[agent?.phase], jobErrorText(agent?.errorCode, lang) || t('Check host updater logs and recovery status before retrying.', '请查看宿主更新日志及回滚状态后重试。')].filter(Boolean).join(' · ')} />}
-      {startError && <Alert type="error" showIcon message={startError === 'password' ? t('Incorrect administrator password. Please try again.', '管理员密码不正确，请重新输入。') : t('Update unavailable, busy or release changed. Check again.', '更新不可用、正在执行或版本已变化，请重新检查。')} />}
+      {startError && <Alert type="error" showIcon message={startError === 'password' ? t('Not started: the password was not verified.', '未启动：尚未验证密码。') : t('Update unavailable, busy or release changed. Check again.', '更新不可用、正在执行或版本已变化，请重新检查。')} />}
       {result?.updateAvailable && canUpdate && !active && (
         <>
           <Checkbox checked={confirmed} disabled={disabled || submitting} onChange={e => setConfirmed(e.target.checked)}>{t('I have backed up the host data and allow a restart.', '我已备份宿主数据，允许重启服务。')}</Checkbox>

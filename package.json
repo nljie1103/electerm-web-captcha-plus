@@ -1,6 +1,6 @@
 {
   "name": "electerm-web-captcha-plus",
-  "version": "0.14.2",
+  "version": "0.15.0",
   "private": true,
   "type": "module",
   "description": "Multi-provider CAPTCHA, email OTP and TOTP login extension for Electerm Web",
@@ -13,7 +13,7 @@
     "prepare": "npm run build",
     "lint": "node tools/lint/node_modules/eslint/bin/eslint.js -c tools/lint/eslint.config.js .",
     "test": "node --test test/*.test.js",
-    "test:browser": "node --test test/browser.js test/browser-commercial.js test/browser-network.js test/browser-tianai-runtime.js",
+    "test:browser": "node --test test/browser.js test/browser-commercial.js test/browser-lifecycle.js test/browser-network.js test/browser-tianai-runtime.js",
     "setup": "node scripts/install-runtime.js",
     "test:runtime": "node test/runtime-lifecycle.js",
     "test:installer": "python3 -m unittest discover -s test -p 'test_*.py'"

@@ -8,21 +8,24 @@ import { logFailure } from '../../failure-log.js'
 import { createTotp } from '../../login/totp.js'
 import { smtpFailure } from '../../login/smtp.js'
 import { needsEmailEnrollment } from '../email-enrollment.js'
+import { policyChanges } from '../policy-changes.js'
 import { enrollmentHostname, totpEnrollment } from '../totp-label.js'
 
 export function mountPolicy(app, ctx) {
-  const { bootstrap, candidate, enrollment, err, failed, open, proofLimit, protect, reauthorize, runtime, snapshot, tests } = ctx
+  const { bootstrap, candidate, change, changeLimit, consoleSessions, enrollment, err, failed, manage, movesSecret, open, proofLimit, runtime, snapshot, tests, testResults } = ctx
+  // A save that carries a one-time code is an attempt at that code.
+  const saveLimit = (req, res, next) => (req.body.totpCode !== undefined || req.body.emailCode !== undefined ? proofLimit : changeLimit)(req, res, next)
   // Provider health and the Tianai runtime: states, times and fixed codes
   // only (no keys, tokens, answers or addresses).
-  app.get(route + '/api/health', ...protect, (req, res) => {
+  app.get(route + '/api/health', ...manage, (req, res) => {
     res.json(runtime.health?.() || { policy: null, providers: {}, tianai: null })
   })
   // Rate limiting and resource protection: limits, use, concurrency and
   // rejection counts with fixed reasons; never an address or a session.
-  app.get(route + '/api/limits', ...protect, (req, res) => {
+  app.get(route + '/api/limits', ...manage, (req, res) => {
     res.json(runtime.limits?.() || null)
   })
-  app.get(route + '/api', ...protect, (req, res) => {
+  app.get(route + '/api', ...manage, (req, res) => {
     let store
     try {
       store = open()
@@ -34,7 +37,7 @@ export function mountPolicy(app, ctx) {
       store?.close()
     }
   })
-  app.get(route + '/api/audit', ...protect, (req, res) => {
+  app.get(route + '/api/audit', ...manage, (req, res) => {
     let store
     try {
       store = open()
@@ -46,7 +49,7 @@ export function mountPolicy(app, ctx) {
       store?.close()
     }
   })
-  app.post(route + '/api/seed', ...protect, reauthorize, proofLimit, async (req, res) => {
+  app.post(route + '/api/seed', ...change, changeLimit, async (req, res) => {
     try {
       const secret = new Secret({ size: 20 })
       const { name, uri } = totpEnrollment(secret, enrollmentHostname(bootstrap.PUBLIC_ORIGIN, req.headers.host))
@@ -56,7 +59,7 @@ export function mountPolicy(app, ctx) {
       err(res, 503, 'qr-unavailable')
     }
   })
-  app.post(route + '/api/check', ...protect, reauthorize, (req, res) => {
+  app.post(route + '/api/check', ...change, changeLimit, (req, res) => {
     let store
     try {
       store = open()
@@ -66,16 +69,18 @@ export function mountPolicy(app, ctx) {
       store?.close()
     }
   })
-  app.post(route + '/api/email', ...protect, reauthorize, async (req, res) => {
+  app.post(route + '/api/email', ...change, changeLimit, async (req, res) => {
     let store, effective
     try {
-      store = open();
-      ({ effective } = candidate(store, req.body))
+      store = open()
+      const next = candidate(store, req.body)
+      if (movesSecret(req, next.before, req.body.patch)) return err(res, 403, 'password-verification-required')
+      effective = next.effective
     } catch (e) { return failed(res, e) } finally {
       store?.close()
     }
     try {
-      const result = await enrollment.start(req, req.body.revision, effective)
+      const result = await enrollment.start(req, req.body.revision, effective, { lang: req.body.lang })
       if (result.status !== 200) return err(res.set('Retry-After', '60'), result.status, 'email-rate-limited')
       try {
         const a = open()
@@ -93,12 +98,13 @@ export function mountPolicy(app, ctx) {
       err(res, 503, code)
     }
   })
-  app.post(route + '/api/save', ...protect, reauthorize, proofLimit, async (req, res) => {
+  app.post(route + '/api/save', ...change, saveLimit, async (req, res) => {
     let store
     try {
       store = open()
       const body = req.body
       const { before: prior, effective: checked } = candidate(store, body)
+      if (movesSecret(req, prior, body.patch)) return err(res, 403, 'password-verification-required')
       store.close()
       store = null
       await runtime.ready(checked, prior)
@@ -114,27 +120,27 @@ export function mountPolicy(app, ctx) {
       if (restore) store.restore(body.revision)
       else store.save(body.revision, body.patch)
       runtime.activate(next)
-      if ((before.CAPTCHA_FAILOVER || '0') !== (effective.CAPTCHA_FAILOVER || '0')) {
-        try {
-          store.recordAudit(effective.CAPTCHA_FAILOVER === '1' ? 'captcha-failover-enabled' : 'captcha-failover-disabled', store.read().revision)
-        } catch (e) { logFailure('settings', 'audit-write-failed', e) }
-      }
-      if (needsEmailEnrollment(before, effective)) {
-        try {
-          store.recordAudit('email-enrollment-verified', store.read().revision)
-        } catch (e) {
-          // The settings are already saved and active.
-          logFailure('settings', 'audit-write-failed', e)
-        }
+      // Whoever is in the console without having given the password gives it
+      // now, the sender of this request included.
+      const changes = policyChanges(before, effective)
+      if (changes.includes('console-password-enabled')) consoleSessions.clear()
+      if (needsEmailEnrollment(before, effective)) changes.push('email-enrollment-verified')
+      try {
+        const at = Date.now()
+        store.recordAudits(changes.map(event => ({ event, at })), store.read().revision)
+      } catch (e) {
+        // The settings are already saved and active.
+        logFailure('settings', 'audit-write-failed', e)
       }
       enrollment.clear()
       tests.clear()
+      testResults.clear()
       res.json(snapshot(store, req))
     } catch (e) { failed(res, e) } finally {
       store?.close()
     }
   })
-  app.post(route + '/api/recovery', ...protect, reauthorize, proofLimit, (req, res) => {
+  app.post(route + '/api/recovery', ...change, proofLimit, (req, res) => {
     let store
     try {
       store = open()

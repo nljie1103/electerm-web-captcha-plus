@@ -1,13 +1,14 @@
 // CAPTCHA selection, provider credentials and provider tests.
 import React from 'react'
 import { Alert, Button, Checkbox, Collapse, Radio, Select, Space, Tag } from 'antd'
-import IsolatedTest from '../../isolated-test.jsx'
 import NativeTest from '../../native-test.jsx'
+import TestWatch from '../../test-watch.jsx'
+import NumberField from '../number-field.jsx'
 import { providerFields, providers } from '../../../ui/security-form-fields.js'
 import { useConsole } from '../context.js'
 
 export default function CaptchaSection() {
-  const { activeSection, beginCaptchaTest, busy, captchaTest, clearCaptchaTest, commercialTest, data, hideRevealed, invalidTianai, lang, policy, providerTitle, renderProvider, selectedProviders, selectedTianai, setPatch, setTestMessage, setTestProvider, t, testMessage, testProvider, update } = useConsole()
+  const { activeSection, beginCaptchaTest, busy, call, captchaTest, clearCaptchaTest, commercialTest, data, hideRevealed, invalidTianai, lang, policy, providerTitle, renderProvider, selectedProviders, selectedTianai, setPatch, setTestMessage, setTestProvider, t, testMessage, testProvider, testWindow, update } = useConsole()
   return (
     <>
       <section className="plus-security-section" hidden={activeSection !== 'captcha'}>
@@ -28,6 +29,16 @@ export default function CaptchaSection() {
               return next
             })
           }}
+        />
+        <NumberField
+          field="CAPTCHA_VALIDITY_SECONDS"
+          label={t('CAPTCHA Verification Validity Period', '验证码验证有效期')}
+          unit={t('seconds', '秒')}
+          description={t('The period during which a successfully completed CAPTCHA verification remains valid before the user must verify again. Default: 120 seconds. The same for every provider; each CAPTCHA expires and is repeated on its own. With several CAPTCHAs, allow enough time to complete them all.', '验证码验证通过后，在此时间内保持有效。超过有效期后，需要重新完成对应验证码验证。默认：120 秒。所有平台统一适用，各验证码独立过期、独立重试；同时启用多个验证码时，请预留足够时间完成全部验证。')}
+          value={policy.CAPTCHA_VALIDITY_SECONDS}
+          disabled={busy}
+          onChange={update}
+          t={t}
         />
         {selectedProviders.includes('slider') && <Alert type="warning" showIcon message={t('Legacy slider is for compatibility only; prefer Tianai or a commercial CAPTCHA.', '旧滑块仅用于兼容，建议优先使用天爱或商业验证码。')} />}
         {selectedProviders.includes('tianai') && data.tianaiService?.available && <Alert type="info" showIcon message={data.tianaiService.mode === 'embedded' ? t('Built-in Tianai · starts automatically', '内置天爱 · 自动启动，无需额外部署') : t('External Tianai service', '外部天爱服务')} />}
@@ -76,7 +87,7 @@ export default function CaptchaSection() {
           <Select
             aria-label={t('Provider to test', '测试验证码平台')}
             value={testProvider}
-            disabled={busy || !!captchaTest}
+            disabled={busy || !!captchaTest || testWindow}
             style={{ minWidth: 210 }}
             onChange={(value) => {
               setTestProvider(value)
@@ -84,15 +95,21 @@ export default function CaptchaSection() {
             }}
             options={[{ value: '', label: t('Current login combination', '当前登录组合') }, ...providers.map(([value, en, cn]) => ({ value, label: t(en, cn) }))]}
           />
-          <Button disabled={busy || !!captchaTest} onClick={beginCaptchaTest}>{t('Test saved CAPTCHA', '测试已保存验证码')}</Button>
+          <Button disabled={busy || !!captchaTest || testWindow} onClick={beginCaptchaTest}>{t('Test saved CAPTCHA', '测试已保存验证码')}</Button>
         </Space>
-        {commercialTest && <Alert type="warning" showIcon message={t('Third-party SDK trust', '第三方 SDK 信任风险')} description={t('The vendor SDK runs in an isolated frame, with no access to administrator fields. Only saved settings are tested.', '官方 SDK 在独立隔离框架中运行，无法读取管理员输入。仅测试已保存的配置。')} />}
+        {commercialTest && <Alert type="warning" showIcon message={t('Third-party SDK trust', '第三方 SDK 信任风险')} description={t('The vendor SDK runs in a separate test window: it cannot read this page or reach the settings API. Only saved settings are tested, and a test never signs anybody in.', '官方 SDK 在独立的测试窗口中运行，无法读取本页面，也无法访问设置接口。仅测试已保存的配置，测试结果不会用于登录。')} />}
 
         {testMessage && <Alert type={testMessage.type} message={testMessage.text} showIcon />}
+        {testWindow && (
+          <div className="plus-security-subsection plus-security-captcha-test">
+            <TestWatch provider={testProvider} lang={lang} call={call} />
+            <Button disabled={busy} onClick={clearCaptchaTest}>{t('Close test', '结束测试')}</Button>
+          </div>
+        )}
         {captchaTest && (
           <div className="plus-security-subsection plus-security-captcha-test">
-            <Alert type="info" message={t('Complete the challenge and test server verification.', '完成验证码后测试服务端验证，不改变当前登录策略。')} />
-            {captchaTest.isolated ? <IsolatedTest key={captchaTest.requestId} challenge={captchaTest} lang={lang} /> : <NativeTest key={captchaTest.requestId} challenge={captchaTest} lang={lang} />}
+            <Alert type="info" message={t('Complete the challenge. The server then verifies it; the sign-in policy does not change.', '完成验证码后由服务端核验，不改变当前登录策略。')} />
+            <NativeTest key={captchaTest.requestId} challenge={captchaTest} lang={lang} call={call} />
             <Button disabled={busy} onClick={clearCaptchaTest}>{t('Cancel test', '取消测试')}</Button>
           </div>
         )}

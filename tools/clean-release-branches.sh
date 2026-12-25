@@ -4,8 +4,9 @@
 #
 # usage: tools/clean-release-branches.sh vX.Y.Z
 #
-# Runs from the owner's authenticated GitHub CLI after the release for the
-# tag has been published and verified. A branch is deleted only when its
+# The Release workflow runs it after it published and verified the release for
+# the tag (GH_TOKEN with contents: write); the owner's authenticated GitHub CLI
+# can run it again. A branch is deleted only when its
 # tree equals the tag's tree, so all of its content is in the release; a
 # branch that still differs is kept and reported, and the script fails.
 # It never touches main or tags.
@@ -30,7 +31,7 @@ while read -r ref; do
     *) continue ;;
   esac
   if [ "$(git rev-parse "$ref^{tree}")" = "$tree" ]; then
-    git push -q origin --delete "$b"
+    gh api -X DELETE "repos/$REPO/git/refs/heads/$b" --silent
     git branch -q -D "$b" 2>/dev/null || true
     say "deleted $b (same tree as $TAG)"
   else
@@ -40,6 +41,11 @@ while read -r ref; do
 done < <(git for-each-ref --format='%(refname)' refs/remotes/origin/)
 git fetch -q --prune origin
 [ "$kept" = 0 ] || die 'temporary branches with other content remain'
-GH_TOKEN=${GH_TOKEN:-$(gh auth token)} GITHUB_REPOSITORY=$REPO \
-  python3 tools/check-release.py --branches || die 'branches left behind'
+export GH_TOKEN=${GH_TOKEN:-$(gh auth token)} GITHUB_REPOSITORY=$REPO
+for n in 1 2 3; do
+  # GitHub may list a branch for a moment after it was deleted.
+  python3 tools/check-release.py --branches && break
+  [ "$n" != 3 ] || die 'branches left behind'
+  sleep "${RETRY_DELAY:-10}"
+done
 say "only main and branches of newer versions remain"

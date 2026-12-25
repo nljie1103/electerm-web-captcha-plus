@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
+import { mailLanguage, mailText } from '../login/mail-text.js'
 import { createMailer, smtpOptions } from '../login/smtp.js'
 
 export const mailFields = Object.freeze(['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM', 'AUTH_EMAIL'])
@@ -9,8 +10,8 @@ export function needsEmailEnrollment(before, after) {
   return enabled(after.ENABLE_EMAIL_2FA) && (!enabled(before.ENABLE_EMAIL_2FA) || fingerprint(before) !== fingerprint(after))
 }
 
-export async function sendEnrollmentMail(env, code) {
-  await createMailer(env)('Electerm Web CAPTCHA Plus email binding code', 'Your email binding code: ' + code + '. It expires in 5 minutes. If you did not request this, ignore this message.')
+export async function sendEnrollmentMail(env, code, lang) {
+  await createMailer(env)(...mailText('binding', lang, code, 300))
 }
 
 export function createEmailEnrollment({ send = sendEnrollmentMail, now = Date.now } = {}) {
@@ -20,7 +21,7 @@ export function createEmailEnrollment({ send = sendEnrollmentMail, now = Date.no
   const bound = (req, revision) => entry && entry.revision === revision && entry.expires > now()
     && entry.cookie === req.headers.cookie && entry.origin === req.headers.origin && entry.ip === req.socket.remoteAddress
   return {
-    async start(req, revision, effective) {
+    async start(req, revision, effective, { lang } = {}) {
       if (sending || now() - lastSend < 60000) return { status: 429 }
       smtpOptions(effective)
       const code = String(randomInt(1000000)).padStart(6, '0')
@@ -30,7 +31,7 @@ export function createEmailEnrollment({ send = sendEnrollmentMail, now = Date.no
       sending = true
       lastSend = now()
       try {
-        await send(effective, code)
+        await send(effective, code, mailLanguage(lang ?? req.headers['accept-language']))
         entry = { id, digest, revision, fingerprint: fingerprint(effective), cookie: req.headers.cookie, ip: req.socket.remoteAddress, origin: req.headers.origin, expires: now() + 300000, attempts: 0 }
         return { status: 200, id, expiresIn: 300 }
       } finally { sending = false }

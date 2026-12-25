@@ -23,6 +23,11 @@ const messages = {
   'state-changed': ['Cloudflare 验证状态已变化，请重新验证。', 'Cloudflare verification state changed. Verify again.']
 }
 
+// The codes for which Cloudflare documents that Turnstile tries again by
+// itself. A wrong site key or hostname and a wrong clock stay as they are;
+// for a code that is not documented the visitor decides.
+export const turnstileRetries = value => /^(?:1106[02]0|200500|[36]00\d{3})$/.test(String(value))
+
 export function turnstileSdkError(value) {
   const code = typeof value === 'string' || typeof value === 'number' ? String(value) : ''
   if (!/^\d{6}$/.test(code)) return 'turnstile-widget-error'

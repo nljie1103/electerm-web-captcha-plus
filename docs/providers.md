@@ -163,11 +163,23 @@ Challenges and receipts are bound to the origin (scheme, hostname, port) and the
 
 The automated tests use simulated vendor answers. They cover the rules above, not a vendor account: the allowlist in the vendor's console, what its SDK really reports on another domain, and the account itself can only be checked with your own keys on your own domain.
 
+## What ends when
+
+Three clocks are easy to confuse. The first two belong to the vendor, the third to this server.
+
+| | What it is | Who decides |
+| --- | --- | --- |
+| Challenge | how long a widget waits for the visitor | the vendor; the widget renews itself or says so |
+| Token | how long the vendor accepts the result: 2 minutes for reCAPTCHA and hCaptcha, 5 for Turnstile | the vendor; this server sends it at once and only once |
+| Verification | how long the accepted result counts for the sign-in | `CAPTCHA_VALIDITY_SECONDS`, 120 seconds by default, the same for every provider |
+
+Tencent's widget never shows that its result got old, which made it look valid for longer than the others; the login page now shows this server's clock for every provider ([CAPTCHA validity and retry](install.md#captcha-validity-and-retry)).
+
 ## Configure and test in CAPTCHA Plus
 
 1. Configure CAPTCHA_SETTINGS_DIR as a private persistent host directory, enable host authentication, sign in and open /captcha-settings/ (include BASE_PATH if set).
 2. Enter provider fields in the corresponding expandable panel. Saved secrets are not returned to the browser; leave blank to keep or explicitly clear them.
-3. Check configuration validates required fields and formats, not a real vendor response. The authenticated settings page does not yet run live vendor challenges.
+3. Check configuration validates required fields and formats, not a real vendor response. Save, then use **Test saved CAPTCHA**: a commercial provider opens in a test window on the same domain, and the console shows which stage passed ([The security console](install.md#the-security-console)).
 4. In an isolated test instance, select one provider, save. Verify real HTTPS login, invalid/expired/replayed proofs, and normal session creation before enabling it in production.
 5. Back up settings.sqlite and settings.key as a unit while stopped, keep host recovery access, then configure the production instance. All selected providers are mandatory. Saving takes effect immediately for new logins.
 

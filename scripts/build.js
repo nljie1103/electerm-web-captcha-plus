@@ -3,7 +3,9 @@
 //   client/            the login page's files, each named by its content hash
 //                      and with .br and .gz copies: form-*.js, altcha-*.js,
 //                      other chunks, and frame-*.html (the Tianai widget)
-//   settings/native.js, settings/isolated-test.js   the security console
+//   settings/native.js, settings/isolated-test.js   the security console (its
+//     pages and its test window; installers since v0.8 look for these names
+//     in any release they build, so neither may be renamed)
 // login/client-files.js serves client/ and settings/routes/pages.js the rest.
 import { createHash } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -30,7 +32,7 @@ mkdirSync(client)
 await Promise.all([
   build({ ...common, entryPoints: [{ in: 'ui/entry.js', out: 'form' }], outdir: root, splitting: true, format: 'esm', chunkNames: 'client/[name]-[hash]' }),
   build({ ...common, entryPoints: ['settings/native-entry.jsx'], outfile: 'settings/native.js', format: 'esm', define: production }),
-  build({ ...common, entryPoints: ['settings/isolated-test-entry.jsx'], outfile: 'settings/isolated-test.js', format: 'iife', define: production })
+  build({ ...common, entryPoints: ['settings/test-window.jsx'], outfile: 'settings/isolated-test.js', format: 'iife', define: production })
 ])
 const frame = frameDocument(join(root, 'assets/tianai/tac'))
 writeFileSync(join(client, 'frame-' + createHash('sha256').update(frame).digest('hex').slice(0, 16) + '.html'), frame)

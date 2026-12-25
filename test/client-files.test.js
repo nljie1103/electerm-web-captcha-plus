@@ -2,7 +2,7 @@
 // a fixed list, and nothing that belongs to a visitor.
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -33,6 +33,12 @@ before(async () => {
   await once(server, 'listening')
 })
 after(() => server.close())
+
+test('a built release has the files by which installers since v0.8 recognize it', () => {
+  // scripts/manager/deploy.py, also in the copy of an earlier release that
+  // installs this one or that this one rolls back to.
+  for (const name of ['form.js', 'settings/native.js', 'settings/isolated-test.js']) assert.ok(existsSync(new URL('../' + name, import.meta.url)), name)
+})
 
 test('every built file is immutable, typed and identical in every encoding', async () => {
   for (const name of built.files.keys()) {

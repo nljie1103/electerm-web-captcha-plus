@@ -155,19 +155,23 @@ test('a single configured provider is replaced by one fallback slot under its ow
   const { mfa, settle } = setup({ types: 'turnstile', probes: { turnstile: { result: 'unavailable' } } })
   await settle()
   const { out } = await call(mfa, { browser: true })
-  assert.deepEqual([out.type, out.fallback, out.original, out.answerKey], ['image', true, 'turnstile', 'turnstile'])
+  // One part, as for several (v0.15.0): it expires and is repeated alone.
+  assert.equal(out.challenges.length, 1)
+  const [slot] = out.challenges
+  assert.deepEqual([slot.type, slot.fallback, slot.original, slot.answerKey, out.fallback], ['image', true, 'turnstile', 'turnstile', true])
   const now = Date.now()
   // The slot name stays the configured provider's; another name is refused.
-  assert.equal((await verify(mfa, { captchaId: out.id, part: 'image', proof: 'NAAC3' }, browser, now)).status, 409)
-  const ok = await verify(mfa, { captchaId: out.id, part: 'turnstile', proof: 'naac3' }, browser, now)
+  assert.equal((await verify(mfa, { captchaId: out.id, part: 'image', partId: slot.id, proof: 'NAAC3' }, browser, now)).status, 409)
+  const ok = await verify(mfa, { captchaId: out.id, part: 'turnstile', partId: slot.id, proof: 'naac3' }, browser, now)
   assert.equal(ok.status, 200)
   assert.equal(typeof ok.receipt, 'string')
-  // A token for the original widget cannot answer the replaced slot (a
-  // single, non-independent challenge is discarded on any failure).
+  // A token for the original widget cannot answer the replaced slot, and a
+  // slot that failed once takes no further answer, not even the right one.
   const second = await call(mfa, { browser: true })
   assert.equal(second.out.fallback, true)
-  assert.equal((await verify(mfa, { captchaId: second.out.id, part: 'turnstile', proof: { token: 'turnstile-good' } }, browser, now)).status, 401)
-  assert.equal((await verify(mfa, { captchaId: second.out.id, part: 'turnstile', proof: 'NAAC4' }, browser, now)).status, 401)
+  const partId = second.out.challenges[0].id
+  assert.equal((await verify(mfa, { captchaId: second.out.id, part: 'turnstile', partId, proof: { token: 'turnstile-good' } }, browser, now)).status, 422)
+  assert.equal((await verify(mfa, { captchaId: second.out.id, part: 'turnstile', partId, proof: 'NAAC4' }, browser, now)).status, 422)
 })
 
 test('failover off, unknown, sleeping, starting, degraded, rate limited or misconfigured: no replacement', async () => {

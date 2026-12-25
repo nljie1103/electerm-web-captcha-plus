@@ -2,6 +2,7 @@
 
 import importlib.util
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -290,13 +291,27 @@ class Published(unittest.TestCase):
 
 
 class Workflow(unittest.TestCase):
-    def test_tag_workflow_cannot_publish(self):
-        """The tag workflow validates only; the owner publishes (AGENTS.md)."""
+    def test_the_tag_workflow_publishes_only_what_it_verified(self):
+        """Verification has a read-only token; publishing needs its success (AGENTS.md)."""
         text = (ROOT / '.github' / 'workflows' / 'release.yml').read_text()
-        self.assertNotIn('gh release create', text)
-        self.assertNotIn('contents: write', text)
-        self.assertIn('--require-checks', text)
-        self.assertIn('--require-private', text)
+        head, publish = text.split('\n  publish:\n')
+        self.assertNotIn('write', head.split('\njobs:\n')[1])
+        self.assertIn('--require-checks', head)
+        self.assertIn('--require-private', head)
+        self.assertIn('\n    needs: verify\n', publish)
+        self.assertIn('VERIFIED_TAG: ${{ needs.verify.outputs.tag-object }}', publish)
+        self.assertEqual(re.findall(r'(\S+): write', publish), ['contents'])
+        for word in ('if:', 'continue-on-error', 'gh release create', 'secrets.'):
+            self.assertNotIn(word, publish)
+        # The repository's own token only: no key and no account of the owner.
+        self.assertEqual(set(re.findall(r'secrets\.(\w+)', text)), {'PRIVACY_SCAN_KEY'})
+
+    def test_a_release_needs_no_machine_after_the_tag(self):
+        start = (ROOT / 'tools' / 'start-release.sh').read_text()
+        for word in ('gh run watch', 'publish-release', 'draft=false', '--force', '--no-verify'):
+            self.assertNotIn(word, start)
+        self.assertLess(start.index('gh release create'), start.index('push "refs/tags/$TAG"'))
+        self.assertIn('--draft', start)
 
     def test_branches_are_checked_after_every_deletion(self):
         text = (ROOT / '.github' / 'workflows' / 'branches.yml').read_text()
@@ -307,8 +322,11 @@ class Workflow(unittest.TestCase):
         self.assertNotIn('write', text)
 
     def test_publication_cleans_up_only_what_the_tag_contains(self):
-        publish = (ROOT / 'tools' / 'publish-release.sh').read_text()
-        self.assertIn('tools/clean-release-branches.sh "$TAG"', publish)
+        workflow = (ROOT / '.github' / 'workflows' / 'release.yml').read_text()
+        self.assertLess(
+            workflow.index('tools/publish-release.py "$TAG"'),
+            workflow.index('tools/clean-release-branches.sh "$TAG"'),
+        )
         clean = (ROOT / 'tools' / 'clean-release-branches.sh').read_text()
         self.assertIn('^{tree}', clean)
         self.assertIn('check-release.py --branches', clean)

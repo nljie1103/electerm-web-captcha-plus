@@ -4,6 +4,7 @@ import { createRouteContext } from './routes/context.js'
 import { mountPages } from './routes/pages.js'
 import { mountPolicy } from './routes/policy.js'
 import { mountReveal } from './routes/reveal.js'
+import { mountSession } from './routes/session.js'
 import { mountTests } from './routes/tests.js'
 import { mountUpdates } from './routes/updates.js'
 
@@ -14,6 +15,7 @@ export function mountSettings(app, requireSession, bootstrap, runtime, options =
   if (!['1', 'true'].includes(process.env.ENABLE_AUTH) || process.env.SERVER_PASS !== bootstrap.SERVER_PASS) throw new Error('Managed settings require matching host authentication')
   const ctx = createRouteContext(requireSession, bootstrap, runtime, options)
   mountPages(app, ctx)
+  mountSession(app, ctx)
   mountPolicy(app, ctx)
   mountUpdates(app, ctx)
   mountReveal(app, ctx)

@@ -147,6 +147,25 @@
 }
 .plus-captcha-group .plus-native-captcha-widget {
   max-width: 100%;
+  /* The height of the vendors' checkboxes: nothing jumps when they appear. */
+  min-height: 65px;
+}
+.plus-captcha-group .plus-captcha-note {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text);
+  opacity: 0.85;
+}
+.plus-captcha-group .plus-captcha-expired {
+  color: var(--warn, #d48806);
+  opacity: 1;
+}
+.plus-captcha-group .plus-captcha-remaining {
+  opacity: 0.75;
+}
+.plus-captcha-group .plus-character-refresh {
+  padding: 0;
+  height: auto;
 }
 .plus-captcha-group .plus-native-turnstile .plus-native-captcha-widget {
   width: 100%;
@@ -169,32 +188,6 @@
 .plus-captcha-group .plus-captcha-refresh {
   align-self: center;
   padding: 0;
-}
-.plus-captcha-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 2147483000;
-  background: rgba(0,0,0,0.35);
-}
-.plus-captcha-overlay > iframe {
-  display: block;
-  width: 100%;
-  height: 100%;
-  border: 0;
-  background: transparent;
-}
-.plus-captcha-overlay .plus-captcha-close {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-}
-.plus-captcha-overlay .plus-captcha-loading {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  color: #fff;
-  pointer-events: none;
 }
 @media (max-width: 360px) {
   .plus-captcha-group .plus-tianai-inline {
@@ -220,24 +213,6 @@
 .plus-tencent-native .plus-tencent-embed {
   width: 100%;
   max-width: 360px;
-}
-.plus-captcha-group .plus-captcha-status {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 52px;
-  width: 100%;
-  max-width: 330px;
-  border: 1px solid var(--main-light);
-  border-radius: 4px;
-  padding: 8px 10px;
-  box-sizing: border-box;
-}
-.plus-captcha-group .plus-captcha-status small {
-  margin-left: auto;
-  font-size: 10px;
-  color: var(--text);
-  opacity: 0.75;
 }
 .plus-geetest-native {
   max-width: 100%;
@@ -266,14 +241,6 @@
 }
 .plus-native-hcaptcha .plus-native-captcha-widget iframe {
   color-scheme: normal;
-}
-.plus-captcha-part-error {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  font-size: 13px;
 }
 .login-page[data-theme='dark'] .plus-native-hcaptcha .plus-native-captcha-widget iframe {
   clip-path: inset(1px round 3px);
@@ -375,13 +342,4 @@
   --altcha-max-width: 330px;
   --altcha-border-radius: 6px;
   --altcha-padding: 12px;
-}
-.plus-isolated-test-widget {
-  width: 100%;
-}
-.plus-isolated-test-widget > iframe {
-  width: 100%;
-  min-height: 480px;
-  border: 0;
-  background: transparent;
 }

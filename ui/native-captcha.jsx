@@ -1,78 +1,79 @@
 import React from './host.js'
-import { useEffect, useRef, useState } from './host.js'
-import { Button } from './host.js'
-import { turnstileSdkError } from './turnstile-errors.js'
+import { useEffect, useRef } from './host.js'
+import { turnstileRetries, turnstileSdkError } from './turnstile-errors.js'
 import { loadSdk } from './sdk-loader.js'
-import CaptchaStatus from './captcha-status.jsx'
 
-// Turnstile, hCaptcha and reCAPTCHA. These three SDKs previously ran in a
-// same-origin iframe (not a security boundary). Mount the vendor widgets in
-// the real document so their challenge overlays are not clipped by an
-// iframe. No server secrets are passed.
-export default function NativeCaptcha({ challenge, lang, mode, disabled, onProof, onError, onReset, onRefresh, refreshLabel }) {
+// Turnstile retries by itself after most errors. This many in a row, and the
+// visitor is told instead of watching it try.
+const maxNativeErrors = 3
+// hCaptcha reports these through its error callback although the checkbox
+// is there again and only has to be clicked.
+const hcaptchaUsable = ['challenge-closed', 'challenge-expired']
+
+// Turnstile, hCaptcha and reCAPTCHA, in the page itself so that their
+// challenge overlays are not clipped by a frame. The vendor's widget shows
+// its own loading, waiting and success states; this component adds none. It
+// reports what the vendor's callbacks say, exactly once per challenge, and
+// nothing after it was replaced. No server secrets are passed.
+//
+// Every challenge gets a new widget in a new element: the documented way to
+// start over with any of the three, and the only one that leaves no callback
+// of the previous challenge behind (Google keeps a registration per element
+// for the life of the document).
+export default function NativeCaptcha({ challenge, lang, mode, disabled, onProof, onError, onReady, onExpired }) {
   const root = useRef(null)
   const callbacks = useRef({})
-  callbacks.current = { onProof, onError, onReset }
-  const [state, setState] = useState('loading')
+  callbacks.current = { onProof, onError, onReady, onExpired }
   useEffect(() => {
     let disposed = false
     let failed = false
-    let api
     let delivered = false
+    let errors = 0
+    let api
     let widget
     const parent = root.current
-    // Google retains widget registrations for the lifetime of a document.
-    // Each render gets a genuinely new element, never a previously used host.
     const host = document.createElement('div')
     parent?.appendChild(host)
     const provider = challenge.type
+    const remove = () => {
+      if (widget === undefined || widget === null) return
+      try {
+        if (typeof api.remove === 'function') api.remove(widget)
+        else api.reset(widget)
+      } catch { /* Already removed. */ }
+      widget = undefined
+    }
     const fail = (code) => {
       if (disposed || failed || delivered) return
       failed = true
-      setState('failed')
-      callbacks.current.onError(typeof code === 'string' && code.startsWith('sdk-')
-        ? code
-        : provider === 'recaptcha'
-          ? 'recaptcha-widget-error'
-          : typeof code === 'string' ? code : undefined)
+      callbacks.current.onError(code)
       // Defer cleanup until render has returned its widget ID (some SDKs
       // invoke an error callback synchronously during render).
       queueMicrotask(() => {
-        if (disposed || widget === undefined || widget === null) return
-        try {
-          if (typeof api.remove === 'function') api.remove(widget)
-          else api.reset(widget)
-        } catch { /* Already removed. */ }
-        widget = undefined
-        host?.replaceChildren()
+        if (disposed) return
+        remove()
+        host.replaceChildren()
       })
     }
+    // The vendor's token ends by the vendor's own clock. It was handed over
+    // at once, so this only matters for what the widget shows from now on.
     const expired = () => {
-      if (disposed || failed || delivered) return
-      if (challenge.waiting && widget != null && typeof api.reset === 'function') {
-        try {
-          api.reset(widget)
-          return
-        } catch { /* report failure below */ }
-      }
-      fail(provider === 'turnstile' ? 'turnstile-expired' : undefined)
+      if (!disposed && delivered) callbacks.current.onExpired?.()
     }
     const proof = (token) => {
       if (disposed || failed || delivered) return
-      if (typeof token !== 'string' || !token) return fail()
+      if (typeof token !== 'string' || !token) return fail('widget-error')
       delivered = true
       callbacks.current.onProof({ token })
     }
-    callbacks.current.onReset()
-    setState('loading')
     loadSdk(provider, { lang }).then((instance) => {
-      if (disposed || !host) return
+      if (disposed) return
       api = instance
+      const compact = (parent?.parentElement?.clientWidth || 330) < 310
       const options = {
         'sitekey': challenge.sitekey,
         'theme': mode === 'dark' ? 'dark' : 'light',
         'callback': proof,
-        'error-callback': fail,
         'expired-callback': expired
       }
       if (provider === 'turnstile') {
@@ -81,49 +82,47 @@ export default function NativeCaptcha({ challenge, lang, mode, disabled, onProof
           'cData': challenge.cdata,
           'language': lang === 'zh' ? 'zh-cn' : 'en',
           'size': 'flexible',
-          'retry': 'never',
+          // retry, refresh-expired and refresh-timeout stay on their
+          // defaults: Turnstile repeats and refreshes itself.
           'error-callback': (code) => {
-            fail(turnstileSdkError(code))
+            errors++
+            if (!turnstileRetries(code) || errors >= maxNativeErrors) fail(turnstileSdkError(code))
             return true
           },
-          'timeout-callback': () => fail('turnstile-timeout'),
           'unsupported-callback': () => fail('turnstile-unsupported')
         })
       }
       if (provider === 'hcaptcha') {
         Object.assign(options, {
           'hl': lang === 'zh' ? 'zh-CN' : 'en',
-          'size': (parent?.parentElement?.clientWidth || 330) < 310 ? 'compact' : 'normal',
-          'chalexpired-callback': fail
+          'size': compact ? 'compact' : 'normal',
+          'error-callback': (code) => {
+            if (hcaptchaUsable.includes(code)) return
+            fail(code === 'network-error' ? 'captcha-unavailable' : code === 'rate-limited' ? 'captcha-rate-limited' : 'widget-error')
+          }
         })
       }
       if (provider === 'recaptcha') {
         Object.assign(options, {
-          size: (parent?.parentElement?.clientWidth || 330) < 310 ? 'compact' : 'normal'
+          'size': compact ? 'compact' : 'normal',
+          'error-callback': () => fail('recaptcha-widget-error')
         })
       }
-      setState('ready')
       widget = api.render(host, options)
-    }).catch(error => fail(['sdk-timeout', 'sdk-unavailable'].includes(error.message)
-      ? (provider === 'turnstile' ? 'turnstile-' + error.message : error.message)
-      : provider === 'turnstile' ? 'turnstile-widget-error' : undefined))
+      if (!failed) callbacks.current.onReady?.()
+    }).catch((error) => {
+      const code = ['sdk-timeout', 'sdk-unavailable'].includes(error.message) ? error.message : 'widget-error'
+      fail(provider === 'turnstile' ? 'turnstile-' + code : provider === 'recaptcha' && code === 'widget-error' ? 'recaptcha-widget-error' : code)
+    })
     return () => {
       disposed = true
-      if (widget !== undefined && widget !== null) {
-        try {
-          if (typeof api.remove === 'function') api.remove(widget)
-          else api.reset(widget)
-        } catch { /* SDK already disposed. */ }
-      }
+      remove()
       host.remove()
     }
   }, [challenge, lang, mode])
   return (
     <div className={'plus-native-captcha plus-native-' + challenge.type} inert={disabled ? true : undefined}>
-      <div ref={root} hidden={state === 'failed'} className="plus-native-captcha-widget" />
-      {/* Below the widget, so its removal never moves the widget. */}
-      {state === 'loading' && <CaptchaStatus type={challenge.type} lang={lang} state="loading" />}
-      {state === 'failed' && <div className="plus-captcha-retry"><Button size="small" disabled={disabled} onClick={onRefresh}>{refreshLabel}</Button></div>}
+      <div ref={root} className="plus-native-captcha-widget" />
     </div>
   )
 }

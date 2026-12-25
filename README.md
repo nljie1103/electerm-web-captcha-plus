@@ -7,7 +7,7 @@
 面向自托管 Electerm Web 的部署管理员，
 在保留官方终端与登录界面的同时，按需增加验证码、二次验证和访问防护。
 
-[![Version](https://img.shields.io/badge/version-v0.14.2-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.14.2)
+[![Version](https://img.shields.io/badge/version-v0.15.0-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.15.0)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -23,12 +23,12 @@
 
 | 功能 | 说明 |
 |:---|:---|
-| 🧩 **多种验证码** | 支持本地字符、ALTCHA、内置天爱（宝塔管理目录之外）及商业验证码，多选时全部通过 |
+| 🧩 **多种验证码** | 支持本地字符、ALTCHA、内置天爱（宝塔管理目录之外）及商业验证码，多选时全部通过；每项有独立状态与重试，统一且可配置的验证有效期（默认 120 秒） |
 | 🩺 **可用性** | 后台健康监测、天爱自动恢复与空闲休眠；可选的按验证项备用字符验证码（默认关闭，其他验证项仍须全部通过） |
 | 🔐 **二次验证** | 邮箱 OTP、TOTP 身份验证器，可选择全部通过或二选一，支持一次性恢复码 |
 | 🌐 **访问防护** | 可信 IP 来源、Nginx 后台一键修复（源码与 Docker）、白名单、单 IP 临时封禁与全局暂停登录 |
 | 🚦 **限流与资源保护** | 按 IP、IPv6 前缀、会话、账号与全局的每秒/每分钟限制，并发与有界队列，按验证码服务商的资源预算，强制上限不可关闭，控制台实时状态（[说明](docs/rate-limiting.zh-CN.md)） |
-| ⚙️ **可视化管理** | 中英文安全控制台、统一保存、独立验证测试、隐藏字段按需查看 |
+| ⚙️ **可视化管理** | 只能在真实的 Electerm 登录会话中使用，每个会话验证一次密码（可选，默认开启），修改配置不再反复输入；中英文界面、分阶段验证码测试，邮件服务器、测试邮件与邮箱二次验证相互独立 |
 | 💾 **持久化配置** | 加密保存密钥、安全审计、配置恢复及 TOTP 防重放 |
 | 🔄 **在线更新** | 正式版检查、独立宿主更新服务（Docker 主机为权限受限的 root 宿主代理）及手动安装回退 |
 | 🛡️ **持久保护** | 默认保持注册：Docker 写入部署自己的 Compose 文件（面板重建、更新镜像后仍在），源码部署每次启动前检查；宿主不再执行验证时拒绝启动，绝不只凭密码登录 |
@@ -77,7 +77,7 @@
 确认信任本项目的 [安装脚本](bootstrap.sh) 后，在服务器终端复制以下一条命令（需要 curl）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.2/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.15.0/bootstrap.sh | bash
 ```
 
 自动下载固定版本并进入管理菜单：先只读检测常见宿主路径、官方 Compose 项目与容器（唯一匹配时直接选中），显示部署、版本、服务、组件与授权状态。每次更改都先显示一份完整计划，**只确认一次**；确认前不做任何更改：
@@ -148,8 +148,9 @@ node scripts/manage-host.js install /opt/electerm-web
 
 扩展配置目录默认是 `DB_PATH/captcha-plus`，可通过 `CAPTCHA_SETTINGS_DIR` 指定其他绝对私有路径（宿主进程可写、权限 0700，不得位于静态资源目录）。升级前会自动备份其中的设置；另请自行备份宿主数据。标准卸载保留原宿主及扩展数据，但不再提供额外登录保护。配置库与 Plus 独立，不自动迁移。
 
-- 常规配置接口不返回密钥原值；查看单个隐藏字段必须重新验证管理员密码，并记录不含原值的审计。30 秒、切换栏目或窗口失焦时自动隐藏，剪贴板不会自动清空。
-- 商业验证码测试在无同源权限的独立沙箱中加载供应商 SDK，后台编辑及保存无需刷新。验证码由服务端核验，不能用测试密钥保护生产服务。
+- 常规配置接口不返回密钥原值；查看单个隐藏字段需在当前会话中验证过一次管理员密码，并记录不含原值的审计。30 秒、切换栏目或窗口失焦时自动隐藏，剪贴板不会自动清空。
+- 安全控制台的每个请求都要求管理员的真实登录会话；进入时的密码步骤可以关闭，登录会话要求不能关闭（见[说明](docs/install.zh-CN.md#安全控制台)）。
+- 商业验证码测试在独立窗口中加载供应商 SDK，该窗口只能访问测试本身，不能访问控制台的其他内容。验证码由服务端核验，不能用测试密钥保护生产服务。
 - 反向代理部署未配置可信 IP 来源时，所有访客共用代理地址的按 IP 限额（例如验证码签发，可在“限流与资源保护”中调整）；完成 IP 修复后按真实访客地址分别计算。
 - 反向代理之后，官方宿主自带的登录退避把所有访客都算作代理地址，白名单管理员也不例外；扩展无法通过扩展接口改变这一点，应对方法见 [已知限制](docs/install.zh-CN.md#已知限制代理之后的宿主登录退避)。
 - 当前不保证多实例部署；会话撤销与白名单会话持续 IP 校验需要宿主支持，详见 [可能的宿主能力](docs/host-extension-api.md)。
@@ -205,7 +206,7 @@ npm ci --prefix tools/lint && npm run lint
 
 ## 🗺️ 路线图
 
-统一限流与资源保护已在 v0.12.0 发布，见[限流与资源保护](docs/rate-limiting.zh-CN.md)；v0.13.0 是一次质量版本，修复了登录路径上的安全与性能问题并清理了仓库；v0.14.0 加快了验证码加载，并在安装与更新前校验发布签名，见[性能说明](docs/performance.zh-CN.md)与[发布签名](docs/install.zh-CN.md#发布签名)；v0.14.1 修复了反向代理真实 IP 识别、支持 `docker run` 容器，并明确了商业验证码的[登录域名规则](docs/providers.zh-CN.md#登录域名与多域名)；v0.14.2 重整了管理菜单，使在线更新与 Nginx 修复授权相互独立，并增加了完整的备份、恢复与卸载。后续计划见[路线图](docs/roadmap.zh-CN.md)。
+统一限流与资源保护已在 v0.12.0 发布，见[限流与资源保护](docs/rate-limiting.zh-CN.md)；v0.13.0 是一次质量版本，修复了登录路径上的安全与性能问题并清理了仓库；v0.14.0 加快了验证码加载，并在安装与更新前校验发布签名，见[性能说明](docs/performance.zh-CN.md)与[发布签名](docs/install.zh-CN.md#发布签名)；v0.14.1 修复了反向代理真实 IP 识别、支持 `docker run` 容器，并明确了商业验证码的[登录域名规则](docs/providers.zh-CN.md#登录域名与多域名)；v0.14.2 重整了管理菜单，使在线更新与 Nginx 修复授权相互独立，并增加了完整的备份、恢复与卸载；v0.15.0 让每项验证码独立计时与重试，修复了控制台中的商业验证码测试，并以每个会话一次的密码验证取代每次修改时的重复输入。后续计划见[路线图](docs/roadmap.zh-CN.md)。
 
 ---
 

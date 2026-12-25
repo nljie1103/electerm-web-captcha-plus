@@ -159,6 +159,18 @@ fallback renderer chosen later is admitted against the same budgets.
 Verification of Tianai and of each commercial provider has its own budget, so
 one provider cannot use another's quota.
 
+A part that is done again after it expired or failed spends the regeneration
+limits. Where it needs local work (an image, a slider, ALTCHA, Tianai or a
+fallback) it is an issuance as well. A commercial widget costs this server
+nothing to show again, so it does not use up the allowance for new pages: a
+visitor whose five commercial CAPTCHAs expired together can do all of them
+again.
+
+The security console has limits of its own that no setting changes: five
+wrong passwords in five minutes per session and twenty a minute in total, ten
+code checks and sixty changes a minute, one test message in 15 seconds and
+ten an hour.
+
 The console warns when a valid policy cannot serve one sign-in with the
 selected CAPTCHAs (for example a rendering budget below the weights of the
 selected parts, or fewer verifications a second than parts).

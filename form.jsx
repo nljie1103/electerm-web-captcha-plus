@@ -34,6 +34,7 @@ export function createForm(host, early = null) {
     const pendingPassword = useRef('')
     const retryAfter = useRef(1)
     const captchaConsumed = useRef(false)
+    const refusedCaptcha = useRef(null)
     useEffect(() => {
       const node = document.createElement('style')
       node.textContent = styles
@@ -53,6 +54,12 @@ export function createForm(host, early = null) {
           if (status === 429) {
             retryAfter.current = Math.max(1, Math.min(86400, seconds || 1))
             return 'tooManyAttempts'
+          }
+          // Not the password: a CAPTCHA expired on the way, or the server no
+          // longer knows this challenge.
+          if (status === 401 && ['captcha-expired', 'captcha-required'].includes(detail?.error)) {
+            refusedCaptcha.current = detail
+            return 'incorrectCaptcha'
           }
           if (status === 401) return detail?.error === 'mfa-expired' ? 'mfaExpired' : body.challengeId ? 'incorrectMfa' : 'incorrectPassword'
           if (status === 503) {
@@ -97,7 +104,7 @@ export function createForm(host, early = null) {
     const mfaDeadline = useRef(0)
 
     const t = loginText(lang)
-    const captchaProgress = useCaptchaVerification(captcha, captchaAnswer, setCaptchaAnswer, () => {}, () => refreshCaptcha(true), url)
+    const captchaProgress = useCaptchaVerification(captcha, captchaAnswer, setCaptchaAnswer, () => anotherChallenge(), url)
     const canRefresh = canRefreshVerification({ loading: captchaLoading, busy: logining, retryAt, retrySeconds, loadFailed: captchaLoadFailed, failed: captchaProgress.failed, challenge: captcha })
     useEffect(() => {
       const tick = () => setRetrySeconds(Math.max(0, Math.ceil((retryAt - Date.now()) / 1000)))
@@ -147,6 +154,13 @@ export function createForm(host, early = null) {
       }
     }
 
+    // The server no longer knows the challenge on show. During a cooldown the
+    // new one follows as soon as it may be asked for.
+    const anotherChallenge = () => {
+      if (Date.now() < retryAt) refreshAfterCooldown.current = true
+      else refreshCaptcha(true)
+    }
+
     useEffect(() => {
       refreshCaptcha(true)
     }, [])
@@ -167,8 +181,7 @@ export function createForm(host, early = null) {
       setEmailCode('')
       setTotpCode('')
       setError(expired === true ? 'mfaExpired' : '')
-      if (Date.now() < retryAt) refreshAfterCooldown.current = true
-      else refreshCaptcha(true)
+      anotherChallenge()
     }
 
     useEffect(() => {
@@ -239,7 +252,11 @@ export function createForm(host, early = null) {
             setEmailCode('')
             setTotpCode('')
           }
-          if (!pending && ['incorrectPassword', 'incorrectCaptcha'].includes(result)) {
+          if (!pending && result === 'incorrectCaptcha') {
+            // Only what expired is repeated, as long as the server still has
+            // the other parts.
+            if (!captchaProgress.refused?.(refusedCaptcha.current)) await refreshCaptcha(true)
+          } else if (!pending && result === 'incorrectPassword') {
           // The verified challenge was consumed (or is invalid). Request one
           // replacement immediately, subject to the existing server limits.
             await refreshCaptcha(true)
@@ -338,10 +355,6 @@ export function createForm(host, early = null) {
                     setAnswers={setCaptchaAnswer}
                     lang={lang}
                     mode={mode}
-                    onError={(code) => {
-                      setCaptchaLoadFailed(true)
-                      setCaptchaError(captchaErrorText(code, lang) ? code : 'captchaUnavailable')
-                    }}
                     onRefresh={() => refreshCaptcha()}
                     disabled={captchaLoading || logining}
                     labels={t}

@@ -5,9 +5,11 @@ import { randomInt } from 'node:crypto'
 import { parseMfaMode } from '../captcha/tianai-policy.js'
 import { bound, clean, equal, flag, maxEntries, minute, token } from './shared.js'
 import { logFailure } from '../failure-log.js'
+import { mailLanguage, mailText } from './mail-text.js'
 import { createMailer, smtpOptions } from './smtp.js'
 import { createTotp } from './totp.js'
 import { createProtection } from '../limits/engine.js'
+import { securityFields } from '../settings/schema.js'
 
 export function parseSecondFactorPolicy(env) {
   const email = flag(env.ENABLE_EMAIL_2FA)
@@ -17,17 +19,31 @@ export function parseSecondFactorPolicy(env) {
   return { email, totp, mfaMode, alternativeMfa }
 }
 
+// A setting of settings/schema.js as a number. An environment value outside
+// its range stops the start, like any other invalid setting.
+function numberOf(env, key) {
+  const { default: fallback, range: [min, max] } = securityFields[key]
+  const value = env[key] === undefined || env[key] === '' ? fallback : String(env[key])
+  if (!/^[0-9]{1,4}$/.test(value) || +value < min || +value > max) throw new TypeError(key + ' must be a whole number from ' + min + ' to ' + max)
+  return +value
+}
+
 export function createSecondFactor(env, { email, totp, alternativeMfa }, { sendEmail, consumeRecoveryCode, consumeTotpStep, securityState = {}, clientKey = req => req.socket.remoteAddress } = {}) {
   // One engine per process (limits/engine.js), shared with the CAPTCHA.
   const limits = securityState.protection ??= createProtection({ env })
   const limitedBy = (res, refused, extra = {}) => res.set('Retry-After', String(refused.retryAfter)).status(refused.status).json({ error: refused.error, ...extra })
   const authenticator = totp ? createTotp(env.TOTP_SECRET) : null
+  const codeSeconds = numberOf(env, 'EMAIL_CODE_SECONDS')
+  const resendMs = numberOf(env, 'EMAIL_RESEND_SECONDS') * 1000
+  const maxAttempts = numberOf(env, 'MFA_MAX_ATTEMPTS')
+  // The second step lasts five minutes, or as long as an emailed code does.
+  const stepMs = Math.max(5 * minute, email ? codeSeconds * 1000 : 0)
   let mail = sendEmail
   if (email) {
     smtpOptions(env)
     if (!mail) {
       const send = createMailer(env)
-      mail = code => send('Electerm Web sign-in code', 'Your sign-in code: ' + code + '. It expires in 5 minutes.')
+      mail = (code, lang) => send(...mailText('signIn', lang, code, codeSeconds))
     }
   }
   const pending = new Map()
@@ -45,22 +61,24 @@ export function createSecondFactor(env, { email, totp, alternativeMfa }, { sendE
       ...(alternativeMfa ? { mode: 'any', emailSent: entry.emailSent === true } : {})
     })
   }
+  const cooldown = now => String(Math.max(1, Math.min(600, Math.ceil((securityState.lastMail + resendMs - now) / 1000))))
   async function sendAlternativeEmail(req, res, now) {
     if (!alternativeMfa || req.body?.mfaAction !== 'send-email') return res.sendStatus(400)
     const id = req.body?.challengeId
     const entry = pending.get(id)
     if (!bound(entry, req, now) || !entry.ready) return res.sendStatus(401)
     if (entry.emailSent) return pendingResponse(id, entry, res)
-    if (entry.sending || now - securityState.lastMail < minute) return res.set('Retry-After', '60').sendStatus(429)
+    if (entry.sending || now - securityState.lastMail < resendMs) return res.set('Retry-After', cooldown(now)).sendStatus(429)
     const allowed = limits.email({ ip: clientKey(req) })
     if (!allowed.ok) return limitedBy(res, allowed)
     entry.sending = true
     securityState.lastMail = now
     const code = String(randomInt(1000000)).padStart(6, '0')
     try {
-      await mail(code)
+      await mail(code, mailLanguage(req.headers['accept-language']))
       if (pending.get(id) !== entry || entry.expires <= Date.now()) return res.sendStatus(401)
       entry.code = code
+      entry.codeExpires = now + codeSeconds * 1000
       entry.emailSent = true
       return pendingResponse(id, entry, res)
     } catch (e) {
@@ -72,8 +90,8 @@ export function createSecondFactor(env, { email, totp, alternativeMfa }, { sendE
   }
   async function start(req, res, now) {
     clean(pending, now)
-    if (pending.size >= maxEntries || (email && !alternativeMfa && now - securityState.lastMail < minute)) {
-      res.set('Retry-After', '60').status(429).json({ error: 'mfa-rate-limited', captchaConsumed: true })
+    if (pending.size >= maxEntries || (email && !alternativeMfa && now - securityState.lastMail < resendMs)) {
+      res.set('Retry-After', pending.size >= maxEntries ? '60' : cooldown(now)).status(429).json({ error: 'mfa-rate-limited', captchaConsumed: true })
       return
     }
     if (email && !alternativeMfa) {
@@ -82,12 +100,12 @@ export function createSecondFactor(env, { email, totp, alternativeMfa }, { sendE
     }
     const id = token()
     const code = email && !alternativeMfa ? String(randomInt(1000000)).padStart(6, '0') : null
-    const entry = { ip: req.socket.remoteAddress, origin: req.headers.origin, expires: now + 5 * minute, code, attempts: 0, ready: !email || alternativeMfa }
+    const entry = { ip: req.socket.remoteAddress, origin: req.headers.origin, expires: now + stepMs, code, codeExpires: now + codeSeconds * 1000, attempts: 0, ready: !email || alternativeMfa }
     pending.set(id, entry)
     if (email && !alternativeMfa) {
       securityState.lastMail = now
       try {
-        await mail(code)
+        await mail(code, mailLanguage(req.headers['accept-language']))
         if (pending.get(id) !== entry || entry.expires <= Date.now()) {
           pending.delete(id)
           res.status(401).json({ error: 'mfa-expired' })
@@ -129,11 +147,11 @@ export function createSecondFactor(env, { email, totp, alternativeMfa }, { sendE
     // guessing as well as the per-IP and per-challenge limits.
     if (securityState.verificationFailures >= 20) return false
     securityState.verificationFailures++
-    if (++entry.attempts >= 5) pending.delete(id)
+    if (++entry.attempts >= maxAttempts) pending.delete(id)
     const method = req.body?.mfaMethod
     if (alternativeMfa && !['email', 'totp'].includes(method)) return false
     if (email && (!alternativeMfa || method === 'email')
-      && (typeof entry.code !== 'string' || (alternativeMfa && !entry.emailSent) || !equal(entry.code, req.body?.emailCode))) return false
+      && (typeof entry.code !== 'string' || entry.codeExpires <= now || (alternativeMfa && !entry.emailSent) || !equal(entry.code, req.body?.emailCode))) return false
     if (totp && (!alternativeMfa || method === 'totp')) {
       const code = req.body?.totpCode
       if (typeof code !== 'string') return false

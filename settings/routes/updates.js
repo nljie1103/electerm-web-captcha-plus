@@ -1,11 +1,13 @@
 // Online update and proxy repair requests, handed to the host update agent.
+// They start work outside this process: besides the authorization the host
+// gave its agent, they need the password once in this session (elevated).
 import { route } from './context.js'
 import { logFailure } from '../../failure-log.js'
 import { currentVersion } from '../updates.js'
 
 export function mountUpdates(app, ctx) {
-  const { checkRelease, err, proofLimit, protect, reauthorize, runtime, updateQueue } = ctx
-  app.get(route + '/api/update', ...protect, async (_req, res) => {
+  const { change, checkRelease, elevated, err, manage, proofLimit, runtime, updateQueue } = ctx
+  app.get(route + '/api/update', ...manage, async (_req, res) => {
     try {
       res.json({ ...await checkRelease(), agent: updateQueue.status() })
     } catch (e) {
@@ -13,8 +15,8 @@ export function mountUpdates(app, ctx) {
       res.status(503).json({ error: 'release-unavailable', currentVersion })
     }
   })
-  app.get(route + '/api/update/status', ...protect, (_req, res) => res.json(updateQueue.status()))
-  app.post(route + '/api/update/start', ...protect, reauthorize, proofLimit, async (req, res) => {
+  app.get(route + '/api/update/status', ...manage, (_req, res) => res.json(updateQueue.status()))
+  app.post(route + '/api/update/start', ...change, elevated, proofLimit, async (req, res) => {
     if (req.body.backupConfirmed !== true) return err(res, 400, 'backup-required')
     try {
       const release = await checkRelease()
@@ -25,8 +27,8 @@ export function mountUpdates(app, ctx) {
       return err(res, 503, 'update-unavailable-or-busy')
     }
   })
-  app.post(route + '/api/proxy-repair/start', ...protect, reauthorize, proofLimit, (req, res) => {
-    if (Object.keys(req.body).sort().join(',') !== 'backupConfirmed,directProxyConfirmed,password' || req.body.backupConfirmed !== true || req.body.directProxyConfirmed !== true) return err(res, 400, 'repair-confirmation-required')
+  app.post(route + '/api/proxy-repair/start', ...change, elevated, proofLimit, (req, res) => {
+    if (Object.keys(req.body).sort().join(',') !== 'backupConfirmed,directProxyConfirmed' || req.body.backupConfirmed !== true || req.body.directProxyConfirmed !== true) return err(res, 400, 'repair-confirmation-required')
     const agent = updateQueue.status()
     if (!agent.available || !agent.repairDomain) return err(res, 503, 'repair-not-authorized')
     // The console is open on one of the domains the repair covers. The host

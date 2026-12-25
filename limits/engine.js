@@ -155,7 +155,12 @@ export function createProtection({ env = {}, clock = () => performance.now(), lo
   // ('regenerate'). `resources` are the local generations this request will
   // perform at once (eager parts); deferred and commercial parts render
   // nothing now. Resolves to a ticket or a rejection.
-  async function issue({ ip, session, resources = [], regenerate = false, signal } = {}) {
+  // renewal: a commercial part whose verification expired or failed. This
+  // server generates nothing for it, so it spends the regeneration budget
+  // (per client and global) but not the budget of new local challenges:
+  // with every provider enabled, all of them expire within one minute, and
+  // the last ones could otherwise not be repeated in time.
+  async function issue({ ip, session, resources = [], regenerate = false, renewal = false, signal } = {}) {
     const operation = regenerate ? 'regenerate' : 'issue'
     const now = clock()
     stats.received(now, operation)
@@ -179,8 +184,12 @@ export function createProtection({ env = {}, clock = () => performance.now(), lo
           step(client('ip:regenerate', id, now), policy.ip.regenerate, 1, 'ip'),
           // Regeneration also spends the client's issuance minute budget,
           // as before v0.12.0 (one shared count of new challenges).
-          step(client('ip:issue', id, now), { minute: policy.ip.issue.minute }, 1, 'ip'),
-          ...(session ? [step(client('session:issue', session, now), { minute: policy.session.issue.minute }, 1, 'session')] : []),
+          ...(renewal
+            ? []
+            : [
+                step(client('ip:issue', id, now), { minute: policy.ip.issue.minute }, 1, 'ip'),
+                ...(session ? [step(client('session:issue', session, now), { minute: policy.session.issue.minute }, 1, 'session')] : [])
+              ]),
           step(single['global:regenerate'], policy.global.regenerate, 1, 'global')
         ]
       : [

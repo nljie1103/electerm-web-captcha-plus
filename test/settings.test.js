@@ -1,63 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, readFile, stat, rename, mkdir, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile, stat, rename, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { createServer } from 'node:http'
-import { once } from 'node:events'
-import { createRequire } from 'node:module'
-import { pathToFileURL } from 'node:url'
 import { Secret, TOTP } from 'otpauth'
 import { createExtension } from '../index.js'
 import { openSecurityStore } from '../settings/store.js'
 import { configuredFieldValue } from '../settings/field-status.js'
 import { deploymentFields } from '../settings/schema.js'
-import { host } from './host.js'
-import { functionalLimits } from './limits-env.js'
+import { fixture, password, temporary } from './console-host.js'
 
-const requireHost = createRequire(join(host, 'package.json'))
-const express = requireHost('express')
-const { createBrowserAuth } = await import(pathToFileURL(join(host, 'src/app/lib/browser-auth.js')))
-const origin = 'https://fixture.example'
-const password = 'fixture-only-settings-password'
-
-async function temporary(t) {
-  const path = await mkdtemp(join(tmpdir(), 'captcha-settings-'))
-  t.after(() => rm(path, { recursive: true, force: true }))
-  return path
-}
-async function fixture(t, dir, options = {}, overrides = {}) {
-  const env = { ...functionalLimits, ENABLE_AUTH: '1', SERVER_PASS: password, HOST: '127.0.0.1', PUBLIC_ORIGIN: origin, CAPTCHA_TYPE: 'none', CAPTCHA_SETTINGS_DIR: dir, ...overrides }
-  const ext = createExtension(env, options)
-  const auth = createBrowserAuth(env, '', { loginExtension: ext.login })
-  const app = express()
-  app.use(express.json())
-  app.post('/api/login', auth.login)
-  if (auth.challenge)app.post('/api/login/challenge', auth.challenge)
-  const beforeAuth = process.env.ENABLE_AUTH, beforePassword = process.env.SERVER_PASS
-  process.env.ENABLE_AUTH = env.ENABLE_AUTH
-  process.env.SERVER_PASS = env.SERVER_PASS
-  try {
-    await ext.appExtend(app, auth.requireSession)
-  } finally {
-    if (beforeAuth === undefined) delete process.env.ENABLE_AUTH; else
-      process.env.ENABLE_AUTH = beforeAuth
-    if (beforePassword === undefined) delete process.env.SERVER_PASS; else
-      process.env.SERVER_PASS = beforePassword
-  }
-  const server = createServer(app).listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  t.after(() => server.close())
-  let cookie = ''
-  const base = 'http://127.0.0.1:' + server.address().port
-  async function req(path, body, headers = {}) {
-    return fetch(base + path, { method: body === undefined ? 'GET' : 'POST', headers: { origin, cookie, ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
-  }
-  function setCookie(r) {
-    cookie = r.headers.get('set-cookie').split(';')[0]
-  }
-  return { req, setCookie }
-}
 test('the host starts, and signs in with other providers, while Tianai is still starting or fails to', async (t) => {
   for (const ensure of [() => new Promise(() => {}), () => Promise.reject(new Error('Java does not run'))]) {
     let starts = 0
@@ -92,14 +43,30 @@ test('settings requires host auth; CSRF, wrong password, bad keys and concurrent
   const login = await f.req('/api/login', { password })
   assert.equal(login.status, 200)
   f.setCookie(login)
+  // A genuine session alone opens the page, not the settings behind it.
+  for (const [path, body] of [['', undefined], ['/audit', undefined], ['/health', undefined], ['/limits', undefined], ['/update', undefined], ['/test/status', undefined], ['/save', { revision: 0, patch: {} }], ['/check', { revision: 0, patch: {} }], ['/email', { revision: 0, patch: {} }], ['/seed', {}], ['/recovery', { revision: 0 }], ['/smtp-test', { revision: 0 }], ['/reveal-field', { revision: 0 }], ['/reveal-provider', { revision: 0 }], ['/update/start', {}], ['/proxy-repair/start', {}], ['/test/start', {}], ['/test/action', {}]]) {
+    const answer = await f.req('/captcha-settings/api' + path, body)
+    assert.deepEqual([answer.status, (await answer.json()).error], [403, 'console-password-required'], path || '/api')
+  }
+  assert.equal((await f.req('/captcha-settings/api/session', { password: 'wrong' })).status, 403)
+  assert.equal((await f.req('/captcha-settings/api/session', { password }, { origin: 'https://other.example' })).status, 403)
+  await f.enter(login)
   const page = await f.req('/captcha-settings/')
   assert.equal(page.status, 200)
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/)
   assert.doesNotMatch(page.headers.get('content-security-policy'), /challenges\.cloudflare\.com/)
-  const sandbox = await f.req('/captcha-settings/isolated-test.html')
-  assert.equal(sandbox.status, 200)
-  assert.match(sandbox.headers.get('content-security-policy'), /sandbox allow-scripts allow-forms/)
-  assert.doesNotMatch(sandbox.headers.get('content-security-policy'), /allow-same-origin/)
+  // Vendor scripts run only in the test window, which cannot reach the
+  // settings: no API but api/test/, no frame of this origin, no opener, no
+  // popup.
+  const testWindow = await f.req('/captcha-settings/test-window.html')
+  assert.equal(testWindow.status, 200)
+  const csp = Object.fromEntries(testWindow.headers.get('content-security-policy').split('; ').map(rule => [rule.split(' ')[0], rule.split(' ').slice(1)]))
+  assert.equal(csp['connect-src'][0], 'https://fixture.example/captcha-settings/api/test/')
+  assert.equal(csp['frame-src'][0], 'https://fixture.example/api/login/client/')
+  for (const [name, sources] of Object.entries(csp)) if (!['script-src', 'style-src'].includes(name)) assert.equal(sources.includes('\'self\''), false, name)
+  assert.deepEqual(csp.sandbox, ['allow-scripts', 'allow-same-origin', 'allow-forms'])
+  assert.deepEqual([csp['default-src'], csp['form-action'], csp['frame-ancestors'], csp['base-uri']], [['\'none\''], ['\'none\''], ['\'none\''], ['\'none\'']])
+  assert.equal(testWindow.headers.get('cross-origin-opener-policy'), 'same-origin')
 
   assert.match(await page.text(), /CAPTCHA Plus/)
   const snap = await (await f.req('/captcha-settings/api')).json()
@@ -108,9 +75,9 @@ test('settings requires host auth; CSRF, wrong password, bad keys and concurrent
   assert.equal(snap.deployment.CAPTCHA_SETTINGS_DIR.value, undefined)
   assert.equal(JSON.stringify(snap.deployment).includes(password), false)
   const patch = { CAPTCHA_TYPE: 'image,altcha', GEETEST_KEY: 'fixture-private-provider-secret' }
-  const body = { revision: 0, patch, password }
+  const body = { revision: 0, patch }
   assert.equal((await f.req('/captcha-settings/api/save', body, { origin: 'https://other.example' })).status, 403)
-  assert.equal((await f.req('/captcha-settings/api/save', { ...body, password: 'wrong' })).status, 403)
+  assert.equal((await f.req('/captcha-settings/api/save', body, { 'content-type': 'text/plain' })).status, 415)
   assert.equal((await f.req('/captcha-settings/api/save', { ...body, patch: { ENABLE_AUTH: '0' } })).status, 400)
   assert.equal((await f.req('/captcha-settings/api/save', { ...body, patch: { CAPTCHA_TYPE: 'geetest' } })).status, 400)
   const save = await f.req('/captcha-settings/api/save', body)
@@ -143,11 +110,11 @@ test('email and TOTP enrollment are confirmed, recovery codes stored only as dig
   const f = await fixture(t, dir, { sendEnrollment: async (env, code) => {
     mailed = code
   } })
-  f.setCookie(await f.req('/api/login', { password }))
+  await f.enter(await f.req('/api/login', { password }))
   const secret = new Secret({ size: 20 })
   const code = () => new TOTP({ secret }).generate()
   const patch = { ENABLE_EMAIL_2FA: '1', SMTP_HOST: 'mail.example', SMTP_FROM: 'from@example.com', AUTH_EMAIL: 'to@example.com', ENABLE_TOTP: '1', TOTP_SECRET: secret.base32 }
-  let body = { revision: 0, patch, password }
+  let body = { revision: 0, patch }
   assert.equal((await f.req('/captcha-settings/api/save', body)).status, 422)
   const sent = await f.req('/captcha-settings/api/email', body)
   assert.equal(sent.status, 200)
@@ -155,7 +122,7 @@ test('email and TOTP enrollment are confirmed, recovery codes stored only as dig
   assert.equal((await f.req('/captcha-settings/api/save', body)).status, 422)
   const saved = await f.req('/captcha-settings/api/save', { ...body, totpCode: code() })
   assert.equal(saved.status, 200)
-  assert.equal((await f.req('/captcha-settings/api/recovery', { revision: 1, password, totpCode: code() })).status, 200)
+  assert.equal((await f.req('/captcha-settings/api/recovery', { revision: 1, totpCode: code() })).status, 200)
   let loginMail
   const f2 = await fixture(t, dir, { sendEmail: async (c) => {
     loginMail = c
@@ -163,8 +130,8 @@ test('email and TOTP enrollment are confirmed, recovery codes stored only as dig
   const pending = await (await f2.req('/api/login', { password })).json()
   const login = await f2.req('/api/login', { password, challengeId: pending.challengeId, emailCode: loginMail, totpCode: code() })
   assert.equal(login.status, 200)
-  f2.setCookie(login)
-  const recovery = await f2.req('/captcha-settings/api/recovery', { revision: 1, password, totpCode: code() })
+  await f2.enter(login)
+  const recovery = await f2.req('/captcha-settings/api/recovery', { revision: 1, totpCode: code() })
   assert.equal(recovery.status, 200)
   const { codes } = await recovery.json()
   assert.equal(codes.length, 10)
@@ -186,7 +153,7 @@ test('email and TOTP enrollment are confirmed, recovery codes stored only as dig
   const next = await (await f4.req('/api/login', { password })).json()
   assert.equal((await f4.req('/api/login', { ...attempt, challengeId: next.challengeId, emailCode: loginMail })).status, 401)
   assert.equal(JSON.stringify(await (await f2.req('/captcha-settings/api')).json()).includes(secret.base32), false)
-  const rollback = await f2.req('/captcha-settings/api/save', { revision: 1, restore: true, password })
+  const rollback = await f2.req('/captcha-settings/api/save', { revision: 1, restore: true })
   assert.equal(rollback.status, 200)
   assert.equal((await rollback.json()).settings.ENABLE_TOTP, '0')
 })
@@ -199,8 +166,8 @@ test('managed settings cannot start with unauthenticated host', async (t) => {
 test('hot activation invalidates old challenges and receipts, preserves admin session, and rollback is immediate', async (t) => {
   const dir = await temporary(t)
   const f = await fixture(t, dir, { characterFactory: async () => ({ answer: 'ABCD2', publicData: { type: 'image' } }) })
-  f.setCookie(await f.req('/api/login', { password }))
-  const save = (revision, patch) => f.req('/captcha-settings/api/save', { revision, patch, password })
+  await f.enter(await f.req('/api/login', { password }))
+  const save = (revision, patch) => f.req('/captcha-settings/api/save', { revision, patch })
   assert.equal((await save(0, { CAPTCHA_TYPE: 'image' })).status, 200)
   const old = await (await f.req('/api/login/challenge', {})).json()
   const proof = await f.req('/api/login/challenge', { action: 'verify', captchaId: old.id, part: 'image', partId: old.id, proof: 'ABCD2' })
@@ -212,7 +179,7 @@ test('hot activation invalidates old challenges and receipts, preserves admin se
   assert.equal((await f.req('/api/login', { password, captchaId: unused.id, captchaAnswer: 'ABCD2' }, { cookie: '' })).status, 401)
   assert.equal((await f.req('/captcha-settings/api')).status, 200)
   assert.equal((await (await f.req('/api/login/challenge', {})).json()).type, 'multiple')
-  const restored = await f.req('/captcha-settings/api/save', { revision: 2, restore: true, password })
+  const restored = await f.req('/captcha-settings/api/save', { revision: 2, restore: true })
   assert.equal(restored.status, 200)
   assert.equal((await restored.json()).runningRevision, 3)
   assert.equal((await (await f.req('/api/login/challenge', {})).json()).type, 'image')
@@ -231,26 +198,26 @@ test('where Tianai is not supported, adding it is refused with its reason and a 
   })
   const where = { TIANAI_URL: '', TIANAI_TOKEN: '' }
   const f = await fixture(t, await temporary(t), {}, where)
-  f.setCookie(await f.req('/api/login', { password }))
+  await f.enter(await f.req('/api/login', { password }))
   const status = await (await f.req('/captcha-settings/api')).json()
   assert.equal(status.tianaiService.support.state, 'unknown')
   assert.equal(status.tianaiService.available, false)
-  const refused = await f.req('/captcha-settings/api/save', { revision: 0, patch: { CAPTCHA_TYPE: 'tianai,image' }, password })
+  const refused = await f.req('/captcha-settings/api/save', { revision: 0, patch: { CAPTCHA_TYPE: 'tianai,image' } })
   assert.equal(refused.status, 422)
   assert.equal((await refused.json()).error, 'tianai-not-supported-here')
-  assert.equal((await f.req('/captcha-settings/api/save', { revision: 0, patch: { CAPTCHA_TYPE: 'image' }, password })).status, 200)
+  assert.equal((await f.req('/captcha-settings/api/save', { revision: 0, patch: { CAPTCHA_TYPE: 'image' } })).status, 200)
   // A deployment whose saved policy already has Tianai (it was moved into
   // such a location): other settings are saved, Tianai stays restricted.
   const dir = await temporary(t)
   const g = await fixture(t, dir, {}, where)
-  g.setCookie(await g.req('/api/login', { password }))
+  await g.enter(await g.req('/api/login', { password }))
   const store = openSecurityStore(dir)
   try {
     store.save(0, { CAPTCHA_TYPE: 'tianai,image' })
   } finally {
     store.close()
   }
-  const saved = await g.req('/captcha-settings/api/save', { revision: 1, patch: { TIANAI_IDLE_SLEEP: '0' }, password })
+  const saved = await g.req('/captcha-settings/api/save', { revision: 1, patch: { TIANAI_IDLE_SLEEP: '0' } })
   assert.equal(saved.status, 200)
   const after = await (await g.req('/captcha-settings/api')).json()
   assert.equal(after.settings.TIANAI_IDLE_SLEEP, '0')
@@ -272,14 +239,14 @@ test('in-flight provider verdict cannot authorize after a settings revision chan
     entered()
     return verdict
   } } } })
-  f.setCookie(await f.req('/api/login', { password }))
-  const saved = await f.req('/captcha-settings/api/save', { revision: 0, patch: { CAPTCHA_TYPE: 'recaptcha' }, password })
+  await f.enter(await f.req('/api/login', { password }))
+  const saved = await f.req('/captcha-settings/api/save', { revision: 0, patch: { CAPTCHA_TYPE: 'recaptcha' } })
   assert.equal(saved.status, 200)
   const c = await (await f.req('/api/login/challenge', {})).json()
   const pending = f.req('/api/login', { password, captchaId: c.id, captchaAnswer: { token: 'fixture' } }, { cookie: '' })
   try {
     await started
-    const changed = await f.req('/captcha-settings/api/save', { revision: 1, patch: { CAPTCHA_TYPE: 'image' }, password })
+    const changed = await f.req('/captcha-settings/api/save', { revision: 1, patch: { CAPTCHA_TYPE: 'image' } })
     assert.equal(changed.status, 200)
   } finally { release(true) }
   const result = await pending
@@ -340,16 +307,18 @@ test('individual field viewing requires a current authenticated session, passwor
   const dir = await temporary(t)
   const f = await fixture(t, dir, {}, { GEETEST_KEY: 'fixture-environment-value', SMTP_PASS: 'fixture-smtp-value' })
   const endpoint = '/captcha-settings/api/reveal-field'
-  const body = { revision: 0, password, field: 'GEETEST_KEY' }
+  const body = { revision: 0, field: 'GEETEST_KEY' }
   assert.equal((await f.req(endpoint, body)).status, 401)
   f.setCookie(await f.req('/api/login', { password }))
+  const rejected = await f.req('/captcha-settings/api/session', { password: 'incorrect-fixture' })
+  assert.equal(rejected.status, 403)
+  assert.deepEqual(await rejected.json(), { error: 'incorrect-password' })
+  assert.equal((await f.req(endpoint, body)).status, 403)
+  await f.enter(await f.req('/api/login', { password }))
   const ordinary = await (await f.req('/captcha-settings/api')).json()
   assert.equal(ordinary.credentialStatus.GEETEST_KEY.value, undefined)
   assert.equal(ordinary.credentialStatus.SMTP_PASS.value, undefined)
   assert.equal((await f.req(endpoint, body, { origin: 'https://other.example' })).status, 403)
-  const rejected = await f.req(endpoint, { ...body, password: 'incorrect-fixture' })
-  assert.equal(rejected.status, 403)
-  assert.deepEqual(await rejected.json(), { error: 'incorrect-password' })
   assert.equal((await f.req(endpoint, { ...body, revision: 1 })).status, 409)
   assert.equal((await f.req(endpoint, { ...body, field: 'PATH' })).status, 400)
   assert.equal((await f.req(endpoint, { ...body, field: 'TOTP_SECRET' })).status, 404)
@@ -359,7 +328,7 @@ test('individual field viewing requires a current authenticated session, passwor
   assert.deepEqual(await viewed.json(), { value: 'fixture-environment-value' })
   assert.deepEqual(await (await f.req(endpoint, { ...body, field: 'SMTP_PASS' })).json(), { value: 'fixture-smtp-value' })
   assert.deepEqual(await (await f.req(endpoint, { ...body, field: 'CAPTCHA_SETTINGS_DIR' })).json(), { value: dir })
-  assert.equal((await f.req('/captcha-settings/api/save', { revision: 0, password, patch: { GEETEST_KEY: 'fixture-saved-value' } })).status, 200)
+  assert.equal((await f.req('/captcha-settings/api/save', { revision: 0, patch: { GEETEST_KEY: 'fixture-saved-value' } })).status, 200)
   assert.deepEqual(await (await f.req(endpoint, { ...body, revision: 1 })).json(), { value: 'fixture-saved-value' })
   const audit = await (await f.req('/captcha-settings/api/audit')).json()
   assert.equal(audit.entries.filter(e => e.event === 'credential-field-reveal').length, 3)
@@ -377,15 +346,16 @@ test('online update is session protected, reauthenticated and pinned to the late
   const login = await f.req('/api/login', { password })
   assert.equal(login.status, 200)
   f.setCookie(login)
+  assert.equal((await f.req(endpoint + '/start', { tag: 'v99.0.0', backupConfirmed: true })).status, 403)
+  await f.enter(login)
   const first = await (await f.req(endpoint)).json()
   assert.equal(first.latest.tag, 'v99.0.0')
   assert.equal(first.agent.available, false)
   const queue = join(dir, 'online-update')
   await mkdir(queue, { mode: 0o700 })
   await writeFile(join(queue, 'status.json'), JSON.stringify({ state: 'idle', updatedAt: Date.now() }), { mode: 0o600 })
-  const body = { tag: 'v99.0.0', backupConfirmed: true, password }
+  const body = { tag: 'v99.0.0', backupConfirmed: true }
   assert.equal((await f.req(endpoint + '/start', body, { origin: 'https://other.example' })).status, 403)
-  assert.equal((await f.req(endpoint + '/start', { ...body, password: 'wrong' })).status, 403)
   assert.equal((await f.req(endpoint + '/start', { ...body, backupConfirmed: false })).status, 400)
   assert.equal((await f.req(endpoint + '/start', { ...body, tag: 'v98.0.0' })).status, 409)
   const accepted = await f.req(endpoint + '/start', body)
@@ -400,10 +370,10 @@ test('online update is session protected, reauthenticated and pinned to the late
 test('server QR enrollments have distinct domain-based names without replacing saved settings', async (t) => {
   const dir = await temporary(t)
   const f = await fixture(t, dir)
-  assert.equal((await f.req('/captcha-settings/api/seed', { password })).status, 401)
-  f.setCookie(await f.req('/api/login', { password }))
-  const a = await (await f.req('/captcha-settings/api/seed', { password })).json()
-  const b = await (await f.req('/captcha-settings/api/seed', { password })).json()
+  assert.equal((await f.req('/captcha-settings/api/seed', {})).status, 401)
+  await f.enter(await f.req('/api/login', { password }))
+  const a = await (await f.req('/captcha-settings/api/seed', {})).json()
+  const b = await (await f.req('/captcha-settings/api/seed', {})).json()
   assert.match(a.name, /^fixture\.example:Administrator-[a-f0-9]{16}$/)
   assert.notEqual(a.name, b.name)
   assert.notEqual(a.secret, b.secret)
@@ -416,15 +386,15 @@ test('server QR enrollments have distinct domain-based names without replacing s
 test('reCAPTCHA default score is effective and accurately labelled even without a stored field', async (t) => {
   const dir = await temporary(t)
   const f = await fixture(t, dir)
-  f.setCookie(await f.req('/api/login', { password }))
+  await f.enter(await f.req('/api/login', { password }))
   const initial = await (await f.req('/captcha-settings/api')).json()
   assert.equal(initial.settings.RECAPTCHA_MIN_SCORE, '0.5')
   assert.deepEqual(initial.credentialStatus.RECAPTCHA_MIN_SCORE, { configured: true, source: 'default', value: '0.5' })
-  let response = await f.req('/captcha-settings/api/save', { password, revision: 0, patch: { RECAPTCHA_MIN_SCORE: '0.7' } })
+  let response = await f.req('/captcha-settings/api/save', { revision: 0, patch: { RECAPTCHA_MIN_SCORE: '0.7' } })
   assert.equal(response.status, 200)
   let saved = await response.json()
   assert.deepEqual(saved.credentialStatus.RECAPTCHA_MIN_SCORE, { configured: true, source: 'saved', value: '0.7' })
-  response = await f.req('/captcha-settings/api/save', { password, revision: 1, patch: { RECAPTCHA_MIN_SCORE: '' } })
+  response = await f.req('/captcha-settings/api/save', { revision: 1, patch: { RECAPTCHA_MIN_SCORE: '' } })
   assert.equal(response.status, 200)
   saved = await response.json()
   assert.equal(saved.settings.RECAPTCHA_MIN_SCORE, '0.5')
@@ -445,18 +415,18 @@ test('proxy repair probe returns no data and never exposes or accepts web-config
   const probe = await f.req('/captcha-settings/proxy-check', undefined, headers)
   assert.equal(probe.status, 204)
   assert.equal(await probe.text(), '')
-  f.setCookie(await f.req('/api/login', { password }))
+  await f.enter(await f.req('/api/login', { password }))
   const snap = await (await f.req('/captcha-settings/api', undefined, headers)).json()
   assert.equal(snap.ipStatus.currentIp, '127.0.0.2')
   assert.equal(snap.ipStatus.authenticatedProxy, true)
   assert.equal(JSON.stringify(snap).includes(token), false)
-  assert.equal((await f.req('/captcha-settings/api/save', { password, revision: 0, patch: { PLUS_TRUSTED_PROXY_TOKEN: 'f'.repeat(64) } })).status, 400)
+  assert.equal((await f.req('/captcha-settings/api/save', { revision: 0, patch: { PLUS_TRUSTED_PROXY_TOKEN: 'f'.repeat(64) } })).status, 400)
 })
 
 test('a hostname list saved in the console decides at once who gets the vendor\'s challenge', async (t) => {
   const f = await fixture(t, await temporary(t))
-  f.setCookie(await f.req('/api/login', { password }))
-  const save = async (revision, names) => assert.equal((await f.req('/captcha-settings/api/save', { password, revision, patch: { CAPTCHA_TYPE: 'turnstile', TURNSTILE_SITE_KEY: 'fixture-site-key', TURNSTILE_SECRET_KEY: 'fixture-secret-key', TURNSTILE_HOSTNAME: names } })).status, 200, names)
+  await f.enter(await f.req('/api/login', { password }))
+  const save = async (revision, names) => assert.equal((await f.req('/captcha-settings/api/save', { revision, patch: { CAPTCHA_TYPE: 'turnstile', TURNSTILE_SITE_KEY: 'fixture-site-key', TURNSTILE_SECRET_KEY: 'fixture-secret-key', TURNSTILE_HOSTNAME: names } })).status, 200, names)
   // What earlier releases saved, one hostname, keeps its meaning.
   await save(0, 'fixture.example')
   assert.equal((await f.req('/api/login/challenge', {})).status, 200)
@@ -473,17 +443,18 @@ test('a hostname list saved in the console decides at once who gets the vendor\'
   assert.equal((await f.req('/api/login/challenge', {})).status, 200)
 })
 
-test('proxy repair API requires existing session, correct password, exact authorized origin and explicit confirmations', async (t) => {
+test('proxy repair API requires existing session, the password once in it, exact authorized origin and explicit confirmations', async (t) => {
   const dir = await temporary(t)
   const f = await fixture(t, dir)
   const queue = join(dir, 'online-update')
   await mkdir(queue, { mode: 0o700 })
   const status = join(queue, 'status.json')
   await writeFile(status, JSON.stringify({ state: 'idle', updatedAt: Date.now(), repairDomain: 'fixture.example' }), { mode: 0o600 })
-  const request = { password, backupConfirmed: true, directProxyConfirmed: true }
+  const request = { backupConfirmed: true, directProxyConfirmed: true }
   assert.equal((await f.req('/captcha-settings/api/proxy-repair/start', request)).status, 401)
   f.setCookie(await f.req('/api/login', { password }))
-  assert.equal((await f.req('/captcha-settings/api/proxy-repair/start', { ...request, password: 'wrong' })).status, 403)
+  assert.equal((await f.req('/captcha-settings/api/proxy-repair/start', request)).status, 403)
+  await f.enter(await f.req('/api/login', { password }))
   assert.equal((await f.req('/captcha-settings/api/proxy-repair/start', { ...request, directProxyConfirmed: false })).status, 400)
   assert.equal((await f.req('/captcha-settings/api/proxy-repair/start', { ...request, domain: 'other.example' })).status, 400)
   assert.equal((await f.req('/captcha-settings/api/proxy-repair/start', request, { origin: 'https://other.example' })).status, 403)

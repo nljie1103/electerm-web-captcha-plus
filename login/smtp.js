@@ -1,4 +1,26 @@
 import nodemailer from 'nodemailer'
+import { isIP } from 'node:net'
+import { mailText } from './mail-text.js'
+
+const address = value => typeof value === 'string' && value.length <= 254 && /^[^\s,;:@<>()[\]\\"]+@[^\s,;:@<>()[\]\\"]+$/.test(value)
+/** One plain address: no display name, no list, no header characters. */
+export const validRecipient = address
+
+// Checked when the console saves or tests mail settings, field by field, so
+// that the console can say which one is wrong. Stored settings of earlier
+// versions are not read against these rules. An empty value clears a field.
+const smtpRules = {
+  SMTP_HOST: value => isIP(value) !== 0 || (value.length <= 253 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/i.test(value)),
+  SMTP_USER: value => value.length <= 320,
+  // An address, or "Display name <address>".
+  SMTP_FROM: value => address(/^[^<>,;:@\\"]{0,128}<([^<>]+)>$/.exec(value)?.[1] ?? value),
+  AUTH_EMAIL: address
+}
+export function validateSmtpPatch(patch) {
+  for (const [field, valid] of Object.entries(smtpRules)) {
+    if (Object.hasOwn(patch, field) && patch[field] !== '' && !valid(patch[field])) throw Object.assign(new TypeError('Invalid ' + field), { code: 'smtp-invalid', field })
+  }
+}
 
 export function smtpOptions(env) {
   if (!env.SMTP_HOST || !env.AUTH_EMAIL || !env.SMTP_FROM) throw new Error('Email MFA requires SMTP_HOST, AUTH_EMAIL and SMTP_FROM')
@@ -36,8 +58,8 @@ export function createMailer(env, createTransport = nodemailer.createTransport) 
   }
 }
 
-export async function sendSmtpTest(env) {
-  await createMailer(env)('Electerm Web Plus email test', 'This is a requested configuration test. No login code is included.')
+export async function sendSmtpTest(env, { lang, createTransport } = {}) {
+  await createMailer(env, createTransport)(...mailText('test', lang))
 }
 
 export function smtpFailure(err) {

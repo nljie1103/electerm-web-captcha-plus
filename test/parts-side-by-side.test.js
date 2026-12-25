@@ -185,8 +185,8 @@ test('an unreachable vendor is an outage, not a wrong answer, and authorizes not
   assert.deepEqual([again.body.part.type, again.body.fallback], ['hcaptcha', undefined], 'the same requirement, no weaker one')
   const single = engine('hcaptcha', { cloudProviders: { hcaptcha: down } })
   const { body: only } = await ask(single)
-  const answer = await single.verifyCaptchaPart(req({ captchaId: only.id, part: 'hcaptcha', proof: token }), Date.now(), browserKey)
-  assert.deepEqual([answer.status, answer.error], [401, 'captcha-unavailable'])
+  const answer = await verify(single, only, 'hcaptcha', token)
+  assert.deepEqual([answer.status, answer.error, answer.receipt], [503, 'captcha-unavailable', undefined])
 })
 
 test('a verification connection is opened in advance only for vendors in this challenge', async () => {

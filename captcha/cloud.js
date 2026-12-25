@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto'
 import { isIP } from 'node:net'
-import { RATE_LIMITED, UNAVAILABLE } from './errors.js'
+import { EXPIRED, MISCONFIGURED, probeError, probeSignal, RATE_LIMITED, UNAVAILABLE } from './errors.js'
 import { parseHostnames } from './hostnames.js'
 import { vendorAgent, vendorRequest } from './vendor-http.js'
 
@@ -15,6 +15,32 @@ export function validateTencentConfig(config) {
   parseHostnames(config.TENCENT_HOSTNAME)
   return { id, appSecret, secretId, secretKey, region }
 }
+// Tencent and GeeTest document no request that checks credentials without a
+// visitor's proof. Any answer shows that the API can be reached, no more.
+const reach = (request, url) => async () => {
+  try {
+    await request(url, { method: 'GET', redirect: 'error', signal: probeSignal() })
+    return { result: 'ok', code: 'reachable' }
+  } catch (e) { return probeError(e) }
+}
+// Why a vendor refused, where its documentation says so. Anything else stays
+// "not verified": an unknown code is never given a meaning. None of these is
+// an outage.
+// https://docs.geetest.com/BehaviorVerification/apirefer/api/errorcode/server
+const geetestReasons = {
+  50003: EXPIRED,
+  50305: EXPIRED,
+  50308: EXPIRED,
+  50101: MISCONFIGURED,
+  50102: MISCONFIGURED,
+  50103: MISCONFIGURED,
+  50104: MISCONFIGURED,
+  50105: MISCONFIGURED
+}
+// https://www.tencentcloud.com/document/api/1159/50367 (CaptchaCode): ticket
+// expired, ticket reused, appid-ticket mismatch, appid-secretkey mismatch.
+const tencentReasons = { 8: EXPIRED, 9: EXPIRED, 16: MISCONFIGURED, 100: MISCONFIGURED }
+const reasonOf = (reasons, code) => Object.hasOwn(reasons, code) ? reasons[code] : null
 const geetestFields = ['lot_number', 'captcha_output', 'pass_token', 'gen_time']
 
 // Server-side adapters only; login challenge binding and request limits are
@@ -26,6 +52,7 @@ export function createGeeTest(config, request = vendorRequest) {
   return Object.freeze({
     publicConfig: { provider: 'geetest', captchaId: id },
     warm: () => request.warm?.('https://gcaptcha4.geetest.com'),
+    reach: reach(request, 'https://gcaptcha4.geetest.com/'),
     async verify(proof, _peerIp, _challengeId, diagnose = () => {}) {
       if (!objectProof(proof) || Object.keys(proof).length !== geetestFields.length || !geetestFields.every(field => Object.hasOwn(proof, field) && nonempty(proof[field]))
         || !/^\d{1,16}$/.test(proof.gen_time)) return false
@@ -46,7 +73,10 @@ export function createGeeTest(config, request = vendorRequest) {
           return false
         }
         const result = await response.json()
-        return result?.status === 'success' && result.result === 'success'
+        if (result?.status === 'success' && result.result === 'success') return true
+        const reason = reasonOf(geetestReasons, String(result?.code ?? '').replace(/^-/, ''))
+        if (reason) diagnose(reason)
+        return false
       } catch {
         diagnose(UNAVAILABLE)
         return false
@@ -73,6 +103,7 @@ export async function createTencent(config, suppliedClient) {
   return Object.freeze({
     publicConfig: { provider: 'tencent', captchaAppId: id, tencentRegion: region },
     warm: () => direct && vendorRequest.warm('https://' + tencentHosts[region]),
+    ...(suppliedClient ? {} : { reach: reach(vendorRequest, 'https://' + tencentHosts[region] + '/') }),
     async verify(proof, peerIp, _challengeId, diagnose = () => {}) {
       if (!objectProof(proof) || Object.keys(proof).length !== 2 || !Object.hasOwn(proof, 'ticket') || !Object.hasOwn(proof, 'randstr') || !nonempty(proof.ticket) || !nonempty(proof.randstr, 256)
         || proof.ticket.startsWith('trerror') || !isIP(peerIp)) return false
@@ -85,10 +116,15 @@ export async function createTencent(config, suppliedClient) {
           Randstr: proof.randstr,
           UserIp: peerIp
         })
-        return result?.CaptchaCode === 1 && (result.EvilLevel === undefined || result.EvilLevel === 0)
+        if (result?.CaptchaCode === 1 && (result.EvilLevel === undefined || result.EvilLevel === 0)) return true
+        const reason = reasonOf(tencentReasons, String(result?.CaptchaCode))
+        if (reason) diagnose(reason)
+        return false
       } catch (error) {
-        // An error the API answered with has a code of its own.
+        // An error the API answered with has a code of its own; these two
+        // kinds mean that it does not accept the SecretId or SecretKey.
         if (!error?.requestId) diagnose(UNAVAILABLE)
+        else if (/^(?:AuthFailure|UnauthorizedOperation)(?:\.|$)/.test(error.code)) diagnose(MISCONFIGURED)
         return false
       }
     }

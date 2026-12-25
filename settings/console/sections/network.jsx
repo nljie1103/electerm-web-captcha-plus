@@ -1,4 +1,5 @@
-// Access protection: login IP whitelist, trusted IP source and proxy repair.
+// Access protection: who may open this console, login IP whitelist, trusted
+// IP source and proxy repair.
 import React from 'react'
 import { Alert, Button, Input, Space, Switch, Tag } from 'antd'
 import ProxyRepairPanel from '../../proxy-repair-panel.jsx'
@@ -6,9 +7,22 @@ import { proxyRepairState } from '../../proxy-repair-state.js'
 import { useConsole } from '../context.js'
 
 export default function NetworkSection() {
-  const { activeSection, busy, data, dirty, hideRevealed, ipSourceReady, lang, load, password, policy, repairCommand, setPassword, t, update, whitelistEnabled, whitelistEntries } = useConsole()
+  const { activeSection, busy, call, data, dirty, hideRevealed, ipSourceReady, lang, load, policy, repairCommand, t, update, whitelistEnabled, whitelistEntries } = useConsole()
   return (
     <>
+      <section className="plus-security-section" hidden={activeSection !== 'network'}>
+        <div className="plus-security-heading"><h3>{t('Security console access', '安全控制台访问')}</h3></div>
+        <div className="console-policy-row">
+          <span>{t('Electerm sign-in, with every CAPTCHA and factor it requires', 'Electerm 登录（含其要求的全部验证码与二次验证）')}</span>
+          <Tag color="green">{t('Always required', '始终必需')}</Tag>
+        </div>
+        <div className="plus-security-toggle">
+          <span>{t('Require Password Verification When Entering the Security Console', '进入安全控制台时验证密码')} <Tag>{t('Optional', '可选')}</Tag></span>
+          <Switch aria-label={t('Require Password Verification When Entering the Security Console', '进入安全控制台时验证密码')} checked={policy.ENABLE_CONSOLE_PASSWORD !== '0'} disabled={busy} onChange={v => update('ENABLE_CONSOLE_PASSWORD', v ? '1' : '0')} />
+        </div>
+        <p className="plus-security-muted">{t('When enabled, administrators must verify their original Electerm password once when entering the security console during a new authenticated Electerm session. After successful verification, individual configuration operations will not require repeated password entry.', '开启后，管理员在新的 Electerm 登录会话中首次进入安全控制台时，需要验证一次 Electerm 原始登录密码。验证成功后，在当前有效登录会话内修改各项配置时，无需重复输入密码。')}</p>
+        <p className="plus-security-muted">{t('Switching it on asks every open console for the password. Showing a stored secret and starting a task on the host need the password once per session in either case.', '开启后，所有已打开的控制台都需验证密码。无论是否开启，显示已保存的密钥或启动宿主任务前，每个会话仍需验证一次密码。')}</p>
+      </section>
       <section className="plus-security-section" hidden={activeSection !== 'network'}>
         <div className="plus-security-heading">
           <h3>{t('Login IP whitelist', '登录 IP 白名单')}</h3>
@@ -38,18 +52,14 @@ export default function NetworkSection() {
           <ProxyRepairPanel
             lang={lang}
             disabled={busy || dirty}
-            password={password}
+            call={call}
             ip={data.ipWhitelist?.currentIp}
             peer={data.ipWhitelist?.peer}
             reason={data.ipWhitelist?.reason}
             command={repairCommand}
             state={proxyRepairState({ ipStatus: data.ipWhitelist, whitelistEnabled })}
             docker={data.host?.mode === 'docker'}
-            onPasswordRequired={() => document.getElementById('global-admin-password')?.focus()}
-            onAccepted={() => {
-              setPassword('')
-              hideRevealed()
-            }}
+            onAccepted={hideRevealed}
             onRefresh={load}
           />
         )}

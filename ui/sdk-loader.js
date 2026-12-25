@@ -11,10 +11,13 @@
 export const sdkDeadlineMs = 30_000
 export const sdkRetryMs = 1000
 
+// A vendor that is there but never said so is used after this long.
+export const sdkAnnounceMs = 3000
+
 const callable = value => typeof value === 'function'
 // url: the vendor's documented script; api: the loaded SDK, or a falsy value.
-// callback: the vendor announces readiness through ?onload= after the
-// script's own load event.
+// callback: the vendor announces readiness through ?onload=, after the
+// script's own load event; until then its widgets must not be rendered.
 const specs = {
   turnstile: {
     url: () => 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit',
@@ -64,8 +67,8 @@ function load(provider, options) {
     script.async = true
     script.src = sdkUrl(provider, options) + (callback ? '&onload=' + name : '')
     script.onload = () => {
-      if (api()) settle(api())
-      else if (!callback) settle(null)
+      if (!callback) return settle(api())
+      setTimeout(() => api() && settle(api()), sdkAnnounceMs)
     }
     script.onerror = () => settle(null)
     document.head.appendChild(script)

@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { jobErrorText } from './job-errors.js'
 import { Alert, Button, Checkbox, Input, Space, Tag } from 'antd'
 
-export default function ProxyRepairPanel({ lang, disabled, password, ip, peer, reason, command, state, docker, onPasswordRequired, onAccepted, onRefresh }) {
+export default function ProxyRepairPanel({ lang, disabled, call, ip, peer, reason, command, state, docker, onAccepted, onRefresh }) {
   const t = (en, cn) => lang === 'zh' ? cn : en
   const [agent, setAgent] = useState(null)
   const [confirm, setConfirm] = useState(false)
@@ -18,7 +18,7 @@ export default function ProxyRepairPanel({ lang, disabled, password, ip, peer, r
       if (inFlight) return
       inFlight = true
       try {
-        const response = await fetch('api/update/status', { credentials: 'same-origin', cache: 'no-store' })
+        const response = await call('api/update/status')
         if (!alive) return
         if (!response.ok) {
           setConnection(response.status === 401 || response.status === 403 ? 'session' : 'offline')
@@ -51,18 +51,14 @@ export default function ProxyRepairPanel({ lang, disabled, password, ip, peer, r
   const repair = agent?.operation === 'repair-ip'
   const phase = { checking: t('Checking authorized route', '核对授权路由'), backup: t('Backing up configuration', '备份配置'), install: t('Repairing Nginx and restarting Electerm', '修复 Nginx 并重启 Electerm'), health: t('Verifying HTTPS client IP', '验证 HTTPS 真实 IP') }[agent?.phase]
   const launch = async () => {
-    if (!password) {
-      onPasswordRequired?.()
-      return
-    }
     if (!authorized || disabled || active || sending || !confirm) return
     setSending(true)
     setError('')
     try {
-      const response = await fetch('api/proxy-repair/start', { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password, backupConfirmed: true, directProxyConfirmed: true }) })
+      const response = await call('api/proxy-repair/start', { method: 'POST', body: { backupConfirmed: true, directProxyConfirmed: true } })
       const data = await response.json()
       if (!response.ok) {
-        setError(data.error === 'incorrect-password' ? 'password' : 'unavailable')
+        setError(data.error === 'password-verification-required' ? 'password' : 'unavailable')
         return
       }
       submitted.current = true
@@ -130,7 +126,7 @@ export default function ProxyRepairPanel({ lang, disabled, password, ip, peer, r
       {repair && agent?.state === 'failed' && <Alert type="error" showIcon message={t('Proxy repair failed', '代理修复失败')} description={[phase ? t('Failed at: ', '失败阶段：') + phase : '', agent?.failedDomain ? t('Domain: ', '域名：') + agent.failedDomain : '', jobErrorText(agent?.errorCode, lang) || t('Check host logs and rollback status before retrying.', '请检查宿主日志和回滚状态后再试。'), agent?.notice === 'repair-recovered' ? t('Recovered: the Nginx site and .env were restored automatically; you can repair again.', '已自动恢复：Nginx 站点与 .env 已还原，可重新修复。') : ''].filter(Boolean).join(' · ')} />}
       {helperAlert || (!active && agent?.notice === 'helper-upgrade-required' && <Alert type="warning" showIcon message={t('Host re-authorization required', '需要在宿主重新授权')} description={jobErrorText('helper-upgrade-required', lang)} />)}
       {connection && <Alert type="warning" showIcon message={connection === 'session' ? t('Sign in again after the restart to see the final result.', '服务重启后请重新登录查看最终结果。') : t('Host connection interrupted. The task may still be running.', '宿主连接暂时中断，任务可能仍在执行。')} action={<Button size="small" onClick={() => location.reload()}>{t('Reconnect', '重新连接')}</Button>} />}
-      {error && <Alert type="error" showIcon message={error === 'password' ? t('Incorrect administrator password.', '管理员密码不正确。') : t('Repair is unavailable or another task is running.', '修复暂不可用或存在其他任务。')} />}
+      {error && <Alert type="error" showIcon message={error === 'password' ? t('Not started: the password was not verified.', '未启动：尚未验证密码。') : t('Repair is unavailable or another task is running.', '修复暂不可用或存在其他任务。')} />}
       {authorized && !active && !ip && (
         <>
           <Checkbox checked={confirm} disabled={disabled || sending} onChange={e => setConfirm(e.target.checked)}>{t('Visitors reach this Nginx directly, or its real-IP settings restore their address (CDN or load balancer in front); data is backed up and restart is allowed.', '访客直接连接此 Nginx，或已在 Nginx 中配置真实 IP 还原（前面有 CDN 或负载均衡时）；我已备份数据并允许重启。')}</Checkbox>

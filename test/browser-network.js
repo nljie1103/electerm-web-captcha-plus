@@ -56,7 +56,7 @@ async function openHost(t, type) {
       vendorRequest,
       async characterFactory () {
         process.send({ answer: 'ABCD2' })
-        return { answer: 'ABCD2', publicData: { type: 'image', image: 'data:image/gif;base64,R0lGODlhAQABAAAAACw=' } }
+        return { answer: 'ABCD2', publicData: { type: 'image', image: 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==' } }
       }
     })]
   `)

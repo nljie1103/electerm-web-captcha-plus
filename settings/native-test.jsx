@@ -1,48 +1,88 @@
-import React, { useState, useEffect, useRef } from 'react'
-import { Alert, Button } from 'antd'
+// One CAPTCHA test: the same widgets, states and requests as on the login
+// page, against the test engine (settings/routes/tests.js). It finishes by
+// itself once the server has verified every part. It cannot produce a
+// sign-in: the receipt belongs to the test engine and is used up here.
+import React, { useEffect, useRef, useState } from 'react'
+import { Alert } from 'antd'
 import CaptchaGroup from '../ui/captcha-group.jsx'
 import useCaptchaVerification from '../ui/use-captcha-verification.js'
-import { captchaErrorText, isHostnameError } from '../ui/captcha-errors.js'
-import { hostnameAdminText } from './hostname-text.js'
+import { captchaErrorText } from '../ui/captcha-errors.js'
+import TestStages from './test-stages.jsx'
 
-export default function NativeTest({ challenge, lang, transport }) {
+export default function NativeTest({ challenge, lang, call, onFinished }) {
+  const t = (en, cn) => lang === 'zh' ? cn : en
   const [answers, setAnswers] = useState({})
-  const [message, setMessage] = useState('')
+  const [result, setResult] = useState(null)
+  const [error, setError] = useState('')
   const [done, setDone] = useState(false)
-  const [busy, setBusy] = useState(false)
   const alive = useRef(true)
-  useEffect(() => () => {
-    alive.current = false
-  }, [])
-  const zh = lang === 'zh'
-  const failure = code => setMessage(captchaErrorText(code, lang) || (zh ? '验证失败或过期，请取消后重新测试' : 'Verification failed or expired. Cancel and start again.'))
+  const finishing = useRef(false)
+  const reported = useRef({})
+  const send = body => call('api/test/action', { method: 'POST', body: { ...body, revision: challenge.revision, requestId: challenge.requestId } })
+  // postJson's transport: the login page's requests under the test's names.
   const request = (_url, options) => {
     const body = JSON.parse(options.body)
-    return (transport || fetch)('api/test/action', { ...options, credentials: 'same-origin', body: JSON.stringify({ ...body, revision: challenge.revision, requestId: challenge.requestId, action: body.action || (body.retryPart !== undefined ? 'retry' : 'finish') }) })
+    return call('api/test/action', { ...options, body: { ...body, revision: challenge.revision, requestId: challenge.requestId, action: body.action || 'retry' } })
   }
-  const progress = useCaptchaVerification(challenge, answers, setAnswers, failure, failure, () => '', request)
-  async function finish() {
-    if (!progress.receipt || busy || done) return
-    setBusy(true)
-    try {
-      const response = await request('', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'finish', captchaId: challenge.id, captchaReceipt: progress.receipt }) })
-      const result = await response.json()
-      const latest = transport ? null : await fetch('api', { credentials: 'same-origin', cache: 'no-store' })
-      if (!response.ok || result.verified !== true || result.revision !== challenge.revision || (!transport && (!latest.ok || (await latest.json()).revision !== challenge.revision))) throw new Error('Test expired')
-      if (alive.current) {
-        setDone(true)
-        setMessage((zh ? '服务端验证通过，配置版本 ' : 'Server verification passed, configuration revision ') + result.revision)
-      }
-    } catch { if (alive.current)failure() } finally {
-      if (alive.current)setBusy(false)
+  const lost = () => setError(t('Test expired or settings changed. Start again.', '测试已过期或配置已更改，请重新开始。'))
+  const progress = useCaptchaVerification(challenge, answers, setAnswers, lost, () => '', request)
+
+  // The stages, from the server.
+  useEffect(() => {
+    alive.current = true
+    let timer
+    const poll = async () => {
+      try {
+        const response = await call('api/test/status?requestId=' + challenge.requestId)
+        if (alive.current && response.ok) setResult(await response.json())
+      } catch { /* The next poll or the test itself reports it. */ }
+      if (alive.current) timer = setTimeout(poll, 2000)
     }
-  }
+    poll()
+    return () => {
+      alive.current = false
+      clearTimeout(timer)
+    }
+  }, [])
+
+  // The widget itself is the browser's to report; it proves nothing more.
+  // Whether a failure belongs to showing the widget or to the challenge in it
+  // is for the server to tell, which knows what came before.
+  useEffect(() => {
+    for (const part of Object.values(progress.parts || {})) {
+      const state = part.phase === 'ready' ? 'ready' : ['failed', 'unavailable'].includes(part.phase) ? 'failed' : null
+      if (!state || reported.current[part.key] === part.id + ':' + state) continue
+      reported.current[part.key] = part.id + ':' + state
+      send({ action: 'report', part: part.key, state, ...(state === 'failed' && part.error ? { code: part.error } : {}) }).catch(() => {})
+    }
+  }, [progress])
+
+  useEffect(() => {
+    if (!progress.receipt || finishing.current) return
+    finishing.current = true
+    const finish = async () => {
+      try {
+        const response = await send({ action: 'finish', captchaId: challenge.id, captchaReceipt: progress.receipt })
+        const answer = await response.json()
+        if (!response.ok || answer.verified !== true || answer.revision !== challenge.revision) throw new Error('Test expired')
+        const status = await call('api/test/status?requestId=' + challenge.requestId)
+        if (!alive.current) return
+        if (status.ok) setResult(await status.json())
+        setDone(true)
+        onFinished?.()
+      } catch {
+        finishing.current = false
+        if (alive.current) lost()
+      }
+    }
+    finish()
+  }, [progress.receipt])
+
   return (
-    <div>
-      {!done && <CaptchaGroup challenge={challenge} answers={answers} setAnswers={setAnswers} lang={lang} labels={{ refreshCaptcha: zh ? '重试' : 'Retry' }} mode={document.documentElement.dataset.theme || 'light'} test progress={progress} disabled={busy} allowRefresh={false} onRefresh={failure} onError={failure} />}
-      <Button disabled={!progress.receipt || busy || done} onClick={finish}>{zh ? '测试服务端验证' : 'Verify provider response'}</Button>
-      {[progress.error, ...Object.values(progress.partErrors || {})].some(isHostnameError) && <Alert showIcon type="error" message={hostnameAdminText[zh ? 1 : 0]} />}
-      {message && <Alert showIcon type={done ? 'success' : 'error'} message={message} />}
+    <div className="console-test">
+      {!done && <CaptchaGroup challenge={challenge} answers={answers} setAnswers={setAnswers} lang={lang} labels={{}} mode={document.documentElement.dataset.theme || 'light'} test progress={progress} />}
+      {error && !done && <Alert showIcon type="error" message={captchaErrorText(error, lang) || error} />}
+      <TestStages result={result} lang={lang} />
     </div>
   )
 }

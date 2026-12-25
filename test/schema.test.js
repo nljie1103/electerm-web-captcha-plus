@@ -64,6 +64,12 @@ const legacyManaged = [
   'TENCENT_HOSTNAME',
   'GEETEST_HOSTNAME',
   'HCAPTCHA_HOSTNAME',
+  // v0.15.0: CAPTCHA validity, the console's entry password, emailed codes.
+  'CAPTCHA_VALIDITY_SECONDS',
+  'ENABLE_CONSOLE_PASSWORD',
+  'EMAIL_CODE_SECONDS',
+  'EMAIL_RESEND_SECONDS',
+  'MFA_MAX_ATTEMPTS',
   // v0.12.0: rate limiting and resource protection (limits/catalog.js).
   ...limitFieldNames
 ]
@@ -100,6 +106,13 @@ const legacyDefaults = {
   ENABLE_TOTP: '0',
   MFA_MODE: 'all',
   RECAPTCHA_MIN_SCORE: '0.5',
+  // v0.15.0. Existing deployments get the same: two minutes as before, and
+  // the password once on entering the console.
+  CAPTCHA_VALIDITY_SECONDS: '120',
+  ENABLE_CONSOLE_PASSWORD: '1',
+  EMAIL_CODE_SECONDS: '300',
+  EMAIL_RESEND_SECONDS: '60',
+  MFA_MAX_ATTEMPTS: '5',
   ...limitDefaults
 }
 const sorted = list => [...list].sort()
@@ -140,7 +153,7 @@ test('.env.example documents every managed field with its default', () => {
 })
 
 test('validation rejects unknown, oversized and out-of-range values', () => {
-  assert.doesNotThrow(() => validateSettings({ SMTP_PORT: '465', LOGIN_IP_FAILURE_LIMIT: '2', TENCENT_REGION: 'intl', CAPTCHA_TYPE: 'image,altcha' }))
+  assert.doesNotThrow(() => validateSettings({ CAPTCHA_VALIDITY_SECONDS: '60', ENABLE_CONSOLE_PASSWORD: '0', SMTP_PORT: '465', LOGIN_IP_FAILURE_LIMIT: '2', TENCENT_REGION: 'intl', CAPTCHA_TYPE: 'image,altcha' }))
   for (const bad of [
     null,
     [],
@@ -159,7 +172,12 @@ test('validation rejects unknown, oversized and out-of-range values', () => {
     { TENCENT_REGION: 'us' },
     { CAPTCHA_TYPE: 'image,image' },
     { TIANAI_MODE: 'some' },
-    { MFA_MODE: 'none' }
+    { MFA_MODE: 'none' },
+    ...['', '0', '-120', '59', '601', '120.5', '1e2', ' 120', '120s', 'Infinity', '99999'].map(value => ({ CAPTCHA_VALIDITY_SECONDS: value })),
+    { ENABLE_CONSOLE_PASSWORD: 'false' },
+    { EMAIL_CODE_SECONDS: '601' },
+    { EMAIL_RESEND_SECONDS: '0' },
+    { MFA_MAX_ATTEMPTS: '100' }
   ]) assert.throws(() => validateSettings(bad), TypeError, JSON.stringify(bad))
   assert.throws(() => validateLoginGuardField('LOGIN_GLOBAL_WINDOW_SECONDS', '9'), /login protection limit/)
   assert.doesNotThrow(() => validateLoginGuardField('SMTP_PORT', 'not checked here'))

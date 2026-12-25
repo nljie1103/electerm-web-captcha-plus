@@ -7,7 +7,7 @@
 Add CAPTCHA, multi-factor authentication and access controls
 to a self-hosted Electerm Web without replacing its terminal or patching its authentication source.
 
-[![Version](https://img.shields.io/badge/version-v0.14.2-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.14.2)
+[![Version](https://img.shields.io/badge/version-v0.15.0-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.15.0)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -23,12 +23,12 @@ to a self-hosted Electerm Web without replacing its terminal or patching its aut
 
 | Feature | Description |
 |:---|:---|
-| CAPTCHA | Local character CAPTCHA, ALTCHA, embedded Tianai (outside BaoTa-managed directories) and commercial providers; all selected checks must pass |
+| CAPTCHA | Local character CAPTCHA, ALTCHA, embedded Tianai (outside BaoTa-managed directories) and commercial providers; all selected checks must pass, each with its own state, one configurable validity period (120 s by default) and its own retry |
 | Availability | Background health monitoring, automatic Tianai recovery and idle sleep; optional per-slot fallback character CAPTCHA (off by default; every other slot still required) |
 | MFA | Email OTP, TOTP, all/either mode and single-use recovery codes |
 | Access controls | Trusted IP sources, one-click Nginx repair (source and Docker), allowlist, temporary IP bans and global login pause |
 | Rate limiting & resource protection | Per-second and per-minute limits per IP, IPv6 prefix, session, account and globally, concurrency with bounded queues, per-provider resource budgets, mandatory ceilings that cannot be switched off, live console status ([guide](docs/rate-limiting.md)) |
-| Security console | Bilingual UI, unified saving, independent tests and reauthenticated hidden-field viewing |
+| Security console | Only inside a genuine Electerm session, with the password once per session (optional, on by default) instead of at every change; bilingual, staged CAPTCHA tests, separate mail server, test message and email factor |
 | Persistence | Encrypted credentials, audit, configuration rollback and TOTP replay protection |
 | Online updates | Stable release checks, optional host updater (a restricted root host agent on Docker hosts) and terminal fallback |
 | Lasting protection | Stays registered by default: in the deployment's own Compose file for Docker (survives panel rebuilds and image updates), checked before every start on source hosts; a host that would not enforce it does not start, never password-only |
@@ -74,7 +74,7 @@ Stable versions are published through GitHub Releases. Before every release, Git
 After reviewing and trusting the [bootstrap script](bootstrap.sh), paste this single command in your server terminal (curl required):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.2/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.15.0/bootstrap.sh | bash
 ```
 
 The script fetches a pinned version and opens the management menu. It first detects compatible source hosts, official Compose projects and containers read-only (a unique match is selected directly) and shows the deployment, versions, service, components and permissions. Every change first shows one complete plan and asks **once**; nothing changes before you confirm.
@@ -145,8 +145,9 @@ See [.env.example](.env.example). Saved settings take precedence over environmen
 
 The default settings directory is `DB_PATH/captcha-plus`. A custom `CAPTCHA_SETTINGS_DIR` must be absolute, private, writable by the host (mode 0700) and outside web-served static directories. Its settings are backed up automatically before an upgrade; back up the host's own data yourself. The standard uninstall retains data but removes additional login protection. The store is independent of Plus and is not automatically migrated.
 
-- Ordinary configuration responses omit secret values. Reauthenticated individual viewing is audited without values; display expires after 30 seconds, section changes or window blur. The clipboard is not automatically cleared.
-- Commercial CAPTCHA tests load vendor SDKs in an isolated sandbox without same-origin access; editing and saving continue without a reload. Verification is server-side; never use test keys for production protection.
+- The console needs a genuine administrator session for every request; the password step on entering it can be switched off, the session cannot ([details](docs/install.md#the-security-console)).
+- Ordinary configuration responses omit secret values. Individual viewing needs the password once in the session and is audited without values; display expires after 30 seconds, section changes or window blur. The clipboard is not automatically cleared.
+- Commercial CAPTCHA tests load vendor SDKs in a window of their own, which can reach the test and nothing else of the console. Verification is server-side; never use test keys for production protection.
 - Behind a reverse proxy without a trusted IP source, all visitors share the proxy address's per-IP allowances (for example CAPTCHA issuance, adjustable under Rate Limiting & Resource Protection); after IP repair each real visitor address is counted separately.
 - Behind a reverse proxy, the official host's own login backoff counts every visitor as the proxy address, allowlisted administrators included; the extension cannot change that through the extension API. See the [known limitation](docs/install.md#known-limitation-the-hosts-login-backoff-behind-a-proxy) for what helps.
 - Multi-instance deployment is not certified. Session revocation and continuous whitelist session IP validation would need host support; see [possible host capabilities](docs/host-extension-api.md).
@@ -202,7 +203,7 @@ Browser tests require Chromium and OpenSSL; commercial APIs use synthetic respon
 
 ## 🗺️ Roadmap
 
-Unified rate limiting and resource protection shipped in v0.12.0; see [rate limiting](docs/rate-limiting.md). v0.13.0 is a quality release that fixes security and performance issues on the sign-in path and cleans up the repository. v0.14.0 loads CAPTCHAs faster and verifies the release signature before every installation and update; see [performance](docs/performance.md) and [release signatures](docs/install.md#release-signatures). v0.14.1 repairs the reverse proxy's visitor address in more arrangements, supports containers started with `docker run` and states the [hostname rules](docs/providers.md#login-hostnames-and-several-domains) of commercial CAPTCHAs. v0.14.2 reorganizes the management menu, separates the online update and Nginx repair permissions and adds complete backup, recovery and uninstallation. Further plans are on the [roadmap](docs/roadmap.md).
+Unified rate limiting and resource protection shipped in v0.12.0; see [rate limiting](docs/rate-limiting.md). v0.13.0 is a quality release that fixes security and performance issues on the sign-in path and cleans up the repository. v0.14.0 loads CAPTCHAs faster and verifies the release signature before every installation and update; see [performance](docs/performance.md) and [release signatures](docs/install.md#release-signatures). v0.14.1 repairs the reverse proxy's visitor address in more arrangements, supports containers started with `docker run` and states the [hostname rules](docs/providers.md#login-hostnames-and-several-domains) of commercial CAPTCHAs. v0.14.2 reorganizes the management menu, separates the online update and Nginx repair permissions and adds complete backup, recovery and uninstallation. v0.15.0 gives every CAPTCHA a life and a retry of its own, makes the tests of commercial CAPTCHAs work and replaces the password at every change with one per console session. Further plans are on the [roadmap](docs/roadmap.md).
 
 ---
 

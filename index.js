@@ -214,6 +214,9 @@ export function createExtension(env = process.env, options) {
     },
     health: () => ({ policy: healthPolicy(current.env), providers: health.snapshot(), tianai: local ? local.status() : null }),
     limits: () => protection.snapshot(),
+    // Whether the console asks for the password once per session. Only an
+    // explicit '0' in the active policy turns it off.
+    consolePassword: () => current.env.ENABLE_CONSOLE_PASSWORD !== '0',
     // Display only: the hostname the console itself was opened on.
     hostnames: req => hostnameLog.report(current.env, parseCaptchaTypes(current.env.CAPTCHA_TYPE), 'https://' + req.headers.host),
     activate: (next) => {
@@ -308,6 +311,9 @@ export function createExtension(env = process.env, options) {
               } else if (!ready) {
                 pastCaptcha = false
                 attempt.captchaRejected()
+                // Not a wrong password: the page repeats what expired.
+                const state = mfa.captchaState(req, Date.now(), browserKey(req))
+                if (req.body?.captchaId !== undefined) res.status(401).json({ error: state?.expiredParts?.length ? 'captcha-expired' : 'captcha-required', ...state })
               }
               return ready === true && current === policy && !signal?.aborted
             },

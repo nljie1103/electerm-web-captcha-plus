@@ -70,6 +70,25 @@ test('a slow script is reported after the deadline and never requested twice', a
   assert.equal(await later, page.hcaptcha)
 })
 
+test('a widget is not rendered before the vendor announces its SDK; one that never does is used all the same', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let ready = 0
+  const announced = loader.loadSdk('hcaptcha').then(() => ready++)
+  page.hcaptcha = { render() {} }
+  scripts[0].onload()
+  await settle()
+  assert.equal(ready, 0, 'the script alone is not enough')
+  assert.equal(typeof page.plusNativeReady_hcaptcha, 'function', 'the vendor still finds its callback')
+  page.plusNativeReady_hcaptcha()
+  await announced
+  assert.equal(ready, 1)
+  const silent = loader.loadSdk('turnstile')
+  page.turnstile = { render() {} }
+  scripts[1].onload()
+  t.mock.timers.tick(loader.sdkAnnounceMs)
+  assert.equal(await silent, page.turnstile)
+})
+
 test('the other Tencent region needs a new page; unknown providers load nothing', async () => {
   const china = loader.loadSdk('tencent', { region: 'cn' })
   await assert.rejects(loader.loadSdk('tencent', { region: 'intl' }), /tencent-region-reload/)
