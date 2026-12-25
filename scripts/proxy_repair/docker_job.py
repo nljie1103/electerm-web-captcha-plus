@@ -22,7 +22,7 @@ import proxy_config
 from job_errors import JobError, failing_as
 from manager import common, docker_host, docker_install
 
-from . import nginx_route, repair_plan, root_helper, sudo_rule
+from . import nginx_route, repair_plan, root_helper, sudo_rule, verification
 
 JOURNAL = 'repair-journal.json'
 
@@ -67,12 +67,13 @@ def base_trust_free(dep):
     )
 
 
-def live_facts(dep):
-    """(env, port, network, gateway) of the running, registered container."""
+def live_facts(dep, registered=True):
+    """(env, port, network, gateway) of the running container; registered=False
+    before an installation, for a plan (the container is recreated afterwards)."""
     info = dep.container_info()
     with failing_as('extension-missing'):
         common.require(
-            docker_host.registration(info, dep.home) == 'extension',
+            not registered or docker_host.registration(info, dep.home) == 'extension',
             'The container runs without CAPTCHA Plus; run "install.sh docker upgrade" first',
         )
     env = docker_host.container_env(info)
@@ -175,6 +176,12 @@ def repair(dep, target, progress, web):
                 journal_path(dep.home).unlink(missing_ok=True)
             raise
         journal_path(dep.home).unlink(missing_ok=True)
+        verification.save(
+            docker_host.agent_dir(dep.home),
+            dict(zip(docker_host.TRUST_KEYS, ('trusted-proxy', address, plan['token']))),
+            result,
+            'console' if web else 'terminal',
+        )
         return result
 
 
@@ -209,14 +216,16 @@ def recover(dep):
     journal_path(dep.home).unlink(missing_ok=True)
 
 
-def assess(dep, domain):
+def assess(dep, domain, registered=True):
     """Facts a repair or authorization would bind to, read-only.
 
     Returns {'domain', 'port', 'gateway', 'network', 'helper', 'nginx',
     'config', 'source', 'existing'}; 'existing' is the installed helper's plan
     when one exists for this deployment.
     """
-    env, port, network, address = live_facts(dep)
+    env, port, network, address = (
+        live_facts(dep) if registered else live_facts(dep, registered=False)
+    )
     base_trust_free(dep)
     helper = helper_for(dep.compose, dep.service)
     existing = None
@@ -258,6 +267,18 @@ def assess(dep, domain):
         'real_ip': first['real_ip'],
         'existing': existing,
     }
+
+
+def revoke_console(dep):
+    """Withdraw the console's single-use grant, whatever is left of it. The
+    repaired sites, the helper, the proof and the proxy trust stay. Returns
+    the state the grant had."""
+    caps = docker_host.capabilities(dep.home)
+    state = docker_host.grant_state(caps['repair'])
+    if caps['repair']:
+        caps['repair'] = None
+        docker_host.save_capabilities(dep.home, caps)
+    return state
 
 
 def install_helper(found):
@@ -308,6 +329,7 @@ def revoke(dep):
     changed = trust.exists() or trust.is_symlink()
     if changed:
         trust.unlink()
-    with contextlib.suppress(FileNotFoundError):
-        journal_path(dep.home).unlink()
+    for path in (journal_path(dep.home), docker_host.agent_dir(dep.home) / verification.FILE):
+        with contextlib.suppress(FileNotFoundError):
+            path.unlink()
     return changed

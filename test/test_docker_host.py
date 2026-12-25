@@ -352,7 +352,7 @@ if __name__ == '__main__':
 
 
 class MenuComponents(unittest.TestCase):
-    """All eight component combinations map to the right installer runs."""
+    """All eight component combinations map to one installer run with one plan."""
 
     def test_every_combination(self):
         import itertools
@@ -365,31 +365,14 @@ class MenuComponents(unittest.TestCase):
             for bits in itertools.product((False, True), repeat=3):
                 chosen = dict(zip(tui.COMPONENTS, bits))
                 steps = tui.install_steps(kind, base, chosen, none)
+                self.assertEqual(len(steps), 1)
                 first = steps[0]
                 self.assertEqual(first[: len(base)], base)
+                # Each option stands for itself; none implies another.
                 self.assertEqual('--tianai' in first, chosen['tianai'])
-                if kind == 'docker':
-                    self.assertEqual('--online-update' in first, chosen['online_update'])
-                    self.assertNotIn('--no-web-repair', first)
-                    self.assertEqual(len(steps), 2 if chosen['nginx'] else 1)
-                    if chosen['nginx']:
-                        self.assertEqual(
-                            steps[1],
-                            ['docker', 'authorize-repair', '--compose-file', '/c/compose.yaml'],
-                        )
-                else:
-                    self.assertEqual(
-                        '--online-update' in first, chosen['online_update'] or chosen['nginx']
-                    )
-                    self.assertEqual('--no-web-repair' in first, not chosen['nginx'])
-                    self.assertEqual(len(steps), 1)
-        # An installed component is never authorized again, nor removed when unchecked.
-        installed = dict.fromkeys(tui.COMPONENTS, True)
-        self.assertEqual(
-            len(tui.install_steps('docker', ['docker', 'upgrade'], installed, installed)), 1
-        )
-        steps = tui.install_steps('docker', ['docker', 'upgrade'], none, installed)
-        self.assertEqual(steps, [['docker', 'upgrade']])
+                self.assertEqual('--online-update' in first, chosen['online_update'])
+                self.assertEqual('--web-repair' in first, chosen['nginx'])
+                self.assertEqual(len(first), len(base) + sum(bits))
 
 
 class AgentRelease(unittest.TestCase):

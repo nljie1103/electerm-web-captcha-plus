@@ -215,3 +215,14 @@ test('D51 extension: sign-in limits per client and the account backoff answer 42
   assert.equal(await signIn(login, '203.0.113.9'), 200)
   assert.equal(protection.snapshot().account.backoff, 0, 'a success clears it')
 })
+test('the overview for the host counts bans and names no address', () => {
+  let now = 1000
+  const guard = createLoginGuard({ ENABLE_LOGIN_IP_BAN: '1', LOGIN_IP_FAILURE_LIMIT: '2', LOGIN_IP_BAN_SECONDS: '60', ENABLE_LOGIN_GLOBAL_PAUSE: '1' }, { clock: () => now })
+  assert.deepEqual(guard.overview(), { ipBan: { enabled: true, active: 0 }, globalPause: { enabled: true, seconds: 0 } })
+  for (let i = 0; i < 2; i++) guard.admit({ socket: { remoteAddress: '203.0.113.9' } }, null).finish(true)
+  assert.equal(guard.overview().ipBan.active, 1)
+  assert.equal(JSON.stringify(guard.overview()).includes('203.0.113'), false)
+  now += 61_000
+  assert.equal(guard.overview().ipBan.active, 0)
+  assert.deepEqual(createLoginGuard({}).overview(), { ipBan: { enabled: false, active: 0 }, globalPause: { enabled: false, seconds: 0 } })
+})

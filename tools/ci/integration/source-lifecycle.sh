@@ -2,9 +2,12 @@
 # Real systemd + sudo: install with online-update authorization and the
 # startup guard (persistence), verified upgrades with backup retention,
 # restoration after a rebuild, refusal of an incompatible host, rollback of a
-# broken candidate, the installer menu on a terminal, uninstall.
+# broken candidate, the management menu on a terminal (upgrade, rollback to a
+# signed release and back), backups and their restoration, restart, standard
+# and complete uninstallation.
 set -euo pipefail
 . /it/lib.sh
+settings=$HOME/electerm-data/captcha-plus
 
 step 'Host service'
 setup_host
@@ -40,16 +43,20 @@ offline=(env https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 http_
 grep -q '^Usage: electerm-captcha' <<<"$("${offline[@]}" "$cli" help </dev/null)" || fail 'help'
 grep -q "Source $HOST_DIR · electerm-web.service: v$(installed_version "$EXT_DIR")" <<<"$("${offline[@]}" "$cli" --lang en version </dev/null)" || fail 'version'
 out=$("${offline[@]}" "$cli" --lang en status </dev/null 2>&1) || { echo "$out"; fail 'status failed'; }
-grep -q 'Service: active' <<<"$out" || { echo "$out"; fail 'status output'; }
+grep -q 'Service Status: Running' <<<"$out" && grep -q 'Extension Status: Loaded' <<<"$out" && grep -q 'Online Update: Authorized' <<<"$out" && grep -q 'Nginx Repair Authorization: Unauthorized' <<<"$out" || { echo "$out"; fail 'status output'; }
 grep -q "Extension: $EXT_DIR" <<<"$("${offline[@]}" "$cli" --lang en config </dev/null)" || fail 'config'
 "${offline[@]}" "$cli" --lang en logs installer -n 3 </dev/null >/dev/null 2>&1 || true
 admin systemctl stop electerm-web.service </dev/null
 out=$("${offline[@]}" "$cli" --lang en status </dev/null 2>&1) || { echo "$out"; fail 'status with the service stopped failed'; }
 # A stopped Node service may end as 'failed' (its exit status on SIGTERM).
-grep -qE 'Service: (inactive|failed)' <<<"$out" || { echo "$out"; fail 'stopped service not reported'; }
+grep -qE 'Service Status: (Stopped|Failed)' <<<"$out" || { echo "$out"; fail 'stopped service not reported'; }
 "${offline[@]}" "$cli" --lang en doctor </dev/null >/tmp/doctor.log 2>&1 || { cat /tmp/doctor.log; fail 'doctor with the service stopped failed'; }
+grep -qE 'Electerm Web service: (Stopped|Failed)' /tmp/doctor.log || { cat /tmp/doctor.log; fail 'doctor does not report the stopped service'; }
 admin systemctl start electerm-web.service </dev/null
 wait_status 200 http://127.0.0.1:5577/
+"${offline[@]}" "$cli" --lang en doctor </dev/null >/tmp/doctor.log 2>&1 && grep -q ': 0 errors, ' /tmp/doctor.log || { cat /tmp/doctor.log; fail 'doctor finds errors in a working deployment'; }
+sed 's/^/    | /' /tmp/doctor.log
+grep -q 'no required sign-in CAPTCHA' /tmp/doctor.log || fail 'doctor does not warn about the missing CAPTCHA'
 [ "$before" = "$(snapshot)" ] || fail 'a read-only command changed the deployment'
 status=0
 "$cli" --lang en update </dev/null >/tmp/update.log 2>&1 || status=$?
@@ -116,29 +123,98 @@ expect_status 401 http://127.0.0.1:5577/captcha-settings/
 failed=$(find "$HOME" -maxdepth 2 -name .captcha-plus-failed-candidate | wc -l)
 [ "$failed" = 1 ] || fail "expected 1 failed candidate, found $failed"
 pass 'rollback restored the working version; failed candidate kept for diagnosis'
+rm -rf /tmp/broken-src
+log=$(with_tty y bash "$EXT_SRC/install.sh" source clean-backups --host "$HOST_DIR" --systemd electerm-web.service 2>&1) || { echo "$log"; fail 'clean-backups failed'; }
+expect_confirmations 1 "$log" 'clean-backups'
+[ -z "$(find "$HOME" -maxdepth 2 -name .captcha-plus-failed-candidate)" ] || fail 'the failed candidate is still there'
+[ "$(find "$HOME" -maxdepth 1 -name 'electerm-web-captcha-plus-installed-backup-*' | wc -l)" = 2 ] || fail 'a retained backup was deleted'
+pass 'cleaning removes the failed candidate only'
 
-step 'Installer menu on a terminal: language, Install / Upgrade, one confirmation'
-# English (2), Install / Upgrade (1), keep the components (Enter), the plan (y),
-# back to the menu (Enter), Exit (0).
-log=$(cd "$HOME" && ANSWER_MENU='2,1,,,0' with_tty y bash "$EXT_SRC/install.sh" --no-color 2>&1) || { echo "$log"; fail 'menu run failed'; }
-printf '%s\n' "$log" > /tmp/menu-transcript.log
+step 'Management menu on a terminal: language, upgrade, one confirmation'
+# The installer is one release ahead, so that the menu has an upgrade to offer.
+next=/tmp/next-src
+cp -a "$EXT_SRC" "$next"
+node -e "const f='$next/package.json',p=require(f);p.version='90.0.0';require('fs').writeFileSync(f,JSON.stringify(p,null,2)+'\n')"
+git -C "$next" -c user.name=ci -c user.email=ci@localhost commit -qam 'ci: next release'
+current=$(installed_version "$EXT_DIR")
+# English (2), Upgrade (1), the plan (y), back (Enter), Exit (0).
+log=$(cd "$HOME" && ANSWER_MENU='2,1,,0' with_tty y bash "$next/install.sh" --no-color 2>&1) || { echo "$log"; fail 'menu run failed'; }
 # The terminal session as the administrator saw it, kept in the scenario log.
-sed 's/^/    | /' /tmp/menu-transcript.log
+sed 's/^/    | /' <<<"$log"
 expect_confirmations 1 "$log" 'menu upgrade'
-grep -q '== Electerm Web CAPTCHA Plus ==' <<<"$log" && grep -q '1. Install / Upgrade' <<<"$log" || { echo "$log"; fail 'main menu not shown'; }
-grep -q '== Choose components ==' <<<"$log" || { echo "$log"; fail 'component selection not shown'; }
-grep -q 'passwordless stop/start of electerm-web.service' <<<"$log" || { echo "$log"; fail 'service permission not reused'; }
-! grep -q 'New permissions' <<<"$log" || { echo "$log"; fail 'the menu asked for a new permission'; }
-grep -q 'Select: ' <<<"$log" && ! grep -q '选择: ' <<<"$log" || { echo "$log"; fail 'menu not in the chosen language'; }
+for part in '1. Upgrade CAPTCHA Plus' '2. Component Management' '3. Service Maintenance and Diagnostics' '4. Backup and Recovery' '5. Uninstallation' '6. Language Settings' '0. Exit' "CAPTCHA Plus: v$current" '[Success]'; do
+  grep -qF -- "$part" <<<"$log" || fail "main menu without: $part"
+done
+! grep -q '^7\. ' <<<"$log" || fail 'a seventh category'
+! grep -q 'Select Installation Components' <<<"$log" || fail 'an upgrade asked for components'
+grep -q 'same permissions, loads the new release afterwards' <<<"$log" || fail 'service permission not reused'
+! grep -q 'New permissions' <<<"$log" || fail 'the menu asked for a new permission'
+grep -q 'Select: ' <<<"$log" && ! grep -q '请选择' <<<"$log" || fail 'menu not in the chosen language'
+[ "$(installed_version "$EXT_DIR")" = 90.0.0 ] || fail 'the menu did not upgrade'
 [ "$(python3 -c 'import json,os;print(json.load(open(os.path.expanduser("~/.config/electerm-captcha-plus/menu.json")))["lang"])')" = en ] || fail 'language not kept'
-pass 'menu: one language, components kept, one confirmation (transcript above)'
+wait_status 401 http://127.0.0.1:5577/captcha-settings/
+pass 'menu: six categories, one language, components kept, one confirmation (transcript above)'
+
+step 'Menu: roll back to a signed official release'
+# Backup and Recovery (4), Roll Back (3), the first release offered (1), the
+# plan (y), back (Enter, 0), Exit (0). The language is remembered.
+if git ls-remote --exit-code https://github.com/nljie1103/electerm-web-captcha-plus.git refs/tags/v0.14.1 >/dev/null; then
+  log=$(cd "$HOME" && ANSWER_MENU='4,3,1,,0,0' with_tty y bash "$next/install.sh" --no-color 2>&1) || { echo "$log"; fail 'menu rollback failed'; }
+  sed 's/^/    | /' <<<"$log"
+  expect_confirmations 1 "$log" 'menu rollback'
+  back=$(installed_version "$EXT_DIR")
+  case $back in 0.*) ;; *) fail "rolled back to $back" ;; esac
+  wait_status 401 http://127.0.0.1:5577/captcha-settings/
+  pass "rolled back to the signed release v$back, one confirmation"
+else
+  pass 'SKIPPED: GitHub is not reachable from this container'
+fi
+log=$(with_tty y bash "$EXT_SRC/install.sh" source upgrade --host "$HOST_DIR" --systemd electerm-web.service 2>&1) || { echo "$log"; fail 'upgrade after the rollback failed'; }
+expect_confirmations 1 "$log" 'upgrade after the rollback'
+[ "$(installed_version "$EXT_DIR")" = "$current" ] || fail 'this release is not installed again'
+wait_status 401 http://127.0.0.1:5577/captcha-settings/
+wait_grants true false 'after the rollback and the upgrade'
+
+step 'Backup and restore: extension, settings and key together'
+policy() {
+  node --input-type=module -e "
+const { openSecurityStore } = await import('$EXT_DIR/settings/store.js')
+const store = openSecurityStore('$settings')
+try { if (process.argv[1]) store.save(store.read().revision, JSON.parse(process.argv[1])); console.log(store.read().value.CAPTCHA_TYPE) } finally { store.close() }" "${1:-}"
+}
+policy '{"CAPTCHA_TYPE":"image"}' >/dev/null
+log=$(with_tty '' bash "$EXT_SRC/install.sh" source backup --host "$HOST_DIR" --systemd electerm-web.service 2>&1) || { echo "$log"; fail 'backup failed'; }
+saved=$(sed -n 's/.*Backup ID: //p' <<<"$log" | tr -d '\r')
+[ -n "$saved" ] || { echo "$log"; fail 'no backup ID'; }
+store=$(echo "$HOME"/.local/state/electerm-captcha-plus/backups/*)
+[ "$(stat -c %a "$store/$saved")" = 700 ] && [ "$(stat -c %a "$store/$saved/settings/settings.key")" = 600 ] || fail 'the backup is readable by others'
+policy '{"CAPTCHA_TYPE":"altcha"}' >/dev/null
+[ "$(policy)" = altcha ] || fail 'control: policy not changed'
+log=$(with_tty y bash "$EXT_SRC/install.sh" source restore --backup "$saved" --host "$HOST_DIR" --systemd electerm-web.service 2>&1) || { echo "$log"; fail 'restore failed'; }
+expect_confirmations 1 "$log" 'restore'
+[ "$(policy)" = image ] || fail 'the settings were not restored'
+wait_status 401 http://127.0.0.1:5577/captcha-settings/
+printf x >> "$store/$saved/extension/index.js"
+log=$(with_tty '' bash "$EXT_SRC/install.sh" source restore --backup "$saved" --host "$HOST_DIR" --systemd electerm-web.service 2>&1) && { echo "$log"; fail 'a damaged backup was restored'; }
+expect_confirmations 0 "$log" 'refused restore'
+log=$(with_tty y bash "$EXT_SRC/install.sh" source clean-backups --backup "$saved" --host "$HOST_DIR" --systemd electerm-web.service 2>&1) || { echo "$log"; fail 'clean-backups failed'; }
+[ ! -e "$store/$saved" ] || fail 'the chosen backup is still there'
+[ -n "$(ls "$store")" ] || fail 'other backups were deleted'
+pass 'restored with one confirmation; a damaged backup is refused; only the chosen one is deleted'
+
+step 'Restart: only this service, CAPTCHA Plus verified afterwards'
+log=$(with_tty y bash "$EXT_SRC/install.sh" source restart --host "$HOST_DIR" --systemd electerm-web.service 2>&1) || { echo "$log"; fail 'restart failed'; }
+expect_confirmations 1 "$log" 'restart'
+grep -q 'CAPTCHA Plus is loaded' <<<"$log" || { echo "$log"; fail 'the restart was not verified'; }
 
 step 'Status asks nothing'
 log=$(with_tty '' bash "$EXT_SRC/install.sh" source status --host "$HOST_DIR" 2>&1) || { echo "$log"; fail 'status failed'; }
 expect_confirmations 0 "$log" 'status'
 
 step 'Uninstall removes registration and the service grant (one confirmation)'
-with_tty y bash "$EXT_SRC/install.sh" source uninstall --host "$HOST_DIR" --systemd electerm-web.service >/tmp/uninstall.log 2>&1 || { cat /tmp/uninstall.log; fail 'uninstall failed'; }
+log=$(with_tty y bash "$EXT_SRC/install.sh" source uninstall --host "$HOST_DIR" --systemd electerm-web.service 2>&1) && { echo "$log"; fail 'y accepted instead of UNINSTALL'; }
+[ -e "$HOST_DIR/config.js" ] || fail 'a cancelled uninstall changed the host'
+with_tty UNINSTALL bash "$EXT_SRC/install.sh" source uninstall --host "$HOST_DIR" --systemd electerm-web.service >/tmp/uninstall.log 2>&1 || { cat /tmp/uninstall.log; fail 'uninstall failed'; }
 expect_confirmations 1 "$(cat /tmp/uninstall.log)" 'uninstall'
 [ ! -e "$HOST_DIR/config.js" ] || fail 'config.js still present'
 [ ! -e "$dropin" ] || fail 'startup guard still present'
@@ -150,3 +226,23 @@ if systemctl is-active --quiet "$unit"; then fail 'updater still active'; fi
 [ ! -e "$HOME/.local/bin/electerm-captcha" ] || fail 'management command left behind after uninstall'
 python3 -c 'import json,os,sys; d=json.load(open(os.path.expanduser("~/.local/state/electerm-captcha-plus/installations.json"))); sys.exit(1 if d["installations"] else 0)' || fail 'deployment record left behind'
 pass 'uninstalled; startup guard, grant and management command removed; updater stopped'
+[ -f "$settings/settings.key" ] && [ -f "$EXT_DIR/package.json" ] && [ -n "$(ls "$store")" ] || fail 'a standard uninstallation removed settings, files or backups'
+
+step 'Complete uninstallation: everything of the extension, nothing of Electerm Web'
+log=$(with_tty y bash "$EXT_SRC/install.sh" source install --host "$HOST_DIR" --systemd electerm-web.service --online-update 2>&1) || { echo "$log"; fail 'install over kept data failed'; }
+[ "$(policy)" = image ] || fail 'the kept settings were not used again'
+echo kept > "$HOME/electerm-data/marker"
+env_before=$(sha256sum "$HOST_DIR/.env")
+log=$(with_tty UNINSTALL bash "$EXT_SRC/install.sh" source uninstall --purge --host "$HOST_DIR" --systemd electerm-web.service 2>&1) && { echo "$log"; fail 'UNINSTALL accepted instead of PURGE'; }
+# Uninstallation (5), Complete (2), the plan (PURGE), from the installed copy that deletes itself.
+log=$(cd "$HOME" && ANSWER_MENU='5,2,' with_tty PURGE "$HOME/.local/bin/electerm-captcha" --no-color 2>&1) || { echo "$log"; fail 'complete uninstallation failed'; }
+sed 's/^/    | /' <<<"$log"
+expect_confirmations 1 "$log" 'complete uninstallation'
+for path in "$EXT_DIR" "$settings" "$store" "$dropin" "$HOST_DIR/config.js" "$HOME/.local/bin/electerm-captcha"; do
+  [ ! -e "$path" ] || { echo "$log"; fail "left behind: $path"; }
+done
+[ -z "$(find "$HOME" -maxdepth 1 -name 'electerm-web-captcha-plus-installed-backup-*')" ] || fail 'retired copies left behind'
+[ "$(cat "$HOME/electerm-data/marker")" = kept ] && [ "$(sha256sum "$HOST_DIR/.env")" = "$env_before" ] || fail 'Electerm data or .env changed'
+wait_status 200 http://127.0.0.1:5577/
+expect_status 404 http://127.0.0.1:5577/captcha-settings/
+pass 'the official service runs with its own data and password; nothing of the extension is left'

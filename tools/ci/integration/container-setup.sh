@@ -13,6 +13,9 @@ deployer ALL=(ALL:ALL) ALL
 EOF
 chmod 0440 /etc/sudoers.d/90-ci-admin
 visudo -c >/dev/null
+# RHEL and some Ubuntu images let only root look into this directory, Debian
+# lets everyone. The panel images cover the closed one.
+if [ -d /www/server ]; then chmod 0750 /etc/sudoers.d; fi
 
 cp -a /host-src /home/deployer/electerm-web
 rm -rf /home/deployer/electerm-web/config.js /home/deployer/electerm-web/.env

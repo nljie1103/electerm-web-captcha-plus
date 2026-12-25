@@ -13,9 +13,9 @@ from pathlib import Path
 import job_errors
 import provision_updater
 import proxy_config
-from manager import common, deploy, host_env, systemd
+from manager import common, deploy, host_env, messages, systemd
 
-from . import env_file, nginx_route, repair_plan, root_helper, sudo_rule
+from . import env_file, nginx_route, repair_plan, root_helper, sudo_rule, verification
 
 JOURNAL = 'proxy-repair-journal.json'
 
@@ -146,6 +146,7 @@ def repair_job(settings, destination, command, progress, admin=False):
                 (settings / JOURNAL).unlink(missing_ok=True)
             raise
         (settings / JOURNAL).unlink(missing_ok=True)
+        verification.save(settings, expected, result, 'terminal' if admin else 'console')
         prune_env_backups(host, deploy.keep_backups())
         return result
 
@@ -221,6 +222,19 @@ def recover_repair(settings, command):
     return outcome
 
 
+def revoke_console(args):
+    """Only the console's permission: its sudo rule. The repaired Nginx
+    sites, the helper, the private proof and the proxy trust stay as they are.
+    True when there was a rule."""
+    host = host_env.detect_host(args.host)
+    helper = root_helper.helper_for(host, args.systemd)
+    user = pwd.getpwuid(os.getuid()).pw_name
+    if not sudo_rule.existing_rule(helper, user):
+        return False
+    common.run('sudo', 'rm', '--', root_helper.policy_for(helper))
+    return True
+
+
 def revoke(args):
     """Remove the web repair completely: sudo rule, helper, site change and plan.
 
@@ -235,10 +249,8 @@ def revoke(args):
     host = host_env.detect_host(args.host)
     unit = args.systemd
     helper = root_helper.helper_for(host, unit)
-    user = pwd.getpwuid(os.getuid()).pw_name
-    if sudo_rule.existing_rule(helper, user):
-        common.run('sudo', 'rm', '--', root_helper.policy_for(helper))
-        print('Web proxy repair: passwordless helper rule removed')
+    if revoke_console(args):
+        messages.say('Web proxy repair: passwordless helper rule removed')
     if helper.parent.exists() or helper.parent.is_symlink():
         common.require(not helper.parent.is_symlink(), 'Invalid helper directory')
         proxy_config.root_owned(helper.parent)
@@ -251,7 +263,7 @@ def revoke(args):
         if state == 'upgradable':
             root_helper.install_helper_files(helper)
         root_helper.helper_call(helper, 'revoke', admin=True)
-        print('Web proxy repair: Nginx site restored; helper, plan and backups removed')
+        messages.say('Web proxy repair: Nginx site restored; helper, plan and backups removed')
     envfile = host / '.env'
     settings = provision_updater.settings_path(env_file.parse_env(envfile.read_text()), host)
     planfile = settings / 'proxy-repair.json'
@@ -268,7 +280,8 @@ def revoke(args):
                 envfile, env_file.remove_env(text, proxy_config.KEYS, env_file.parse_env)
             )
             changed = True
-            print('Web proxy repair: proxy trust removed from .env')
+            messages.say('Web proxy repair: proxy trust removed from .env')
         planfile.unlink()
         (settings / JOURNAL).unlink(missing_ok=True)
+        (settings / verification.FILE).unlink(missing_ok=True)
     return changed

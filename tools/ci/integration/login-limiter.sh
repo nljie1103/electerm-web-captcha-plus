@@ -98,7 +98,7 @@ expect 200 127.0.0.3 proxied "$password" 'after a restart'
 pass 'restarting the service clears the backoff'
 
 step 'CAPTCHA Plus: installed, trusted client IP, image CAPTCHA, allowlist'
-log=$(with_tty y bash "$EXT_SRC/install.sh" source install --host "$HOST_DIR" --systemd electerm-web.service --online-update 2>&1) || { echo "$log"; fail 'install failed'; }
+log=$(with_tty y bash "$EXT_SRC/install.sh" source install --host "$HOST_DIR" --systemd electerm-web.service --web-repair 2>&1) || { echo "$log"; fail 'install failed'; }
 expect_confirmations 1 "$log" 'install'
 wait_capability
 enqueue_repair

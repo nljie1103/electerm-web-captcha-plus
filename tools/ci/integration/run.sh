@@ -75,9 +75,13 @@ docker_host() {
   # Root-owned, loopback-only copy of the panel's main configuration.
   docker run --rm --entrypoint sh --volume "$work:/w" "$image" -c \
     "sed 's/listen 888;/listen 127.0.0.1:888;/' /www/server/nginx/conf/nginx.conf > /w/nginx.conf && chmod 0644 /w/nginx.conf"
+  # As on any Docker host, root reads the volumes where the engine keeps them.
+  local volumes
+  volumes=$(docker info --format '{{.DockerRootDir}}')/volumes
   containers+=("$name")
   docker run --detach --name "$name" --privileged --cgroupns=private --network host \
     --tmpfs /run --tmpfs /run/lock \
+    --volume "$volumes:$volumes" \
     --volume "$repo:/src:ro" --volume "$here:/it:ro" --volume "$work:$work" \
     --volume /var/run/docker.sock:/var/run/docker.sock \
     --volume "$(command -v docker):/usr/bin/docker:ro" \

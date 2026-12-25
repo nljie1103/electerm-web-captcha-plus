@@ -32,6 +32,26 @@ DOTENV = (
     'if(fs.existsSync(process.argv[1]))e=u.parseEnv(fs.readFileSync(process.argv[1],"utf8"));'
     'console.log(JSON.stringify({DB_PATH:e.DB_PATH,CAPTCHA_SETTINGS_DIR:e.CAPTCHA_SETTINGS_DIR}));'
 )
+OPERATIONS = {
+    'issue': ('签发验证', 'Challenge issuance'),
+    'regenerate': ('刷新验证', 'Challenge refresh'),
+    'verify': ('核验', 'Verification'),
+    'login': ('登录', 'Sign-in'),
+    'render': ('图片生成', 'Rendering'),
+}
+RESOURCES = {
+    'native': ('原生图片', 'Native images'),
+    'js': ('JS 图片', 'JS images'),
+    'slider': ('本地滑块', 'Local slider'),
+    'altcha': ('ALTCHA', 'ALTCHA'),
+    'tianai': ('天爱', 'Tianai'),
+}
+GATES = {
+    'generation': ('生成', 'generation'),
+    'verification': ('核验', 'verification'),
+    'login': ('登录', 'sign-in'),
+    'render': ('图片', 'rendering'),
+}
 REASONS = {
     'ip': ('单 IP 限制', 'per-IP limit'),
     'session': ('单会话限制', 'per-session limit'),
@@ -86,6 +106,17 @@ def age(status, now=None):
     return max(0, int(current - written.replace(tzinfo=written.tzinfo or timezone.utc).timestamp()))
 
 
+def _int(value):
+    return int(value) if isinstance(value, (int, float)) and value == value else 0
+
+
+def _use(item):
+    return (
+        f'{_int(item.get("lastSecond"))}/{_int(item.get("perSecond")) or "-"} · '
+        f'{_int(item.get("lastMinute"))}/{_int(item.get("perMinute")) or "-"}'
+    )
+
+
 def render(ui, status, now=None):
     """Write the status. Only fixed labels and numbers are shown."""
     seconds = age(status, now)
@@ -115,29 +146,111 @@ def render(ui, status, now=None):
         )
         + ui.t('（每个进程分别统计）', ' (counted per process)')
     )
+    policy = status.get('policy') or {}
     use = status.get('utilization') or {}
-    for key, zh, en in (
-        ('issue', '签发', 'Issuance'),
-        ('verify', '核验', 'Verification'),
-        ('login', '登录', 'Sign-in'),
-        ('render', '生成', 'Rendering'),
-    ):
-        item = use.get(key) or {}
+
+    def name(table, key):
+        zh, en = table.get(key, (key, key))
+        return ui.t(zh, en)
+
+    def off(value):
+        return str(value) if value else ui.t('不限', 'none')
+
+    per_ip = policy.get('ip') or {}
+    if per_ip:
         ui.write(
-            f'  {ui.t(zh, en)}: {int(item.get("lastMinute", 0))}/{int(item.get("perMinute", 0)) or "-"} '
-            + ui.t('每分钟', 'a minute')
+            ui.t(
+                '  单 IP 限制（每秒、每分钟、并发）：',
+                '  Per-IP limits (per second, per minute, concurrent):',
+            )
+        )
+        for key in ('issue', 'regenerate', 'verify', 'login'):
+            rule = per_ip.get(key)
+            if isinstance(rule, dict):
+                ui.write(
+                    f'    {name(OPERATIONS, key)}: {off(_int(rule.get("second")))} / '
+                    f'{off(_int(rule.get("minute")))} / {off(_int(per_ip[key + "Concurrency"])) if key + "Concurrency" in per_ip else "-"}'
+                )
+    ui.write(
+        ui.t(
+            '  全局限制（已用 / 上限，每秒 · 每分钟）：',
+            '  Global limits (used / limit, per second · per minute):',
+        )
+    )
+    for key in OPERATIONS:
+        item = use.get(key)
+        if isinstance(item, dict):
+            ui.write(f'    {name(OPERATIONS, key)}: ' + _use(item))
+    resources = use.get('resources') or {}
+    if resources:
+        ui.write(
+            ui.t(
+                '  资源消耗限制（每秒 · 每分钟）：', '  Resource budgets (per second · per minute):'
+            )
+        )
+        for key, item in resources.items():
+            if isinstance(item, dict):
+                ui.write(f'    {name(RESOURCES, key)}: ' + _use(item))
+    gates = status.get('concurrency') or {}
+    if gates:
+        ui.write(
+            '  '
+            + ui.t('并发（进行中 / 上限，排队）：', 'Concurrency (running / limit, queued): ')
+            + ' · '.join(
+                f'{name(GATES, key)} {_int(g.get("active"))}/{_int(g.get("limit"))}, {_int(g.get("queued"))}'
+                for key, g in gates.items()
+                if isinstance(g, dict) and key in GATES
+            )
         )
     tracked = status.get('tracked') or {}
     capacity = tracked.get('capacity') or {}
     ui.write(
         '  '
         + ui.t('统计中的访问者：', 'Tracked visitors: ')
-        + f'{int(tracked.get("clients", 0))}/{int(capacity.get("clients", 0))}'
+        + f'{_int(tracked.get("clients"))}/{_int(capacity.get("clients"))}'
     )
+    bans = status.get('bans') or {}
+    if bans:
+        ban, pause = bans.get('ipBan') or {}, bans.get('globalPause') or {}
+        ui.write(
+            '  '
+            + ui.t('登录失败临时封禁：', 'Temporary bans after failed sign-ins: ')
+            + (
+                ui.t(
+                    f'已启用，当前 {_int(ban.get("active"))} 个来源',
+                    f'on, {_int(ban.get("active"))} sources now',
+                )
+                if ban.get('enabled')
+                else ui.t('未启用', 'off')
+            )
+        )
+        ui.write(
+            '  '
+            + ui.t('全局登录暂停：', 'Global sign-in pause: ')
+            + (
+                (
+                    ui.t(
+                        f'生效中，剩余 {_int(pause.get("seconds"))} 秒',
+                        f'active, {_int(pause.get("seconds"))}s left',
+                    )
+                    if _int(pause.get('seconds'))
+                    else ui.t('已启用，未触发', 'on, not triggered')
+                )
+                if pause.get('enabled')
+                else ui.t('未启用', 'off')
+            )
+        )
     account = status.get('account') or {}
-    if int(account.get('backoff', 0)) > 0:
-        ui.warn(ui.t('账户退避中：', 'Account backoff: ') + f'{int(account["backoff"])}s')
-    if (status.get('pressure') or {}).get('saturated'):
+    if _int(account.get('backoff')) > 0:
+        ui.warn(ui.t('账户退避中：', 'Account backoff: ') + f'{_int(account["backoff"])}s')
+    pressure = status.get('pressure') or {}
+    ui.write(
+        '  '
+        + ui.t('过载保护：', 'Overload protection: ')
+        + ui.t('事件循环延迟 ', 'event loop delay ')
+        + f'{_int(pressure.get("eventLoopDelayMs"))}/{_int(pressure.get("eventLoopLimitMs"))} ms'
+    )
+    if pressure.get('saturated'):
         ui.warn(
             ui.t(
                 '负载较高：签发接近或达到上限。',

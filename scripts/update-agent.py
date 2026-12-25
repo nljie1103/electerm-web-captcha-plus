@@ -34,6 +34,9 @@ STALE_REQUEST_SECONDS = 30
 # file always triggers a fresh probe.
 PROBE_TTL_OK = 600
 PROBE_TTL_FAILED = 120
+# The helper answered, so it is authorized, but Nginx could not be verified just
+# then, for example because it was being restarted: asked again soon.
+PROBE_TTL_HELPER = 15
 
 
 def version_tuple(tag):
@@ -306,6 +309,25 @@ def prune_settings_backups(settings, keep):
 _repair_probe_cache = {}
 
 
+def probe_helper(helper, pattern):
+    """(whether the helper's check passed, its fixed failure code or None).
+
+    No code means that sudo refused: there is no permission. The helper waits
+    for another operation (up to its LOCK_WAIT); one that still reports busy
+    says nothing about the repair.
+    """
+    result = subprocess.run(
+        ['/usr/bin/sudo', '-k', '-n', '--', str(helper), 'check'],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=60,
+    )
+    found = pattern.search(result.stderr or '') if result.returncode else None
+    return result.returncode == 0, found.group(1) if found else None
+
+
 def repair_capability(settings, command):
     if command[:2] != ['source', 'upgrade']:
         return None
@@ -327,30 +349,30 @@ def repair_capability(settings, command):
         key = (str(helper), plan['domain'], (settings / 'proxy-repair.json').stat().st_mtime_ns)
         previous = _repair_probe_cache.get(key)
         now = time.monotonic()
-        if previous and now - previous[0] < (PROBE_TTL_OK if previous[1] else PROBE_TTL_FAILED):
+        if previous and now - previous[0] < previous[2]:
             return previous[1]
-        # The helper waits for another operation (up to its LOCK_WAIT);
-        # a helper that still reports busy says nothing about the repair.
-        result = subprocess.run(
-            ['/usr/bin/sudo', '-k', '-n', '--', str(helper), 'check'],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            text=True,
-            timeout=60,
-        )
-        busy = root_helper.HELPER_CODE.search(result.stderr or '')
-        if result.returncode and busy and busy.group(1) == 'helper-busy':
+        ok, code = probe_helper(helper, root_helper.HELPER_CODE)
+        if code == 'helper-busy':
             return previous[1] if previous else None
-        domain = plan['domain'] if result.returncode == 0 else None
+        if not ok and (previous is None or previous[1]):
+            print('[probe] repair not offered:', code or 'repair-not-authorized', flush=True)
+        domain = plan['domain'] if ok else None
         _repair_probe_cache.clear()
-        _repair_probe_cache[key] = (now, domain)
+        ttl = PROBE_TTL_OK if ok else PROBE_TTL_HELPER if code else PROBE_TTL_FAILED
+        _repair_probe_cache[key] = (now, domain, ttl)
         return domain
     except (OSError, ValueError, TypeError, KeyError, IndexError, RuntimeError):
         return None
     except Exception:
         # No privileged helper or invalid private plan means no web repair.
         return None
+
+
+def capabilities(update, repair_domain):
+    """What the console may ask this service for, each on its own."""
+    return {
+        'capabilities': {'update': bool(update), 'repair': 'usable' if repair_domain else 'none'}
+    }
 
 
 def repair_details(settings, command):
@@ -371,6 +393,12 @@ def repair_details(settings, command):
         }
     except Exception:
         return {}
+
+
+def job_log(operation, step, detail=''):
+    """One journal line per job boundary; the log viewer (manager/logs.py)
+    separates online updates from repairs by them. No paths or values."""
+    print(f'[job] {operation} {step}' + (' ' + detail if detail else ''), flush=True)
 
 
 def repair_notice(settings, command):
@@ -418,7 +446,14 @@ def discard_stale_request(queue):
 
 
 def process_request(
-    queue, settings, destination, command, perform=upgrade, repair=None, repair_domain=None
+    queue,
+    settings,
+    destination,
+    command,
+    perform=upgrade,
+    repair=None,
+    repair_domain=None,
+    allow_update=True,
 ):
     request = queue / 'request.json'
     active = queue / 'active.json'
@@ -454,7 +489,7 @@ def process_request(
     error = None
     code = None
     failed_domain = None
-    details = repair_details(settings, command)
+    details = {**repair_details(settings, command), **capabilities(allow_update, repair_domain)}
     try:
         with failing_as('invalid-request'):
             job = read_private(request)
@@ -469,8 +504,12 @@ def process_request(
             with failing_as('invalid-request'):
                 version_tuple(tag)
             operation = 'update'
+            job_log(operation, 'start', tag)
+            if not allow_update:
+                raise JobError('update-not-authorized')
         elif set(job) == {'id', 'action'} and job['action'] == 'repair-ip':
             operation = 'repair-ip'
+            job_log(operation, 'start')
             if not repair_domain or command[:2] != ['source', 'upgrade']:
                 raise JobError('repair-not-authorized')
         else:
@@ -520,7 +559,12 @@ def process_request(
         code = exc.code if isinstance(exc, JobError) else 'unexpected'
         cause = exc.__cause__ or exc
         # Journal gets the code and exception class only; no paths or values.
-        print('Online update failed:', code, type(cause).__name__, flush=True)
+        print(
+            'Proxy repair failed:' if operation == 'repair-ip' else 'Online update failed:',
+            code,
+            type(cause).__name__,
+            flush=True,
+        )
         failed_domain = getattr(cause, 'domain', None)
         state = 'failed'
         error = 'failed-' + phase
@@ -540,6 +584,8 @@ def process_request(
         code,
         extra={**details, 'failedDomain': failed_domain},
     )
+    if operation:
+        job_log(operation, 'end', state)
     active.unlink(missing_ok=True)
     return state, tag if isinstance(tag, str) and TAG.fullmatch(tag) else None
 
@@ -559,6 +605,9 @@ def main():
     parser.add_argument('--service')
     parser.add_argument('--project-name')
     parser.add_argument('--tianai', action='store_true')
+    # Written by the installer into the root-owned unit (provision_updater.FLAGS).
+    parser.add_argument('--no-update', action='store_true')
+    parser.add_argument('--no-repair', action='store_true')
     args = parser.parse_args()
     if os.geteuid() == 0:
         parser.error('Run the updater as the unprivileged deployment administrator, not root')
@@ -614,7 +663,7 @@ def main():
             (queue / 'request.json').unlink(missing_ok=True)
             (queue / 'active.json').unlink(missing_ok=True)
         while True:
-            domain = repair_capability(settings, command)
+            domain = None if args.no_repair else repair_capability(settings, command)
             write_status(
                 queue,
                 state,
@@ -624,10 +673,21 @@ def main():
                 operation,
                 domain,
                 code,
-                notice or repair_notice(settings, command),
-                {**repair_details(settings, command), 'failedDomain': failed_domain},
+                notice or (None if args.no_repair else repair_notice(settings, command)),
+                {
+                    **repair_details(settings, command),
+                    **capabilities(not args.no_update, domain),
+                    'failedDomain': failed_domain,
+                },
             )
-            result = process_request(queue, settings, destination, command, repair_domain=domain)
+            result = process_request(
+                queue,
+                settings,
+                destination,
+                command,
+                repair_domain=domain,
+                allow_update=not args.no_update,
+            )
             if result:
                 state, tag = result
                 last = read_private(queue / 'status.json')

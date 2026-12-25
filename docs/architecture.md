@@ -34,8 +34,8 @@ console (settings/native.js) ▶ appExtend ─▶ settings/routes.js
 | Console UI | `settings/native-security.jsx`, `settings/console/`, `settings/*.jsx`, `settings/*.css` | React and Ant Design security console, built by esbuild into `settings/native.js`. `native-security.jsx` owns the draft, the shared password and every API request; each section (`console/sections/`) renders from `ConsoleContext`, and `console/save-rules.js` decides when a draft may be saved. Vendor SDK tests run in a separate sandboxed page (`isolated-test`). |
 | Login UI | `form.jsx`, `ui/`, `scripts/build.js` | Login form components. `form.js` is only a loader (`ui/entry.js`), which the host serves through `clientFile`; it requests the challenge while the form itself loads from `client/`. `ui/sdk-loader.js` is the one loader of the vendor SDKs, `ui/request.js` the one place that sends requests (see [The login page's files and requests](#the-login-pages-files-and-requests)). |
 | Tianai runtime | `runtime/`, `services/tianai/`, `assets/tianai/` | Starts the checksum-verified bundled JAR on loopback with an ephemeral port and a per-process token; one shared, budgeted start with warm-up, idle sleep that waits for outstanding challenges, crash recovery and keep-alive (see below). The SDK is built into one self-contained document for its sandboxed frame. |
-| Installer | `bootstrap.sh`, `scripts/quick_install.py`, `scripts/install.py`, `scripts/manager/`, `scripts/manage-host.js` | One-command install, upgrade, status and uninstall for source hosts and official Docker Compose deployments, with staging, backups and rollback. `install.py` is the command line and runs every action in one order: read-only inspection (`manager/preflight.py` and the `assess` functions of `provision_updater` and `proxy_repair/terminal_setup`), one execution plan and one confirmation (`manager/consent.py`), execution, and a result list (`manager/report.py`). Code that performs a planned operation asks `consent.approved()` with the facts it is about to act on; an operation outside the accepted plan is not performed, and facts that differ from it stop the run. `quick_install.py` only finds the deployment and hands over to `install.py`. `manage_cli.py` is the persistent `electerm-captcha` command (launcher and records in `manager/command.py`); it reuses the menu (`tui.py`) and `install.py`, and runs installs and upgrades from an installed copy through an exact release downloaded by `manager/release.py`. `manager/signature.py` verifies a release's signature before anything from it runs, for `bootstrap.sh`, the command and the update agents. `manager/` also holds the shared host management (`common`, `host_env`, `host_compat`, `deploy`, `systemd`, `source_install`, `docker_install`) that provisioning, the update agent and proxy repair use. |
-| Host jobs | `scripts/update-agent.py`, `scripts/provision_updater.py`, `scripts/job_errors.py` | The opt-in update agent (a systemd service running as the deployment user) processes online updates and proxy repairs requested from the console. |
+| Installer | `bootstrap.sh`, `scripts/quick_install.py`, `scripts/install.py`, `scripts/manager/`, `scripts/manage-host.js` | One-command install, upgrade, status and uninstall for source hosts and official Docker Compose deployments, with staging, backups and rollback. `install.py` is the command line and runs every action in one order: read-only inspection (`manager/preflight.py` and the `assess` functions of `provision_updater` and `proxy_repair/terminal_setup`), one execution plan and one confirmation (`manager/consent.py`), execution, and one result (`manager/report.py`) built from what an inspection finds afterwards (`manager/results.py`): success, partial success, or failure with a rollback that counts as verified only when the earlier version, registration and behaviour are found again. `host_actions.py` holds the actions besides install, upgrade and uninstall (permissions, restart, backup, restore, cleaning, a new Docker deployment). Code that performs a planned operation asks `consent.approved()` with the facts it is about to act on; an operation outside the accepted plan is not performed, and facts that differ from it stop the run. `quick_install.py` finds the deployment, asks for the components and hands over to `install.py`. `manage_cli.py` is the persistent `electerm-captcha` command (launcher and records in `manager/command.py`); it reuses the menu (`tui.py`) and `install.py`, and runs installs and upgrades from an installed copy through an exact release downloaded by `manager/release.py`. `manager/signature.py` verifies a release's signature before anything from it runs, for `bootstrap.sh`, the command and the update agents. `manager/target.py` describes one deployment, `components.py` the one-answer component selection and the Tianai runtime, `access.py` the two host permissions per deployment type, `status.py` the menu's state, `health.py` the full check, `logs.py` and `redaction.py` the logs, `backups.py` and `restore.py` local backups, `removal.py` the complete uninstall, `messages.py` the Chinese wording of every fixed message. `manager/` also holds the shared host management (`common`, `host_env`, `host_compat`, `deploy`, `systemd`, `source_install`, `docker_install`) that provisioning, the update agent and proxy repair use. |
+| Host jobs | `scripts/update-agent.py`, `scripts/provision_updater.py`, `scripts/job_errors.py` | The opt-in update agent (a systemd service running as the deployment user) processes online updates and proxy repairs requested from the console. Each is a capability of its own: an option in its root-owned unit withholds it (`--no-update`, `--no-repair`), and the service goes when neither is left. |
 | Proxy repair | `scripts/proxy_repair/`, `scripts/proxy-root.py`, `scripts/proxy_config.py`, `scripts/proxy_web.py` | Detects the Nginx site in front of the host, authorizes and runs the root helper, and edits the host `.env`. `proxy_repair/` holds the deployment-user side: `root_helper` (installed helper files, digests, calls), `repair_plan`, `nginx_route` (the HTTPS site and the running Nginx master), `sudo_rule`, `terminal_setup` (assessing and applying authorization, repair and migration), `web_job` (web repair job, journal, recovery, revoke) and `env_file`. `proxy-root.py` with `proxy_config.py` is the root helper itself; both sides identify the Nginx master the same way (`proxy_config.select_master`: the unit's main process, or for a unit without one the only root master in its control group; when the BT/aaPanel panel restarted Nginx outside the unit, `proxy_config.panel_master` identifies that master by its binary's identity, namespaces, compiled configuration and ownership). `proxy_web.py` only keeps the names that update agents of v0.7.5 and earlier import after an online update. |
 | Tooling | `tools/`, `.github/` | Lint tooling (`tools/lint/`) and test-only packages (`tools/test/`) with their own lockfiles, kept out of host installations. Release consistency, license and required-check verification, CI, CodeQL, the release workflow and the disposable integration harness. The historical Electerm Web Plus synchronization tools were removed in v0.13.0 and remain only in Git history. |
 
@@ -181,6 +181,13 @@ installer's one plan and confirmation. `electerm-captcha limits` reads the
 status file the protection engine writes (`limits-status.json` in the
 settings directory, mode 0600, no client addresses).
 
+The menu shows state and starts one `install.py` run per operation; it holds
+no installer logic, no security policy and no second confirmation. Its state
+(`manager/status.py`) comes from files, systemd, Docker and the local
+listener: no GitHub request, no Tianai start and nothing written. The
+installer hands its result to the menu in a private file, so an operation is
+never judged by an exit status alone.
+
 ## Data
 
 | Data | Location | Protection |
@@ -190,6 +197,7 @@ settings directory, mode 0600, no client addresses).
 | Rate-limit status (`limits-status.json`) | Settings directory | 0600; counts and limits only, never an address |
 | Server failure log (`failure-log.js`) | The host process's standard error (systemd journal or container log) | One line per area and fixed code with the error's class and system code (`EACCES`, `ECONNREFUSED`), never its message or any value; repeats within a minute are counted, not printed |
 | Update and repair requests and status | `online-update/` in the settings directory | Private files exchanged with the update agent; the agent never executes paths or commands from them |
+| Backups | `backups/saved/` beside the Compose file, or `~/.local/state/electerm-captcha-plus/backups/` on source hosts | Directories 0700, files 0600; a manifest with a digest of every file and the deployment's identity; database and key are checked as a pair before use |
 | Repair plan | Root-owned plan file written once with administrator consent | Read only by the root helper |
 
 ## Settings fields
@@ -216,12 +224,16 @@ The web process runs as the deployment user and never gains general sudo.
   queue, downloads only stable tagged releases of this repository, verifies
   their signature with the key of the installed release
   (`manager/signature.py`) and runs the installer from that release. Stopping and starting a source host uses
-  sudoers entries for exactly those `systemctl` commands.
+  sudoers entries for exactly those `systemctl` commands. Online update and
+  console repair are authorized separately: the unit's options say which one
+  the agent may carry out (it refuses the other even if asked), the console
+  repair also needs the helper's own sudoers rule, and the shared service
+  entry goes with the last of them.
 - **Root helper.** `proxy-root.py` and `proxy_config.py` are installed
   root-owned with explicit consent in a terminal and updated only by a
   terminal install or upgrade, within its one plan; web updates never
-  replace them. They accept only `check`, `status`, `apply`, `rollback` and
-  `commit` against a fixed root-owned plan; `revoke` needs the administrator's
+  replace them. They accept only `check`, `status`, `inspect`, `apply`, `rollback`
+  and `commit` against a fixed root-owned plan; `revoke` needs the administrator's
   own sudo. Before Nginx parses anything as root the helper verifies the
   whole include tree. Every change is journaled with backups and rollback.
 - **Docker host agent.** On a Docker host administered as root, the same
@@ -229,7 +241,8 @@ The web process runs as the deployment user and never gains general sudo.
   --docker-home`) for one registered Compose service. It always guards the
   registration (persistence, below). Its other capabilities
   (`agent/capabilities.json`: online update, and an expiring single-use
-  console repair grant) are granted separately in the terminal. The
+  console repair grant) are granted and withdrawn separately in the terminal;
+  a terminal repair neither needs nor uses that grant. The
   container's only writable host path is its request folder (`queue/`,
   mounted over the settings directory's `online-update/`); the agent opens it
   once from its root-owned parent and reads entries through `O_PATH`

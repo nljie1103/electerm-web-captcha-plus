@@ -9,7 +9,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import common
+from . import common, lang
 
 
 def sudo_listing_allows(listing, command):
@@ -180,30 +180,31 @@ def source_probe_config(host, unit):
     return address, port, '/' + base if base else ''
 
 
-def check_source_http(unit, config):
+def check_source_http(unit, config, extension=True):
+    """Wait for the running service: its page answers and CAPTCHA Plus refuses
+    the console without a session. extension=False, after an uninstall: the
+    page answers without CAPTCHA Plus."""
     address, port, base = config
-    for _ in range(30):
-        conn = None
+
+    def get(path):
+        conn = http.client.HTTPConnection(address, port, timeout=1.5)
         try:
-            conn = http.client.HTTPConnection(address, port, timeout=1.5)
-            conn.request('GET', base + '/')
-            response = conn.getresponse()
-            status = response.status
+            conn.request('GET', base + path)
+            return conn.getresponse().status
+        finally:
             conn.close()
-            if status == 200:
-                conn = http.client.HTTPConnection(address, port, timeout=1.5)
-                conn.request('GET', base + '/captcha-settings/')
-                if (
-                    conn.getresponse().status in (401, 403)
-                    and subprocess.run(['systemctl', 'is-active', '--quiet', unit]).returncode == 0
-                ):
-                    print('HTTP startup probe passed.')
-                    return
+
+    for _ in range(30):
+        try:
+            if (
+                get('/') == 200
+                and (get('/captcha-settings/') in (401, 403)) == extension
+                and subprocess.run(['systemctl', 'is-active', '--quiet', unit]).returncode == 0
+            ):
+                print(lang.t('HTTP 启动检查通过。', 'HTTP startup probe passed.'))
+                return
         except (OSError, http.client.HTTPException):
             pass
-        finally:
-            if conn:
-                conn.close()
         time.sleep(1)
     raise common.InstallError(
         'Updated service did not pass the local HTTP health check', 'health-check-failed'

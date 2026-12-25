@@ -8,7 +8,7 @@ import sys
 from contextlib import suppress
 from pathlib import Path
 
-from . import common, deploy, host_env, persistence, systemd
+from . import common, deploy, host_env, lang, messages, persistence, report, systemd
 
 
 def source(args):
@@ -36,14 +36,14 @@ def source_locked(args, host, destination):
         return common.run('node', destination / 'scripts/manage-host.js', action, host)
 
     if args.action == 'status':
-        print('Host:', host)
+        messages.say('Host:', host)
         if deploy.managed(destination):
-            print('Extension version:', deploy.version(destination))
+            messages.say('Extension version:', deploy.version(destination))
             register('status')
             if args.systemd:
-                print('Startup guard:', persistence.state(args.systemd, host, destination))
+                messages.say('Startup guard:', persistence.state(args.systemd, host, destination))
         else:
-            print('No installer-managed extension.')
+            messages.say('No installer-managed extension.')
         return
     common.require(
         args.systemd or args.stopped,
@@ -58,6 +58,8 @@ def source_locked(args, host, destination):
     if args.action == 'uninstall':
         common.require(deploy.managed(destination), 'No installer-managed extension to unregister.')
         control = systemd.SystemdControl(args.systemd) if args.systemd else None
+        report.stage('remove')
+        report.touched()
         if control:
             control.command('stop')
         try:
@@ -68,7 +70,6 @@ def source_locked(args, host, destination):
         finally:
             if control:
                 control.command('start')
-        print('Code and security database retained.')
         return
     host_env.check_source_auth(host, args.auth_configured)
     common.require(args.action != 'upgrade' or deploy.managed(destination), 'Install first.')
@@ -99,6 +100,7 @@ def source_locked(args, host, destination):
             # without one and simply keep every backup.
             if noninteractive:
                 raise
+    report.stage('prepare')
     stage = deploy.stage_release(
         destination,
         deploy.ref_for(args.version),
@@ -110,17 +112,21 @@ def source_locked(args, host, destination):
     stopped = False
     control = None
     guard = None
+    report.stage('switch')
     try:
         if args.systemd:
             control = systemd.SystemdControl(args.systemd)
+            report.touched()
             control.command('stop')
             stopped = True
+        report.touched()
         backup = deploy.activate(stage, destination)
         swapped = True
         register('install')
         if args.systemd:
             guard = startup_guard(args.systemd, host, destination, noninteractive)
         healthy = False
+        report.stage('verify')
         if control:
             try:
                 control.command('start')
@@ -138,7 +144,7 @@ def source_locked(args, host, destination):
                 try:
                     control.command('stop')
                 except subprocess.CalledProcessError:
-                    print(
+                    messages.say(
                         'Rollback could not stop the candidate service; inspect host before retrying.',
                         file=sys.stderr,
                     )
@@ -163,24 +169,37 @@ def source_locked(args, host, destination):
             healthy = True
         except common.InstallError:
             print(
-                'Warning: the service did not pass the HTTP health check; all backups are kept.',
+                lang.t(
+                    '警告：服务没有通过 HTTP 健康检查；所有备份均保留。',
+                    'Warning: the service did not pass the HTTP health check; all backups are kept.',
+                ),
                 file=sys.stderr,
             )
-    print('Installed:', deploy.version(destination), 'at', destination)
+    # For the automatic backup made before this run (manager/backups.py).
+    args.retired = backup
+    args.healthy = healthy
+    print(
+        lang.t('已安装：', 'Installed: ') + deploy.version(destination) + ' · ' + str(destination)
+    )
     if backup:
-        print('Previous extension retained at:', backup)
+        print(lang.t('旧版本保留在：', 'Previous extension retained at: ') + str(backup))
     if healthy:
         deploy.mark_healthy(destination)
         deploy.prune_extension_backups(destination, keep)
     if not args.systemd:
-        print('Restart the existing Electerm Web service to activate the extension.')
+        print(
+            lang.t(
+                '请重启 Electerm Web 服务以启用扩展。',
+                'Restart the existing Electerm Web service to activate the extension.',
+            )
+        )
 
 
 def startup_guard(unit, host, destination, noninteractive):
     """Install the systemd startup guard (persistence); unattended upgrades cannot
     get root for it and only warn when it is missing."""
     if noninteractive and persistence.state(unit, host, destination) != 'current':
-        print(
+        messages.say(
             'Warning: the startup guard '
             + str(persistence.path(unit))
             + ' is missing or outdated; run the installer once in a terminal to install it.',

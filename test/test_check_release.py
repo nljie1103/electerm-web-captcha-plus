@@ -124,6 +124,35 @@ class Notes(unittest.TestCase):
         ):
             self.assertEqual(check_release.english_prose(text), [], text)
 
+    ENGLISH = (
+        '\n## English\n\n### Changes and fixes\n\n- One shared rate limiter for every client.\n\n'
+        '### Migration\n\nNormal upgrades work as before.\n\n### Verification and limits\n\n- Tested in CI.\n'
+    )
+
+    def test_a_complete_english_version_may_follow_the_chinese_notes(self):
+        self.assertEqual(check_release.notes_problems(TAG, NOTES + self.ENGLISH), [])
+        title, body = check_release.notes_title_body(NOTES + self.ENGLISH)
+        release = {
+            'tag_name': TAG,
+            'name': title,
+            'body': body.replace('\n', '\r\n'),
+            'author': {'login': OWNER},
+        }
+        self.assertEqual(check_release.release_problems(TAG, release, NOTES + self.ENGLISH), [])
+
+    def test_the_english_version_replaces_nothing(self):
+        # English before it, parts missing in either language, or more after it.
+        prose = 'Normal upgrades work as before; no action is needed.'
+        for text in (
+            NOTES.replace('无需操作。', prose) + self.ENGLISH,
+            NOTES.replace('## 迁移\n', '') + self.ENGLISH,
+            NOTES + self.ENGLISH.replace('### Migration\n', ''),
+            NOTES + self.ENGLISH + '\n## 其他\n',
+            NOTES + self.ENGLISH.replace('## English', '## English notes'),
+            NOTES.splitlines()[0] + '\n' + self.ENGLISH,
+        ):
+            self.assertTrue(check_release.notes_problems(TAG, text), text)
+
     def test_the_published_v0_11_0_english_notes_would_be_rejected(self):
         text = (
             '# v0.11.0 · Tianai environment support, runtime integrity and host agent hardening\n\n'

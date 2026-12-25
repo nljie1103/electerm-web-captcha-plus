@@ -183,7 +183,44 @@ class AgentTests(unittest.TestCase):
             answers.append((1, 'Proxy helper failed: helper-busy\n'))
             self.assertIsNone(agent.repair_capability(settings, command))
 
+    def test_nginx_being_restarted_hides_the_repair_only_briefly(self):
+        # The helper answered: the permission is there. A refusal by sudo is
+        # remembered longer, because it does not pass by itself.
+        from proxy_repair import repair_plan, root_helper
+
+        settings = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__('shutil').rmtree(settings, ignore_errors=True))
+        (settings / 'proxy-repair.json').write_text('{}')
+        helper = Path('/usr/local/lib/captcha-plus-proxy/0123456789abcdef/helper')
+        command = ['source', 'upgrade', '--host', '/srv/h', '--systemd', 'electerm-web.service']
+        clock = [0]
+        self.addCleanup(agent._repair_probe_cache.clear)
+        for stderr, after in (
+            ('Proxy helper failed: nginx-unavailable\n', agent.PROBE_TTL_HELPER),
+            ('sudo: a password is required\n', agent.PROBE_TTL_FAILED),
+        ):
+            agent._repair_probe_cache.clear()
+            answers = [(1, stderr), (0, '')]
+
+            def run(*args, answers=answers, **kwargs):
+                code, text = answers.pop(0)
+                return subprocess.CompletedProcess(args[0], code, None, text)
+
+            with patch.object(
+                repair_plan, 'read_plan', return_value={'domain': 'site.example'}
+            ), patch.object(root_helper, 'helper_for', return_value=helper), patch(
+                'proxy_config.root_owned'
+            ), patch.object(root_helper, 'helper_state', return_value='current'), patch.object(
+                agent.subprocess, 'run', side_effect=run
+            ), patch.object(agent.time, 'monotonic', side_effect=lambda: clock[0]):
+                self.assertIsNone(agent.repair_capability(settings, command))
+                clock[0] += after - 1
+                self.assertIsNone(agent.repair_capability(settings, command))
+                clock[0] += 2
+                self.assertEqual(agent.repair_capability(settings, command), 'site.example')
+
     def test_probe_cache_expires_sooner_after_failure(self):
+        self.assertLess(agent.PROBE_TTL_HELPER, agent.PROBE_TTL_FAILED)
         self.assertLess(agent.PROBE_TTL_FAILED, agent.PROBE_TTL_OK)
         self.assertGreaterEqual(agent.PROBE_TTL_OK, 300)
 

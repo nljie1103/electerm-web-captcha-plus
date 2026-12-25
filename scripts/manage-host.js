@@ -15,6 +15,7 @@ import { request } from 'node:http'
 import { parseEnv } from 'node:util'
 import { hostFiles } from '../host-compat.js'
 import { hostProblems } from '../host-guard.js'
+import { say } from './say.js'
 
 const [action, directory] = process.argv.slice(2)
 if (!['install', 'status', 'uninstall', 'ensure', 'verify'].includes(action) || !directory || process.argv.length !== 4) {
@@ -70,7 +71,7 @@ if (action === 'install') {
     process.exitCode = 1
   } else {
     if (state !== 'managed') write()
-    console.log('Extension registered. Ensure ENABLE_AUTH=1 and a private SERVER_PASS in the host; restart Electerm Web.')
+    say('Extension registered. Ensure ENABLE_AUTH=1 and a private SERVER_PASS in the host; restart Electerm Web.', '扩展已注册。请确认宿主已设置 ENABLE_AUTH=1 与私有的 SERVER_PASS，并重启 Electerm Web。')
   }
 }
 if (action === 'uninstall') {
@@ -79,7 +80,7 @@ if (action === 'uninstall') {
     process.exitCode = 1
   } else {
     if (state !== 'absent') unlinkSync(config)
-    console.log('Extension unregistered. Restart the host; encrypted configuration and all host data are preserved.')
+    say('Extension unregistered. Restart the host; encrypted configuration and all host data are preserved.', '扩展已注销。请重启宿主；加密配置与全部宿主数据均已保留。')
   }
 }
 if (action === 'ensure') {

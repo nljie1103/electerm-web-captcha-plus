@@ -406,10 +406,12 @@ def process(queue, dep, release, progress_status, caps):
             with failing_as('invalid-request'):
                 version_tuple(tag)
             operation = 'update'
+            update_agent.job_log(operation, 'start', tag)
             if not caps.get('update'):
                 raise JobError('update-not-authorized')
         elif set(job) == {'id', 'action'} and job['action'] == 'repair-ip':
             operation = 'repair-ip'
+            update_agent.job_log(operation, 'start')
             grant = caps.get('repair')
             current = docker_host.grant_state(grant)
             if current != 'usable':
@@ -465,6 +467,8 @@ def process(queue, dep, release, progress_status, caps):
         if thread:
             thread.join()
         queue.unlink('request.json')
+    if operation:
+        update_agent.job_log(operation, 'end', result)
     return result, tag, operation, phase, error, code, failed_domain
 
 

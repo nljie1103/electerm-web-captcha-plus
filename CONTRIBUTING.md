@@ -41,7 +41,7 @@ tools/ci/integration/run.sh all   # 一次性容器中的真实 systemd/sudo/Ngi
 
 ## 提交与发布
 
-日常开发在 `dev/vX.Y.Z` 分支进行；每个版本在 `main` 上只有一个提交，标题为 `vX.Y.Z 中文变更摘要`（版本号必须在最前，例如 `v0.13.0 更新仓库结构与代码清理`；摘要可以用“更新”“修复”开头，但版本号绝不放在末尾），正文为简短中文并包含 `完整说明见 .github/releases/vX.Y.Z.md。`；发布说明与 GitHub Release 的标题和正文全部使用简体中文。只有通过全部必需检查的提交才会发布，规则以 AGENTS.md 为准。外部贡献的拉取请求会在合入版本时被压缩，并在提交说明中保留作者署名。
+日常开发在 `dev/vX.Y.Z` 分支进行；每个版本在 `main` 上只有一个提交，标题为 `vX.Y.Z 中文变更摘要`（版本号必须在最前，例如 `v0.13.0 更新仓库结构与代码清理`；摘要可以用“更新”“修复”开头，但版本号绝不放在末尾），正文为简短中文并包含 `完整说明见 .github/releases/vX.Y.Z.md。`；发布说明与 GitHub Release 的标题和正文使用简体中文；所有者要求双语时，在末尾的 `## English` 下附上完整的英文版本。只有通过全部必需检查的提交才会发布，规则以 AGENTS.md 为准。外部贡献的拉取请求会在合入版本时被压缩，并在提交说明中保留作者署名。
 
 <a id="english"></a>
 
@@ -67,4 +67,4 @@ You need Node.js 24+, npm and Python 3.11+ (the installer itself supports the se
 
 ## Commits and releases
 
-Development happens on `dev/vX.Y.Z` branches. Each version is exactly one commit on `main`, titled `vX.Y.Z 中文变更摘要` (the version always first, for example `v0.13.0 更新仓库结构与代码清理`; the summary may start with 更新 or 修复, but the version is never at the end) with a short Chinese body containing `完整说明见 .github/releases/vX.Y.Z.md。`; release notes and GitHub Release titles and descriptions are entirely Simplified Chinese. Only commits that passed every required check are released; AGENTS.md is authoritative. Pull requests from contributors are squashed into the version commit with their authorship credited in the commit message.
+Development happens on `dev/vX.Y.Z` branches. Each version is exactly one commit on `main`, titled `vX.Y.Z 中文变更摘要` (the version always first, for example `v0.13.0 更新仓库结构与代码清理`; the summary may start with 更新 or 修复, but the version is never at the end) with a short Chinese body containing `完整说明见 .github/releases/vX.Y.Z.md。`; release notes and GitHub Release titles and descriptions are Simplified Chinese; when the owner asks for bilingual notes, a complete English version follows at the end under `## English`. Only commits that passed every required check are released; AGENTS.md is authoritative. Pull requests from contributors are squashed into the version commit with their authorship credited in the commit message.

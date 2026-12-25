@@ -93,7 +93,13 @@ def terminal():
     return reader, writer
 
 
-def prompt():
+def prompt(word=None):
+    if word:
+        # A removal: the word itself, once, instead of y.
+        return lang.t(
+            f'确认执行以上全部操作，请输入 {word}；其他任意输入取消：',
+            f'To carry out everything above, type {word}; anything else cancels: ',
+        )
     if lang.current() == 'zh':
         return '执行以上全部操作？输入 y 确认，其他任意输入取消。(y/N): '
     if lang.current() == 'en':
@@ -101,8 +107,8 @@ def prompt():
     return PROMPT
 
 
-def ask(reader, writer, text):
-    writer.write(text + prompt())
+def ask(reader, writer, text, word=None):
+    writer.write(text + prompt(word))
     writer.flush()
     answer = reader.readline()
     if not answer:
@@ -110,7 +116,7 @@ def ask(reader, writer, text):
     return answer
 
 
-def accept(plan, assume_yes=False, tty=None):
+def accept(plan, assume_yes=False, tty=None, word=None):
     """Show the plan and ask once. True when it may be applied.
 
     Only an explicit y on the controlling terminal accepts a plan that
@@ -118,7 +124,8 @@ def accept(plan, assume_yes=False, tty=None):
     assume_yes is the administrator's --yes on the command line. A plan that
     changes nothing is shown and accepted without a question. tty is the
     quick setup's open terminal (readline/write/flush), used instead of
-    opening /dev/tty again.
+    opening /dev/tty again. word (UNINSTALL, PURGE) must be typed exactly
+    instead of y.
     """
     global _accepted
     text = plan.render()
@@ -127,23 +134,26 @@ def accept(plan, assume_yes=False, tty=None):
         _accepted = plan
         return True
     if assume_yes:
-        print(text + '已由 --yes 确认 / Accepted with --yes.')
+        print(text + lang.pick('已由 --yes 确认 / Accepted with --yes.'))
         _accepted = plan
         return True
     if tty is not None:
-        answer = ask(tty, tty, text)
+        answer = ask(tty, tty, text, word)
     elif os.environ.get('CAPTCHA_PLUS_NONINTERACTIVE') == '1' or (opened := terminal()) is None:
         print(
             text
-            + '没有可确认的终端，未做任何更改 / No terminal to confirm on; nothing was changed.'
+            + lang.pick(
+                '没有可确认的终端，未做任何更改 / No terminal to confirm on; nothing was changed.'
+            )
         )
         return False
     else:
         reader, writer = opened
         with reader, writer:
-            answer = ask(reader, writer, text)
-    if answer.strip().lower() not in ('y', 'yes'):
-        print('已取消，未做任何更改 / Cancelled; nothing was changed.')
+            answer = ask(reader, writer, text, word)
+    given = answer.strip()
+    if given != word if word else given.lower() not in ('y', 'yes'):
+        print(lang.pick('已取消，未做任何更改 / Cancelled; nothing was changed.'))
         return False
     _accepted = plan
     return True
@@ -176,11 +186,11 @@ def approved(key, facts, describe):
     )
     if changed:
         raise PlanChanged(
-            '主机状态在确认计划后发生变化，已停止 / The host changed after the plan was accepted ('
-            + key
-            + ': '
-            + ', '.join(changed)
-            + '); nothing more was changed. Run the installer again.'
+            lang.t(
+                f'主机状态在确认计划后发生变化，已停止（{key}：{"、".join(changed)}）；没有再做其他更改，请重新运行安装器。',
+                f'The host changed after the plan was accepted ({key}: {", ".join(changed)}); '
+                'nothing more was changed. Run the installer again.',
+            )
         )
     return True
 

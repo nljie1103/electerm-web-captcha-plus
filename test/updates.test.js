@@ -100,3 +100,31 @@ test('job error codes pass through only when known and are translated', (t) => {
   }
   assert.equal(jobErrorText('toString', 'en'), '')
 })
+
+test('online update and the console repair are offered only as each is authorized', (t) => {
+  const settings = mkdtempSync(join(tmpdir(), 'captcha-permissions-'))
+  t.after(() => rmSync(settings, { recursive: true, force: true }))
+  const dir = join(settings, 'online-update')
+  mkdirSync(dir, { mode: 0o700 })
+  const report = (capabilities, repairDomain) => writeFileSync(join(dir, 'status.json'), JSON.stringify({ state: 'idle', updatedAt: 10000, capabilities, repairDomain }), { mode: 0o600 })
+  for (const deployment of ['source', 'docker']) {
+    for (const update of [true, false]) {
+      for (const repair of [true, false]) {
+        const q = createUpdateQueue(settings, { now: () => 10000 })
+        writeFileSync(join(dir, 'status.json'), JSON.stringify({ state: 'idle', updatedAt: 10000, deployment, capabilities: { update, repair: repair ? 'usable' : 'none' }, repairDomain: repair ? 'fixture.example' : null }), { mode: 0o600 })
+        assert.deepEqual([q.status().capabilities.update, q.status().capabilities.repair], [update, repair ? 'usable' : 'none'])
+        for (const [allowed, submit] of [[update, () => q.enqueue('v1.0.0')], [repair, () => q.enqueueRepair()]]) {
+          if (allowed) {
+            assert.equal(submit().state, 'queued')
+            rmSync(join(dir, 'request.json'))
+          } else assert.throws(submit)
+        }
+      }
+    }
+  }
+  // A worker from before v0.14.2 reports no permissions: installed for updates.
+  report(undefined, null)
+  const old = createUpdateQueue(settings, { now: () => 10000 })
+  assert.equal(old.status().capabilities, null)
+  assert.equal(old.enqueue('v1.0.0').state, 'queued')
+})

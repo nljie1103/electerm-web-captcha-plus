@@ -72,9 +72,11 @@ export default function UpdatePanel({ lang, disabled, password, onPasswordRequir
     : ''
   const active = ['queued', 'running'].includes(agent?.state)
   const repair = agent?.operation === 'repair-ip'
-  // A Docker host agent always runs (it guards the registration); updating needs its update capability.
+  // The host service may run for another purpose (the persistence guard, the
+  // console repair); updating needs its own permission. A worker from before
+  // v0.14.2 reports no permissions and was only ever installed for updates.
   const docker = agent?.deployment === 'docker'
-  const canUpdate = agent?.available && (!docker || agent?.capabilities?.update)
+  const canUpdate = agent?.available && (agent.capabilities ? agent.capabilities.update : !docker)
   const phaseText = { checking: t('Checking release', '校验正式版本'), backup: t('Backing up settings', '备份安全配置'), download: t('Downloading release', '下载正式版本'), install: t('Building, installing and restarting', '构建、安装并重启服务'), health: t('Checking service health', '检查服务健康状态') }
   return (
     <section className="plus-security-section">
@@ -82,7 +84,7 @@ export default function UpdatePanel({ lang, disabled, password, onPasswordRequir
       <div className="console-policy-row"><span>{t('Installed version', '当前版本')}</span><strong>{result?.currentVersion ? 'v' + result.currentVersion : '—'}</strong></div>
       <div className="console-policy-row"><span>{t('Latest stable release', '最新正式版')}</span><strong>{latest?.tag || '—'}</strong></div>
       {error ? <Alert type="error" showIcon message={t('Unable to check releases. Try again later.', '无法检查正式版本，请稍后重试。')} /> : result && !latest ? <Alert type="info" showIcon message={t('No stable release is currently published.', '目前尚无可用的正式发布版本。')} /> : result && <Tag color={result.updateAvailable ? 'blue' : 'green'}>{result.updateAvailable ? t('Update available', '发现新版本') : t('No newer stable version', '没有更新的正式版本')}</Tag>}
-      <div className="console-policy-row"><span>{t('Host update agent', '宿主更新服务')}</span><Tag color={canUpdate ? 'green' : 'default'}>{canUpdate ? t('Connected', '已连接') : docker && agent?.available ? t('Not enabled', '未启用') : t('Not connected', '未连接')}</Tag></div>
+      <div className="console-policy-row"><span>{t('Host update agent', '宿主更新服务')}</span><Tag color={canUpdate ? 'green' : 'default'}>{canUpdate ? t('Connected', '已连接') : agent?.available ? t('Not enabled', '未启用') : t('Not connected', '未连接')}</Tag></div>
       {docker && agent?.capabilities?.guard && <div className="console-policy-row"><span>{t('Persistence guard', '持久化保护')}</span><Tag color={agent?.available ? 'green' : 'default'}>{agent?.available ? t('Active', '运行中') : t('No heartbeat', '无心跳')}</Tag></div>}
       {active && !agent?.available && <Alert type="warning" showIcon message={t('Updater heartbeat unavailable. Check the host before retrying.', '更新服务心跳中断，请先在宿主检查任务状态。')} />}
       {active && repair && <Alert type="info" showIcon message={t('Host proxy repair in progress', '宿主正在修复反向代理 IP')} />}
@@ -115,7 +117,7 @@ export default function UpdatePanel({ lang, disabled, password, onPasswordRequir
           </Space>
         </>
       )}
-      <p className="plus-security-muted">{t('Only stable releases are shown. The installer configures the host updater; if it is not connected, run the host installer once to repair it.', '仅检查本项目正式发布版本。安装器配置宿主更新服务；未连接时请在宿主运行一次安装器完成修复。')}</p>
+      <p className="plus-security-muted">{t('Only stable releases are shown. Online update has its own host permission: run electerm-captcha on the host and open Component Management → Online Update to enable or repair it.', '仅检查本项目正式发布版本。在线更新使用独立的宿主授权：在宿主运行 electerm-captcha，进入“组件管理 → 在线更新”启用或修复。')}</p>
     </section>
   )
 }

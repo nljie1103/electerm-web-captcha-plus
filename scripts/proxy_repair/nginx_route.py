@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 import proxy_config
-from manager import common, lang
+from manager import common, lang, messages
 
 from . import repair_plan, root_helper
 
@@ -532,7 +532,7 @@ def verify_domains(sites):
                     f'the site answers differently since the change ({site["before"]} before, {after} after)',
                 )
         except ProofFailed as exc:
-            print('Repair check failed:', exc, flush=True)
+            messages.say('Repair check failed:', exc, flush=True)
             raise
         out['verified'].append(domain)
         out['ignored'] += [(domain, place) for place in site['target'].get('ignored', ())]

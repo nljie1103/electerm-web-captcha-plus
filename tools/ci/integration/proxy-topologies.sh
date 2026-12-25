@@ -109,7 +109,7 @@ run upgrade ok y upgrade
 run repair ok y repair-ip
 ! grep -q 'conflicting server name "shop' <<<"$log" || { echo "$log"; fail 'unrelated warnings still shown'; }
 grep -q "zz-duplicate.conf:1" <<<"$log" || { echo "$log"; fail 'the ignored duplicate is not named'; }
-grep -q "Verified over HTTPS.*$domain" <<<"$log" || { echo "$log"; fail 'no end-to-end result'; }
+grep -q "$domain: .*Verified over HTTPS" <<<"$log" || { echo "$log"; fail 'no end-to-end result'; }
 grep -q 'not one this host trusts' <<<"$log" || { echo "$log"; fail 'the untrusted certificate is not mentioned'; }
 [ "$(probe "$domain")" = 204 ] || fail 'no proof after the repair'
 [ "$(visitor "$domain" 127.0.0.1 443 GET /captcha-settings/proxy-check --from 127.0.0.5 --header 'X-Forwarded-For: 127.0.0.2' --header 'X-Electerm-Client-IP: 127.0.0.2')" = 404 ] || fail 'a forged address was accepted'
@@ -235,7 +235,7 @@ admin tee "$second_file" >/dev/null <<NGINX
 server { listen 443 ssl; server_name $second; ssl_certificate $certs/ci.crt; ssl_certificate_key $certs/ci.key; location / { proxy_pass http://127.0.0.1:5577; proxy_set_header Host \$host; } }
 NGINX
 reload
-run 'authorization of both domains' ok y upgrade --online-update
+run 'authorization of both domains' ok y upgrade --web-repair
 grep -q "$domain, $second" <<<"$log" || { echo "$log"; fail 'the plan does not name both domains'; }
 wait_capability
 enqueue_repair
@@ -245,7 +245,7 @@ result=$(wait_repair)
 node -e "const s=require('$settings/online-update/status.json');if(s.repairDomains.join()!=='$domain,$second'||s.helper!=='current')process.exit(1)" || fail 'the console does not learn both domains and the helper'
 pass 'one authorization, both domains proved'
 run 'repair of repaired sites' ok y repair-ip
-grep -q "Verified over HTTPS.*$second" <<<"$log" || { echo "$log"; fail 'the second repair did not verify both domains'; }
+grep -q "$second: .*Verified over HTTPS" <<<"$log" || { echo "$log"; fail 'the second repair did not verify both domains'; }
 pass 'sites that already carry the proof can be repaired and verified again'
 admin rm -f "$second_file"
 if [ "${LAYOUT:-system}" = panel ]; then admin cp /root/nginx.saved/proxy/$domain/5d1b1b3c.conf "$site"
@@ -255,6 +255,7 @@ reload
 sudo -K
 helper=$(echo /usr/local/lib/captcha-plus-proxy/*/helper)
 grep -q '"proof": "missing"' <<<"$(sudo -n "$helper" inspect)" || fail "inspect: $(sudo -n "$helper" inspect)"
+wait_capability  # the host service may have looked while Nginx was restarting
 enqueue_repair
 sleep 3
 result=$(wait_repair)

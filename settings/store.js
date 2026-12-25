@@ -13,6 +13,16 @@ const auditEvents = new Set(['captcha-failover-enabled', 'captcha-failover-disab
 export const auditEvent = event => typeof event === 'string' && (auditEvents.has(event) || healthEvent.test(event))
 const maxAuditEntries = 10000
 const aad = Buffer.from('electerm-web-captcha-plus/security-settings/v1')
+// AES-256-GCM: a wrong key or a changed byte fails instead of decrypting.
+const opener = key => (data) => {
+  const blob = Buffer.from(data)
+  const decipher = createDecipheriv('aes-256-gcm', key, blob.subarray(0, 12))
+  decipher.setAAD(aad)
+  decipher.setAuthTag(blob.subarray(12, 28))
+  const value = JSON.parse(Buffer.concat([decipher.update(blob.subarray(28)), decipher.final()]))
+  validateSettings(value)
+  return value
+}
 function privatePath(path, directory = false) {
   const stat = lstatSync(path)
   if ((directory ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1) || (stat.mode & 0o077) !== 0) {
@@ -114,15 +124,7 @@ export function openSecurityStore(directory, { validateEffective } = {}) {
       const ciphertext = Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()])
       return Buffer.concat([nonce, cipher.getAuthTag(), ciphertext])
     }
-    const decrypt = (data) => {
-      const blob = Buffer.from(data)
-      const decipher = createDecipheriv('aes-256-gcm', key, blob.subarray(0, 12))
-      decipher.setAAD(aad)
-      decipher.setAuthTag(blob.subarray(12, 28))
-      const value = JSON.parse(Buffer.concat([decipher.update(blob.subarray(28)), decipher.final()]))
-      validateSettings(value)
-      return value
-    }
+    const decrypt = opener(key)
     function read() {
       const row = get.get()
       return row ? { revision: row.revision, value: decrypt(row.data) } : { revision: 0, value: {} }
@@ -199,4 +201,31 @@ export function openSecurityStore(directory, { validateEffective } = {}) {
     db.close()
     throw err
   }
+}
+
+// A store that is only looked at: a backup, or the live one from the host
+// terminal. Nothing is created, changed or repaired; a key that does not
+// belong to the database throws. Returns the settings with their secrets, so
+// callers must reduce them before printing anything.
+export function inspectSecurityStore(directory) {
+  const dir = resolve(directory)
+  const key = readFileSync(resolve(dir, 'settings.key'))
+  if (key.length !== 32) throw new Error('Invalid security store key')
+  const db = new DatabaseSync(resolve(dir, 'settings.sqlite'), { readOnly: true })
+  try {
+    if (db.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') throw new Error('Security database is damaged')
+    const tables = new Set(db.prepare('SELECT name FROM sqlite_master WHERE type=\'table\'').all().map(t => t.name))
+    const decrypt = opener(key)
+    const row = tables.has('security_settings') ? db.prepare('SELECT revision,data FROM security_settings WHERE id=1').get() : null
+    const previous = tables.has('security_previous') ? db.prepare('SELECT data FROM security_previous WHERE id=1').get() : null
+    if (previous) decrypt(previous.data)
+    const audit = tables.has('security_audit') ? db.prepare('SELECT at,event,revision FROM security_audit ORDER BY seq DESC LIMIT 2000').all() : []
+    return {
+      revision: row ? row.revision : 0,
+      value: row ? decrypt(row.data) : {},
+      hasPrevious: !!previous,
+      recoveryCodes: tables.has('recovery_codes') ? db.prepare('SELECT COUNT(*) AS count FROM recovery_codes').get().count : 0,
+      audit
+    }
+  } finally { db.close() }
 }

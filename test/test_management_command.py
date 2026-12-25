@@ -12,10 +12,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'test'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 
 import install  # noqa: E402
 import manage_cli  # noqa: E402
+import menu_state  # noqa: E402
 import tui  # noqa: E402
 from manager import command, common, limits_status, release, report  # noqa: E402
 
@@ -169,6 +171,7 @@ class InstallerIntegration(Home):
 class FakeTarget:
     kind = 'docker'
     unit = None
+    standalone = False
     service = 'electerm-web'
 
     def __init__(self, path, installed='0.10.0', components=None):
@@ -209,6 +212,7 @@ class Commands(Home):
         runs = []
         out = io.StringIO()
         target = FakeTarget('/srv/a.yaml')
+        state = menu_state.installed(version='0.10.0')
 
         def fake_run(menu, args, title, tag=None):
             runs.append((args, tag))
@@ -221,6 +225,9 @@ class Commands(Home):
         stack.enter_context(patch.object(sys, 'stdout', out))
         stack.enter_context(patch.object(sys, 'stdin', io.StringIO(stdin)))
         stack.enter_context(patch.object(sys.stdin, 'isatty', lambda: tty, create=True))
+        stack.enter_context(patch.object(tui.status, 'collect', lambda target: state))
+        # The command chooses its language for this run only.
+        stack.enter_context(patch.dict(os.environ))
         with stack:
             code = manage_cli.main(list(argv))
         return code, out.getvalue(), runs
@@ -261,7 +268,7 @@ class Commands(Home):
         self.assertEqual(runs, [])
         self.assertIn('Rate limiting: on', text)
         self.assertIn('per-IP limit: 1 / 4 / 9', text)
-        self.assertIn('Issuance: 3/60', text)
+        self.assertIn('Challenge issuance: 0/- · 3/60', text)
         with patch.object(limits_status, 'read', lambda target: None):
             code, text, _ = self.cli('limits', 'status', '--lang', 'en')
         self.assertEqual(code, 1)
@@ -301,17 +308,17 @@ class Commands(Home):
         code, text, _ = self.cli('version', '--lang', 'en')
         self.assertIn('Docker Compose /srv/a.yaml · electerm-web: v0.10.0', text)
 
-    def test_update_runs_the_installer_with_the_current_components(self):
+    def test_update_leaves_components_and_permissions_to_the_installer(self):
         with patch.object(release, 'latest_tag', return_value='v0.10.2'):
             code, text, runs = self.cli('update', '--lang', 'en')
         self.assertEqual(code, 0, text)
         args, tag = runs[0]
         self.assertEqual(tag, 'v0.10.2')
         self.assertEqual(args[:2], ['docker', 'upgrade'])
-        self.assertIn('--tianai', args)
-        self.assertNotIn('--online-update', args)
+        # An upgrade asks for nothing: the installer keeps what is there.
+        for option in ('--tianai', '--online-update', '--web-repair', '--yes'):
+            self.assertNotIn(option, args)
         self.assertEqual(args[-2:], ['--version', 'v0.10.2'])
-        self.assertNotIn('--yes', args)
         with patch.object(release, 'latest_tag', return_value='v0.10.0'):
             code, text, runs = self.cli('update', '--lang', 'en')
         self.assertEqual((code, runs), (0, []))
@@ -336,17 +343,15 @@ class Commands(Home):
         )
         code, text, runs = self.cli('uninstall', '--yes', '--lang', 'en')
         self.assertEqual(runs[0][0][-1], '--yes')
-        with patch.object(manage_cli.subprocess, 'run') as run:
-            code, text, _ = self.cli('restart', '--lang', 'en')
-            self.assertEqual(code, 1)
-            run.assert_not_called()
-            run.return_value = subprocess.CompletedProcess([], 0)
-            code, text, _ = self.cli('restart', '--yes', '--lang', 'en')
+        # restart: refused without a terminal or --yes; then install.py's own
+        # restart, which checks that CAPTCHA Plus loads again.
+        code, text, runs = self.cli('restart', '--lang', 'en')
+        self.assertEqual((code, runs), (1, []))
+        self.assertIn('Confirmation needed', text)
+        code, text, runs = self.cli('restart', '--yes', '--lang', 'en')
         self.assertEqual(code, 0)
-        self.assertEqual(
-            run.call_args[0][0],
-            ['docker', 'compose', '-f', '/srv/a.yaml', 'restart', 'electerm-web'],
-        )
+        base = ['--compose-file', '/srv/a.yaml', '--service', 'electerm-web']
+        self.assertEqual(runs[0][0], ['docker', 'restart', *base, '--yes'])
 
     def test_several_deployments_need_a_choice_for_changes(self):
         items = [
@@ -417,6 +422,8 @@ class Releases(Home):
             menu.run(['docker', 'upgrade', '--tianai'], 'Components')
             menu.run(['docker', 'upgrade'], 'Install', 'latest')
             menu.run(['docker', 'upgrade', '--version', 'v0.9.1'], 'Rollback')
+            # A rollback is carried out by the installed release's installer.
+            menu.run(['docker', 'upgrade', '--version', 'v0.9.1'], 'Rollback', 'v0.10.0')
             menu.run(['docker', 'status'], 'Status')
         self.assertEqual(
             roots,
@@ -427,6 +434,8 @@ class Releases(Home):
                 '/tmp/release-v0.10.3',
                 'v0.9.1',
                 '/tmp/release-v0.9.1',
+                'v0.10.0',
+                '/tmp/release-v0.10.0',
                 str(common.ROOT),
             ],
         )

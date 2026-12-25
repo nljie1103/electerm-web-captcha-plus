@@ -1,5 +1,17 @@
-"""Register an independent host updater with narrowly scoped, administrator-approved authorization."""
+"""The host services behind the web console, with narrowly scoped, administrator-approved authorization.
 
+A source deployment has one host task service (update-agent.py, running as
+the deployment user). It is infrastructure, not a permission: online update
+and the console's Nginx repair are two separate capabilities, each granted
+and revoked on its own. Which of them the service may carry out is written
+in its root-owned unit (FLAGS), which the web process cannot change; the
+repair additionally needs its own sudo rule (proxy_repair/sudo_rule.py).
+Both restart the Electerm service, so they share the stop/start rule, which
+goes with the last of them. A Docker host administered as root has the root
+host agent instead (docker_agent.py and its capabilities.json).
+"""
+
+import contextlib
 import hashlib
 import json
 import os
@@ -13,10 +25,29 @@ import tempfile
 import time
 from pathlib import Path
 
-from manager import common, consent, deploy, docker_install, host_env, persistence, systemd
+from manager import (
+    common,
+    consent,
+    deploy,
+    docker_install,
+    host_env,
+    lang,
+    messages,
+    persistence,
+    preflight,
+    systemd,
+)
 from quick_install import unit_matches_host
 
 MARK = '# Managed by Electerm Web CAPTCHA Plus online updater'
+UNIT_ROOT = Path('/etc/systemd/system')
+
+
+# Options of update-agent.py that switch a capability off. A unit from before
+# v0.14.2 has neither: it was installed for updates, and carries out repairs
+# when the repair's own sudo rule exists. An earlier release refuses to start
+# with an option it does not know, so a rollback never widens a permission.
+FLAGS = {'update': '--no-update', 'repair': '--no-repair'}
 
 
 def unit_name(mode, path, service):
@@ -34,6 +65,90 @@ def quote(value):
         + value.replace('\\', '\\\\').replace('"', '\\"').replace('%', '%%').replace('$', '$$')
         + '"'
     )
+
+
+def unit_arguments(text):
+    """The words of a unit's ExecStart line, with quote() undone."""
+    line = next((x for x in text.splitlines() if x.startswith('ExecStart=')), '')
+    try:
+        words = shlex.split(line[len('ExecStart=') :])
+    except ValueError:
+        return []
+    # quote() doubles % and $ for systemd.
+    return [w.replace('%%', '%').replace('$$', '$') for w in words]
+
+
+def with_capabilities(text, update, repair):
+    """A worker unit's text allowing exactly these capabilities."""
+    flags = [FLAGS[k] for k, on in (('update', update), ('repair', repair)) if not on]
+    out = []
+    for line in text.split('\n'):
+        if line.startswith('ExecStart='):
+            for flag in FLAGS.values():
+                line = line.replace(' ' + quote(flag), '')
+            line += ''.join(' ' + quote(flag) for flag in flags)
+        out.append(line)
+    return '\n'.join(out)
+
+
+def worker_unit(path):
+    """The text of an installer-owned worker unit, or None when there is none."""
+    if not path.exists() and not path.is_symlink():
+        return None
+    common.require(
+        not path.is_symlink()
+        and path.stat().st_uid == 0
+        and path.read_text().startswith(MARK + '\n'),
+        'Existing custom updater unit preserved',
+    )
+    return path.read_text()
+
+
+def source_worker(host, unit):
+    """An installed source task service, or None: {'name', 'settings',
+    'enabled', 'update', 'repair'}.
+
+    Releases before v0.14.2 left the unit file behind when online update was
+    turned off, so a unit that is not enabled allows nothing. 'repair' only
+    says that the service would carry out a repair; whether it is authorized
+    is the sudo rule's business (sudo_rule.existing_rule).
+    """
+    path = UNIT_ROOT / unit_name('source', host, unit)
+    text = worker_unit(path)
+    if text is None:
+        return None
+    words = unit_arguments(text)
+    enabled = (
+        subprocess.run(['systemctl', 'is-enabled', '--quiet', path.name], check=False).returncode
+        == 0
+    )
+    settings = words[words.index('--settings-dir') + 1] if '--settings-dir' in words[:-1] else None
+    return {
+        'name': path.name,
+        'settings': Path(settings) if settings else None,
+        'enabled': enabled,
+        **{k: enabled and flag not in words for k, flag in FLAGS.items()},
+    }
+
+
+def authorized(host, unit):
+    """What an installed source task service may really do now.
+
+    A unit written before v0.14.2 names no limits, so its text alone would
+    count the repair as granted; that also takes the repair's own sudo rule.
+    """
+    from proxy_repair import root_helper, sudo_rule
+
+    worker = source_worker(host, unit) or {'update': False, 'repair': False}
+    repair = worker['repair']
+    if repair:
+        user = pwd.getpwuid(os.getuid()).pw_name
+        try:
+            repair = sudo_rule.existing_rule(root_helper.helper_for(host, unit), user)
+        except (common.InstallError, OSError, subprocess.SubprocessError):
+            # A rule that needs a review is neither used nor taken away here.
+            repair = True
+    return {'update': worker['update'], 'repair': repair}
 
 
 def properties(unit):
@@ -217,10 +332,11 @@ def grant_state(ctl, user):
     if all(ctl.no_password(action) for action in ('stop', 'start')):
         return 'present'
     target = rule_path(user, ctl.unit)
-    if target.exists() or target.is_symlink():
+    entry = common.root_entry(target)
+    if entry:
         # A previous grant is already consented; never silently replace a rule.
         common.require(
-            not target.is_symlink() and target.stat().st_uid == 0,
+            entry.kind == 'f' and entry.uid == 0,
             'Existing authorization file must be reviewed manually',
         )
         common.require(
@@ -237,8 +353,9 @@ def describe_grant(plan, unit, user):
         'updater-grant',
         {'unit': unit, 'user': user},
         'grant',
-        f'sudo：仅允许 {user} 无密码执行 systemctl stop/start {unit}（网页在线更新），不授予其他命令 / '
-        f'{user} may run only "systemctl stop|start {unit}" without a password, for online updates; nothing else',
+        f'sudo：仅允许 {user} 无密码执行 systemctl stop/start {unit}（供宿主任务服务重启 Electerm），不授予其他命令 / '
+        f'{user} may run only "systemctl stop|start {unit}" without a password, so that the host task service '
+        'can restart Electerm; nothing else',
     )
 
 
@@ -269,12 +386,12 @@ def authorize_service(args, info, ctl, user):
     state = grant_state(ctl, user)
     if state == 'present':
         if systemd.proven(ctl.unit):
-            print("Online update: service authorization verified by this run's restart")
+            messages.say("Online update: service authorization verified by this run's restart")
         return
     validate_service_for_grant(info)
     if state == 'unverified':
         verify_service_authorization(ctl)
-        print('Online update: reused and verified existing service authorization')
+        messages.say('Online update: reused and verified existing service authorization')
         return
     common.require(
         getattr(args, 'authorize_online_update', False)
@@ -291,7 +408,7 @@ def authorize_service(args, info, ctl, user):
     except BaseException:
         remove_rule(user, ctl.unit)
         raise
-    print('Online update: authorized and verified only stop/start of', ctl.unit)
+    messages.say('Online update: authorized and verified only stop/start of', ctl.unit)
 
 
 def service_facts(args, settings_required=True):
@@ -338,12 +455,40 @@ def service_facts(args, settings_required=True):
     return host, destination, info, user, ctl, directory
 
 
-def assess(args, plan):
-    """Plan the online update worker and, for a source host, its service permission.
+def describe_worker(plan, name, user, exists, update, repair, held=None):
+    """The host task service and exactly what it may be asked to do.
 
-    Read-only. Returns what execution needs ({'state', 'ctl', 'user',
-    'settings'}), or None when online update is not available here (the
-    reason goes into the plan).
+    held: whether it may already update (as far as an existing unit tells)."""
+    held = exists if held is None else held
+    allowed = [
+        text
+        for text, on in (
+            (('在线更新', 'online update'), update),
+            (('网页 Nginx 修复', 'console Nginx repair'), repair),
+        )
+        if on
+    ]
+    plan.note(
+        'upgrade' if exists else 'install',
+        f'宿主任务服务 {name}（以 {user} 运行），仅执行：{"、".join(a[0] for a in allowed)} / '
+        f'host task service {name}, running as {user}, for {" and ".join(a[1] for a in allowed)} only',
+    )
+    if update:
+        plan.note(
+            'reuse' if held else 'grant',
+            '在线更新：只能把 CAPTCHA Plus 更新到签名校验通过的最新正式版本；不包含 Nginx 修复权限 / '
+            'online update: it can only install the newest signature-verified release of CAPTCHA Plus; '
+            'it does not include Nginx repair',
+        )
+
+
+def assess(args, plan, update=True, repair=False):
+    """Plan the host task service and, for a source host, its restart permission.
+
+    update and repair are the capabilities it will have. Read-only. Returns
+    what execution needs ({'state', 'ctl', 'user', 'settings', 'unseen'}), or
+    None when the service is not available here (the reason goes into the
+    plan). unseen: the restart rule could not be looked at yet.
     """
     try:
         if args.mode == 'source':
@@ -354,32 +499,55 @@ def assess(args, plan):
             name = unit_name('docker', path, service)
             user, ctl, info, settings = pwd.getpwuid(os.getuid()).pw_name, None, None, None
     except (common.InstallError, OSError, ValueError, subprocess.SubprocessError) as exc:
-        plan.note('unavailable', '在线更新 / Online update: ' + str(exc))
+        plan.note('unavailable', '宿主任务服务 / Host task service: ' + messages.text(exc))
+        args.worker_unavailable = str(exc)
         return None
-    exists = (Path('/etc/systemd/system') / name).exists()
-    plan.note(
-        'upgrade' if exists else 'install',
-        f'在线更新服务 {name}（以 {user} 运行） / online update worker {name}, running as {user}',
-    )
-    found = {'state': None, 'ctl': ctl, 'user': user, 'settings': settings}
+    state = held = None
+    unseen = False
+    if ctl is not None:
+        held = bool((source_worker(host, args.systemd) or {}).get('update'))
+        try:
+            state = grant_state(ctl, user)
+        except subprocess.CalledProcessError:
+            # sudo cannot ask for a password here, so the plan cannot be
+            # confirmed either; whoever carries one out looks again.
+            state, unseen = 'missing', True
+        if state == 'missing':
+            try:
+                validate_service_for_grant(info)
+            except (common.InstallError, OSError) as exc:
+                plan.note('unavailable', '宿主任务服务 / Host task service: ' + messages.text(exc))
+                args.worker_unavailable = str(exc)
+                return None
+    describe_worker(plan, name, user, (UNIT_ROOT / name).exists(), update, repair, held)
+    found = {'state': state, 'ctl': ctl, 'user': user, 'settings': settings, 'unseen': unseen}
     if ctl is None:
         return found
-    found['state'] = grant_state(ctl, user)
     if found['state'] == 'present':
         plan.note(
-            'reuse', f'{user} 无密码 stop/start {ctl.unit} / passwordless stop/start of {ctl.unit}'
+            'reuse',
+            f'{user} 无密码 stop/start {ctl.unit} / passwordless stop/start of {ctl.unit} for {user}',
         )
     elif found['state'] == 'unverified':
         plan.note(
             'reuse',
-            f'已有的 stop/start 授权文件（将停启一次验证） / the existing stop/start rule for {ctl.unit}, verified by one more stop and start',
+            f'已有的 {ctl.unit} stop/start 授权文件（将停启一次验证） / the existing stop/start rule for {ctl.unit}, verified by one more stop and start',
         )
         plan.note(
-            'restart', f'{ctl.unit}: 再停启一次以验证授权 / once more, to verify that permission'
+            'restart',
+            f'{ctl.unit}: '
+            + lang.t('再停启一次以验证授权', 'once more, to verify that permission'),
         )
     else:
-        validate_service_for_grant(info)
         describe_grant(plan, ctl.unit, user)
+        if getattr(args, 'action', None) not in ('install', 'upgrade'):
+            plan.note(
+                'restart',
+                f'{ctl.unit}: '
+                + lang.t(
+                    '停启一次以验证授权', 'stopped and started once, to verify that permission'
+                ),
+            )
         plan.note(
             'safety',
             '新 sudo 规则先经 visudo 校验，再由上面的服务重启实际验证；验证失败即删除 / '
@@ -487,7 +655,132 @@ def render_unit(user, destination, command):
     )
 
 
-def provision(args):
+def busy(settings):
+    """Whether the service is carrying out a console job right now."""
+    queue = Path(settings) / 'online-update'
+    return (queue / 'active.json').exists() or (queue / 'request.json').exists()
+
+
+def same_worker(a, b):
+    """Two unit texts for the same service: same user and arguments. The
+    program paths and the capability options may differ."""
+
+    def identity(text):
+        words = unit_arguments(text)
+        user = [line for line in text.splitlines() if line.startswith('User=')]
+        return user, [w for w in words[1:] if w not in FLAGS.values()]
+
+    return identity(a) == identity(b)
+
+
+def install_unit(unit, content):
+    with tempfile.TemporaryDirectory(prefix='captcha-plus-unit-') as work:
+        candidate = Path(work) / unit.name
+        candidate.write_text(content)
+        if shutil.which('systemd-analyze'):
+            common.run('systemd-analyze', 'verify', candidate)
+        common.run('sudo', 'install', '-o', 'root', '-g', 'root', '-m', '0644', candidate, unit)
+
+
+def wait_heartbeat(name, settings, after):
+    status = Path(settings) / 'online-update/status.json'
+    for _ in range(15):
+        try:
+            info = json.loads(status.read_text())
+            if (
+                info['updatedAt'] >= after
+                and abs(time.time() * 1000 - info['updatedAt']) < 10000
+                and subprocess.run(['systemctl', 'is-active', '--quiet', name]).returncode == 0
+            ):
+                return
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        time.sleep(1)
+    raise common.InstallError('Updater started but did not produce a fresh heartbeat')
+
+
+def refresh_worker(args):
+    """After an upgrade: the existing service loads the new release's code.
+
+    Its permissions stay exactly as they are; nothing is granted here.
+    Returns 'refreshed', 'deferred' (a job is running) or 'absent'.
+    """
+    host = host_env.detect_host(args.host)
+    worker = source_worker(host, args.systemd) if args.systemd else None
+    if worker is None or not worker['enabled'] or not worker['settings']:
+        return 'absent'
+    settings = worker['settings']
+    if busy(settings):
+        messages.say('Online update: existing job is active; worker refresh deferred.')
+        return 'deferred'
+    after = time.time() * 1000
+    common.run('sudo', 'systemctl', 'restart', worker['name'])
+    wait_heartbeat(worker['name'], settings, after)
+    return 'refreshed'
+
+
+def adapt_worker(args, version):
+    """After the extension became another release: the service runs its code
+    with the same permissions.
+
+    A release before v0.14.2 has no capability options. Updates alone need
+    none there (without the repair's sudo rule it repairs nothing); a service
+    that may not update cannot be expressed, so it is switched off instead
+    of gaining that permission ('suspended').
+    """
+    host = host_env.detect_host(args.host)
+    worker = source_worker(host, args.systemd) if args.systemd else None
+    if worker is None or not worker['enabled']:
+        return 'absent'
+    if preflight.predates_capabilities(version) and not (worker['update'] and worker['repair']):
+        common.require(
+            not busy(worker['settings']),
+            'A console update or repair is running; try again when it has finished',
+        )
+        if not worker['update']:
+            common.run('sudo', 'systemctl', 'disable', '--now', worker['name'])
+            return 'suspended'
+        unit = UNIT_ROOT / worker['name']
+        install_unit(unit, with_capabilities(worker_unit(unit), True, True))
+        common.run('sudo', 'systemctl', 'daemon-reload')
+    return refresh_worker(args)
+
+
+def set_capabilities(args, update, repair):
+    """Change what an installed source service may do; with neither left, remove it.
+
+    Returns 'absent', 'kept' (the service stays for the other capability) or
+    'removed' (with the restart permission it needed).
+    """
+    host = host_env.detect_host(args.host)
+    worker = source_worker(host, args.systemd)
+    if worker is None or not worker['settings']:
+        return 'absent'
+    name, settings = worker['name'], worker['settings']
+    unit = UNIT_ROOT / name
+    text = worker_unit(unit)
+    common.require(
+        not worker['enabled'] or not busy(settings),
+        'A console update or repair is running; try again when it has finished',
+    )
+    if not (update or repair):
+        disable(args)
+        return 'removed'
+    content = with_capabilities(text, update, repair)
+    if content != text:
+        after = time.time() * 1000
+        install_unit(unit, content)
+        common.run('sudo', 'systemctl', 'daemon-reload')
+        common.run('sudo', 'systemctl', 'restart', name)
+        wait_heartbeat(name, settings, after)
+    return 'kept'
+
+
+def provision(args, update=True, repair=None):
+    """Install, change or refresh the host task service with these capabilities.
+
+    None keeps what an installed service has (nothing, for a new one).
+    """
     common.require(
         sys.platform.startswith('linux') and os.getuid() != 0,
         'Automatic updater requires a non-root Linux deployment user',
@@ -502,31 +795,40 @@ def provision(args):
     common.require(
         re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]*', user), 'Unsupported deployment account name'
     )
-    unit = Path('/etc/systemd/system') / name
+    unit = UNIT_ROOT / name
+    settings = Path(command[command.index('--settings-dir') + 1])
+    previous = worker_unit(unit)
     content = render_unit(user, destination, command)
-    created = False
-    if unit.exists() or unit.is_symlink():
+    if args.mode == 'source':
+        now = source_worker(host_env.detect_host(args.host), args.systemd) or {
+            'update': False,
+            'repair': False,
+        }
+        update = now['update'] if update is None else update
+        repair = now['repair'] if repair is None else repair
+        common.require(update or repair, 'The host task service needs a capability')
+        if preflight.predates_capabilities(deploy.version(destination)):
+            common.require(
+                update, 'The installed release cannot offer the repair without online update'
+            )
+        else:
+            content = with_capabilities(content, update, repair)
+    common.require(
+        previous is None or previous == content or same_worker(previous, content),
+        'Existing updater configuration differs; review it manually',
+    )
+    created = previous is None
+    changed = not created and previous != content
+    if changed:
         common.require(
-            not unit.is_symlink()
-            and unit.stat().st_uid == 0
-            and unit.read_text().startswith(MARK + '\n'),
-            'Existing custom updater unit preserved',
+            not busy(settings),
+            'A console update or repair is running; try again when it has finished',
         )
-        common.require(
-            unit.read_text() == content,
-            'Existing updater configuration differs; review it manually',
-        )
-    else:
-        with tempfile.TemporaryDirectory(prefix='captcha-plus-unit-') as work:
-            candidate = Path(work) / name
-            candidate.write_text(content)
-            if shutil.which('systemd-analyze'):
-                common.run('systemd-analyze', 'verify', candidate)
-            common.run('sudo', 'install', '-o', 'root', '-g', 'root', '-m', '0644', candidate, unit)
-        created = True
+    if created or changed:
+        install_unit(unit, content)
     heartbeat_after = time.time() * 1000
     try:
-        if created:
+        if created or changed:
             common.run('sudo', 'systemctl', 'daemon-reload')
         enabled = subprocess.run(['systemctl', 'is-enabled', '--quiet', name]).returncode == 0
         active = subprocess.run(['systemctl', 'is-active', '--quiet', name]).returncode == 0
@@ -535,35 +837,25 @@ def provision(args):
         elif not created:
             # Manual terminal upgrades must load the new worker code too.
             # Do not stop a worker that is processing an existing web job.
-            queue = Path(command[command.index('--settings-dir') + 1]) / 'online-update'
-            if (queue / 'active.json').exists() or (queue / 'request.json').exists():
-                print('Online update: existing job is active; worker refresh deferred.')
+            if busy(settings):
+                messages.say('Online update: existing job is active; worker refresh deferred.')
             else:
                 common.run('sudo', 'systemctl', 'restart', name)
         common.run('systemctl', 'is-active', '--quiet', name)
-        status = Path(command[command.index('--settings-dir') + 1]) / 'online-update/status.json'
-        for _ in range(15):
-            try:
-                info = json.loads(status.read_text())
-                if (
-                    info['updatedAt'] >= heartbeat_after
-                    and abs(time.time() * 1000 - info['updatedAt']) < 10000
-                    and subprocess.run(['systemctl', 'is-active', '--quiet', name]).returncode == 0
-                ):
-                    break
-            except (OSError, ValueError, KeyError, TypeError):
-                pass
-            time.sleep(1)
-        else:
-            raise common.InstallError('Updater started but did not produce a fresh heartbeat')
+        wait_heartbeat(name, settings, heartbeat_after)
     except (OSError, subprocess.SubprocessError, common.InstallError):
         if created:
             subprocess.run(['sudo', 'systemctl', 'disable', '--now', name], check=False)
             subprocess.run(['sudo', 'rm', '--', str(unit)], check=False)
             subprocess.run(['sudo', 'systemctl', 'daemon-reload'], check=False)
+        elif changed:
+            # The permissions it had before, never the ones that failed.
+            install_unit(unit, previous)
+            subprocess.run(['sudo', 'systemctl', 'daemon-reload'], check=False)
+            subprocess.run(['sudo', 'systemctl', 'restart', name], check=False)
         raise
-    print('Online update: service enabled / 在线更新服务已启用:', name)
-    return Path(command[command.index('--settings-dir') + 1])
+    print(lang.t('宿主任务服务已启用：', 'Host task service: enabled: ') + name)
+    return settings
 
 
 def disable(args):
@@ -577,34 +869,47 @@ def disable(args):
     else:
         path, _cmd, service, _config = docker_install.compose_base(args)
         name = unit_name('docker', path, service)
-    unit = Path('/etc/systemd/system') / name
-    if not unit.exists() and not unit.is_symlink():
+    unit = UNIT_ROOT / name
+    text = worker_unit(unit)
+    if text is None:
         return
-    common.require(
-        not unit.is_symlink()
-        and unit.stat().st_uid == 0
-        and unit.read_text().startswith(MARK + '\n'),
-        'Existing custom updater unit preserved',
-    )
     common.run('sudo', 'systemctl', 'disable', '--now', name)
-    print('Online update: service disabled:', name)
+    common.run('sudo', 'rm', '--', unit)
+    common.run('sudo', 'systemctl', 'daemon-reload')
+    forget_queue(unit_arguments(text))
+    print(lang.t('宿主任务服务已移除：', 'Host task service: removed: ') + name)
     if args.mode == 'source':
         user = pwd.getpwuid(os.getuid()).pw_name
         binary = shutil.which('systemctl')
-        policy = Path('/etc/sudoers.d') / (
-            'zz-captcha-plus-'
-            + hashlib.sha256((user + '\0' + args.systemd).encode()).hexdigest()[:16]
-        )
+        policy = rule_path(user, args.systemd)
+        entry = common.root_entry(policy) if binary else None
         if (
-            binary
-            and policy.exists()
-            and not policy.is_symlink()
-            and policy.stat().st_uid == 0
+            entry
+            and entry.kind == 'f'
+            and entry.uid == 0
             and common.run('sudo', 'cat', policy, capture=True)
             == permission_rule(user, binary, args.systemd)
         ):
             common.run('sudo', 'rm', '--', policy)
-            print('Online update: removed installer-owned stop/start authorization')
+            print(
+                lang.t(
+                    '已移除安装器写入的 stop/start 授权',
+                    'Removed the installer-owned stop/start permission',
+                )
+            )
+
+
+def forget_queue(words):
+    """The console must not go on offering, or queue for a service authorized
+    later, what nobody may carry out any more."""
+    if '--settings-dir' not in words[:-1]:
+        return
+    queue = Path(words[words.index('--settings-dir') + 1]) / 'online-update'
+    if queue.is_symlink():
+        return
+    for file in ('request.json', 'status.json'):
+        with contextlib.suppress(OSError):
+            (queue / file).unlink(missing_ok=True)
 
 
 # The root host agent of a Docker deployment (docker_agent.py): one per
@@ -664,9 +969,6 @@ def docker_agent_unit(dep):
     return Path('/etc/systemd/system') / docker_agent_name(dep.compose, dep.service)
 
 
-UNIT_ROOT = Path('/etc/systemd/system')
-
-
 def agent_units(root=None):
     """(unit path, {compose, service, project, home}) of every installer-owned
     host agent unit on this host."""
@@ -678,17 +980,10 @@ def agent_units(root=None):
             continue
         if unit.is_symlink() or not text.startswith(AGENT_MARK + '\n'):
             continue
-        line = next((x for x in text.splitlines() if x.startswith('ExecStart=')), '')
-        try:
-            args = shlex.split(line[len('ExecStart=') :])
-        except ValueError:
-            continue
+        args = unit_arguments(text)
 
         def option(name, args=args):
-            if name not in args[:-1]:
-                return None
-            # quote() doubles % and $ for systemd.
-            return args[args.index(name) + 1].replace('%%', '%').replace('$$', '$')
+            return args[args.index(name) + 1] if name in args[:-1] else None
 
         yield (
             unit,
@@ -750,7 +1045,9 @@ def provision_docker_agent(dep):
             + other.name
             + '), then run this again.',
         )
-        print('Host agent: an inactive agent of the same project remains:', other.name, flush=True)
+        messages.say(
+            'Host agent: an inactive agent of the same project remains:', other.name, flush=True
+        )
     content = render_docker_agent(dep)
     created = changed = False
     if unit.exists() or unit.is_symlink():
@@ -774,7 +1071,7 @@ def provision_docker_agent(dep):
         if not enabled or not active:
             common.run('systemctl', 'enable', '--now', name)
         elif (dep.home / 'queue' / 'active.json').exists():
-            print('Host agent: a job is running; its refresh is deferred.')
+            messages.say('Host agent: a job is running; its refresh is deferred.')
             started = 0
         else:
             # Load this release's agent code and capabilities.
@@ -798,7 +1095,7 @@ def provision_docker_agent(dep):
             unit.unlink(missing_ok=True)
             subprocess.run(['systemctl', 'daemon-reload'], check=False)
         raise
-    print('Host agent: running / 宿主代理运行中:', name)
+    print(lang.t('宿主代理运行中：', 'Host agent: running: ') + name)
     return name
 
 
@@ -811,7 +1108,7 @@ def disable_docker_agent(dep):
     common.run('systemctl', 'disable', '--now', unit.name)
     unit.unlink()
     common.run('systemctl', 'daemon-reload')
-    print('Host agent: removed / 宿主代理已移除:', unit.name)
+    print(lang.t('宿主代理已移除：', 'Host agent: removed: ') + unit.name)
     return True
 
 

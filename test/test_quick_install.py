@@ -1,7 +1,9 @@
 """Quick installer tests; never touch real host configuration or containers."""
 
+import contextlib
 import io
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -42,7 +44,8 @@ class QuickInstallTests(unittest.TestCase):
         ), patch.object(q, 'systemd_candidates', return_value=[]), patch.object(
             q, 'source_registered', return_value=False
         ), patch.object(q.common, 'run') as run:
-            q.wizard(Terminal('\n'))
+            # No unit; then the component screen, where Enter means all of them.
+            q.wizard(Terminal('\n\n'))
             run.assert_called_once_with(
                 'bash',
                 q.common.ROOT / 'install.sh',
@@ -53,6 +56,7 @@ class QuickInstallTests(unittest.TestCase):
                 '--stopped',
                 '--tianai',
                 '--online-update',
+                '--web-repair',
             )
 
     def test_docker_upgrade_reuses_project(self):
@@ -72,7 +76,6 @@ class QuickInstallTests(unittest.TestCase):
                 str(path),
                 '--project-name',
                 'existing-project',
-                '--online-update',
             )
 
     def test_closed_input_or_invalid_choice_runs_nothing(self):
@@ -86,7 +89,7 @@ class QuickInstallTests(unittest.TestCase):
 
     def test_unique_source_and_unit_no_path_questions(self):
         host = Path('/fixture/electerm-web')
-        tty = Terminal('')
+        tty = Terminal('\n')
         with patch.object(q, 'source_candidates', return_value=[host]), patch.object(
             q, 'compose_candidates', return_value=[]
         ), patch.object(q, 'systemd_candidates', return_value=['custom.service']), patch.object(
@@ -104,8 +107,10 @@ class QuickInstallTests(unittest.TestCase):
                 'custom.service',
                 '--tianai',
                 '--online-update',
+                '--web-repair',
             )
-        # Detection was unambiguous: install.py's plan is the only question.
+        # Detection was unambiguous: after the components, install.py's plan
+        # is the only question.
         self.assertNotIn('(Y/n)', tty.writer.getvalue())
         self.assertNotIn('(y/N)', tty.writer.getvalue())
         self.assertNotIn('number or path', tty.writer.getvalue())
@@ -121,8 +126,9 @@ class QuickInstallTests(unittest.TestCase):
         ), patch.object(q.common, 'run') as run:
             q.wizard(tty)
             self.assertIn('upgrade', run.call_args.args)
-            self.assertIn('--online-update', run.call_args.args)
-            self.assertNotIn('--tianai', run.call_args.args)
+            # Components and permissions stay as they are.
+            for option in ('--online-update', '--web-repair', '--tianai'):
+                self.assertNotIn(option, run.call_args.args)
         self.assertNotIn('Tianai', tty.writer.getvalue())
         self.assertNotIn('(Y/n)', tty.writer.getvalue())
 
@@ -199,18 +205,91 @@ class QuickInstallTests(unittest.TestCase):
         ):
             self.assertIsNone(q.source_data_path(Path('/fixture')))
 
-    def test_fresh_config_private_and_pinned(self):
+    def test_new_deployment_asks_its_facts_and_components_then_runs_one_plan(self):
         with tempfile.TemporaryDirectory() as root:
-            dest = Path(root) / 'new'
+            dest = str(Path(root) / 'new')
+            for answer, options in (
+                ('', ['--tianai', '--online-update', '--web-repair']),
+                ('5', []),
+                ('2', ['--online-update']),
+            ):
+                with patch.object(q.shutil, 'which', return_value='/usr/bin/docker'), patch.object(
+                    q.common, 'run'
+                ) as run:
+                    q.create_new(Terminal(f'{dest}\n8090\n\n{answer}\n'))
+                run.assert_called_once_with(
+                    'bash',
+                    q.common.ROOT / 'install.sh',
+                    'docker',
+                    'create',
+                    '--directory',
+                    dest,
+                    '--port',
+                    '8090',
+                    *options,
+                )
             with patch.object(q.shutil, 'which', return_value='/usr/bin/docker'), patch.object(
                 q.common, 'run'
-            ) as run, patch.dict(os.environ, {'SERVER_PASS': 'fixture-overridden'}):
-                tty = Terminal(str(dest) + '\n8090\n\ny\n')
-                q.create_new(tty)
-                self.assertNotIn('SERVER_PASS', os.environ)
-            self.assertEqual(tty.writer.getvalue().count('(y/N)'), 1)
-            self.assertIn('--yes', run.call_args.args)
-            self.assertIn('--tianai', run.call_args.args)
+            ) as run:
+                q.create_new(Terminal(f'{dest}\n8090\n\n0\n'))
+                run.assert_not_called()
+
+    def test_refuses_overwrite(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(
+            q.shutil, 'which', return_value='/usr/bin/docker'
+        ), patch.object(q.common, 'run'):
+            with self.assertRaises(q.common.InstallError):
+                q.create_new(Terminal(root + '\n'))
+
+
+class NewDeployment(unittest.TestCase):
+    """install.sh docker create: one plan, private files, nothing left after a failure."""
+
+    def create(self, dest, answer, install=None, options=('--tianai',)):
+        import host_actions
+        import install as installer
+        from manager import access, consent, docker_install, report
+
+        args = installer.parser().parse_args(
+            ['docker', 'create', '--directory', str(dest), '--port', '8090', *options]
+        )
+        self.tty = Terminal(answer)
+        self.addCleanup(report.reset)
+        self.addCleanup(consent.reset)
+        report.reset()
+        consent.reset()
+        with contextlib.ExitStack() as stack:
+            for target, name, value in (
+                (host_actions.shutil, 'which', lambda name: '/usr/bin/docker'),
+                (host_actions.common, 'run', lambda *a, **k: ''),
+                (host_actions.os, 'geteuid', lambda: 1000),
+                (docker_install, 'docker', install or (lambda args: None)),
+                (access.UserDockerAccess, 'apply', lambda self: None),
+                (host_actions.results, 'deployment_facts', lambda target: None),
+                (installer, 'install_command', lambda record: None),
+            ):
+                stack.enter_context(patch.object(target, name, value))
+            stack.enter_context(patch('sys.stderr', io.StringIO()))
+            stack.enter_context(patch.object(host_actions.subprocess, 'run', self.docker))
+            return host_actions.run_create(args, tty=self.tty)
+
+    def setUp(self):
+        self.calls = []
+
+    def docker(self, args, **kwargs):
+        self.calls.append(args)
+        return subprocess.CompletedProcess(args, 0, '', '')
+
+    def test_fresh_config_private_and_pinned(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(
+            os.environ, {'SERVER_PASS': 'fixture-overridden'}
+        ):
+            dest = Path(root) / 'new'
+            seen = []
+            self.create(dest, 'y\n', lambda args: seen.append((args.action, args.tianai)))
+            self.assertNotIn('SERVER_PASS', os.environ)
+            self.assertEqual(self.tty.writer.getvalue().count('(y/N)'), 1)
+            self.assertEqual(seen, [('install', True)])
             env = (dest / '.env').read_text()
             self.assertNotIn('fixture-overridden', env)
             self.assertIn('ELECTERM_WEB_TAG=6.8.6', env)
@@ -220,40 +299,38 @@ class QuickInstallTests(unittest.TestCase):
                 (dest / 'compose.yml').read_text(), r'^name: electerm-captcha-[a-f0-9]{12}\n'
             )
             self.assertGreater(len(env.splitlines()[0].split('=', 1)[1]), 32)
-            self.assertEqual(run.call_count, 2)
 
     def test_fresh_deployment_declined_creates_nothing(self):
         with tempfile.TemporaryDirectory() as root:
             dest = Path(root) / 'new'
             for answer in ('n\n', ''):
-                with patch.object(q.shutil, 'which', return_value='/usr/bin/docker'), patch.object(
-                    q.common, 'run'
-                ) as run:
-                    q.create_new(Terminal(str(dest) + '\n8090\n\n' + answer))
+                self.assertIs(self.create(dest, answer), False)
                 self.assertFalse(dest.exists())
-                self.assertEqual(run.call_count, 1)
 
     def test_failed_fresh_deployment_is_removed(self):
-        def install(*args, **kwargs):
-            if 'install.sh' in str(args[1]):
-                raise q.subprocess.CalledProcessError(1, 'install.sh')
+        from manager import report
+
+        def fail(args):
+            raise subprocess.CalledProcessError(1, 'docker')
 
         with tempfile.TemporaryDirectory() as root:
             dest = Path(root) / 'new'
-            with patch.object(q.shutil, 'which', return_value='/usr/bin/docker'), patch.object(
-                q.common, 'run', side_effect=install
-            ), patch.object(q.subprocess, 'run') as down, patch('sys.stderr', io.StringIO()):
-                with self.assertRaises(q.subprocess.CalledProcessError):
-                    q.create_new(Terminal(str(dest) + '\n8090\n\ny\n'))
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.create(dest, 'y\n', fail)
             self.assertFalse(dest.exists())
-            self.assertIn('--volumes', down.call_args.args[0])
+            self.assertTrue(any('--volumes' in call for call in self.calls))
+            # The removal is looked up again before it is called verified.
+            self.assertIn('ps', self.calls[-1])
+            self.assertEqual(report._state['rollback'], 'verified')
 
-    def test_refuses_overwrite(self):
-        with tempfile.TemporaryDirectory() as root, patch.object(
-            q.shutil, 'which', return_value='/usr/bin/docker'
-        ), patch.object(q.common, 'run'):
+    def test_refuses_overwrite_and_bad_values(self):
+        with tempfile.TemporaryDirectory() as root:
             with self.assertRaises(q.common.InstallError):
-                q.create_new(Terminal(root + '\n'))
+                self.create(root, 'y\n')
+            for options in (('--port', '80'), ('--origin', 'https://a.example/x')):
+                with self.assertRaises(q.common.InstallError):
+                    self.create(Path(root) / 'new', 'y\n', options=options)
+                self.assertFalse((Path(root) / 'new').exists())
 
 
 if __name__ == '__main__':

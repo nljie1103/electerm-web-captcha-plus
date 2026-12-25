@@ -1,9 +1,7 @@
 """Interactive entry point for the pinned release installer."""
 
 import json
-import os
 import re
-import secrets
 import shutil
 import subprocess
 import sys
@@ -12,24 +10,24 @@ from types import SimpleNamespace
 
 from manager import (
     common,
+    components,
     compose_registration,
-    consent,
     deploy,
     docker_install,
     host_compat,
     host_env,
     lang,
+    messages,
     preflight,
     standalone,
 )
 
 COMPOSE_NAMES = ('compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml')
-OFFICIAL_TAG = '6.8.6'
 
 
 def ask(tty, prompt, default=None):
     suffix = f' [{default}]' if default is not None else ''
-    tty.write(prompt + suffix + ': ')
+    tty.write(lang.pick(prompt) + suffix + ': ')
     tty.flush()
     line = tty.readline()
     if not line:
@@ -228,7 +226,7 @@ def choose_path(tty, candidates, label, kind=None):
     for i, path in enumerate(candidates, 1):
         tty.write(f'  {i}. {candidate_text(kind, path)}\n')
     default = '1' if len(candidates) == 1 else None
-    choice = ask(tty, label + '（编号或完整路径 / number or path）', default)
+    choice = ask(tty, label + '（' + lang.t('编号或完整路径', 'number or path') + '）', default)
     if choice.isdecimal() and 1 <= int(choice) <= len(candidates):
         return candidates[int(choice) - 1]
     if not choice:
@@ -265,148 +263,54 @@ def compose_project(path):
 
 
 def create_new(tty):
+    """Ask for a new Docker deployment's facts and components, then let install.py
+    show the one complete plan, confirm it once and carry it out."""
     common.require(shutil.which('docker'), 'Install Docker Engine and Compose first.')
-    common.run('docker', 'compose', 'version')
-    target = (
-        Path(
-            ask(
-                tty,
-                '新部署目录 / New deployment directory',
-                str(Path.home() / 'electerm-captcha-deploy'),
-            )
-        )
-        .expanduser()
-        .absolute()
+    directory = ask(
+        tty,
+        '新部署目录 / New deployment directory',
+        str(Path.home() / 'electerm-captcha-deploy'),
     )
     common.require(
-        not target.exists() and not target.is_symlink(),
+        not Path(directory).expanduser().exists() and not Path(directory).expanduser().is_symlink(),
         'New deployment directory must not exist; no existing files are overwritten.',
     )
     port = ask(tty, '本地监听端口 / Local port', '8082')
-    common.require(port.isdecimal() and 1024 <= int(port) <= 65535, 'Port must be 1024–65535.')
     origin = ask(
         tty,
         'HTTPS 登录域名，建议只用一个，例如 https://login.example.com（没有则留空） / HTTPS login domain, one is recommended (optional)',
     )
-    if origin:
-        from urllib.parse import urlsplit
-
-        u = urlsplit(origin)
-        common.require(
-            u.scheme == 'https'
-            and u.hostname
-            and not u.path
-            and not u.query
-            and not u.fragment
-            and not u.username
-            and not u.password
-            and u.port != 443
-            and origin == 'https://' + u.netloc
-            and not any(c.isspace() or c in '#$' for c in origin),
-            'Use an exact HTTPS origin without a path or trailing slash.',
-        )
-    version = preflight.target_version(SimpleNamespace(version=None))
-    plan = consent.Plan('新部署计划 / Execution plan: new Docker deployment')
-    plan.note(
-        'install',
-        f'{target}/compose.yml 与私有 .env（随机管理员密码） / compose.yml and a private .env with a random administrator password',
-    )
-    plan.note(
-        'install',
-        f'官方镜像 zxdong262/electerm-web:{OFFICIAL_TAG}，仅监听 http://127.0.0.1:{port} / '
-        f'official image, listening only on http://127.0.0.1:{port}'
-        + (f' · PUBLIC_ORIGIN {origin}' if origin else ''),
-    )
-    plan.need(
-        'new-docker', {'target': str(target), 'port': port}, 'install', f'CAPTCHA Plus {version}'
-    )
-    plan.note(
-        'install', '天爱 Java 运行时（扩展私有） / Tianai Java runtime, private to the extension'
-    )
-    plan.note(
-        'install',
-        '在线更新服务（以你的用户运行；用你的 sudo 安装 systemd 单元） / online update worker running as you; its systemd unit is installed with your sudo',
-    )
-    plan.note('restart', '新容器创建并启动一次 / the new container is created and started once')
-    plan.note(
-        'safety',
-        '任一步失败将删除本次创建的目录、容器与数据卷 / any failure removes the directory, containers and volume this run created',
-    )
-    if not consent.accept(plan, tty=tty):
+    chosen = choose_components(tty)
+    if chosen is None:
         return
-    target.mkdir(parents=True, mode=0o700, exist_ok=False)
-    config = target / 'compose.yml'
-    # A new project must not accidentally reuse a stopped project's named volume.
-    project = 'electerm-captcha-' + secrets.token_hex(6)
-    envfile = target / '.env'
+    common.run(
+        'bash',
+        common.ROOT / 'install.sh',
+        'docker',
+        'create',
+        '--directory',
+        directory,
+        '--port',
+        port,
+        *(['--origin', origin] if origin else []),
+        *chosen,
+    )
+
+
+def choose_components(tty):
+    """The component screen of the management menu; the installer's options, or None (back)."""
+    import tui
+
+    class Bilingual(tui.UI):
+        def t(self, zh, en):
+            return lang.t(zh, en)
+
+    version = preflight.target_version(SimpleNamespace(version=None))
     try:
-        config.write_text(
-            'name: ' + project + '\n' + (common.ROOT / 'examples/docker-compose.yml').read_text()
-        )
-        fd = os.open(envfile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, 'w') as f:
-            f.write('SERVER_PASS=' + secrets.token_urlsafe(32) + '\n')
-            f.write('PUBLIC_ORIGIN=' + origin + '\n')
-            f.write('ELECTERM_WEB_PORT=' + port + '\n')
-            f.write('ELECTERM_WEB_TAG=' + OFFICIAL_TAG + '\n')
-        # Caller shell variables must not override new deployment credentials.
-        for key in (
-            'SERVER_PASS',
-            'PUBLIC_ORIGIN',
-            'ELECTERM_WEB_PORT',
-            'ELECTERM_WEB_TAG',
-            'COMPOSE_PROJECT_NAME',
-            'COMPOSE_FILE',
-            'COMPOSE_ENV_FILES',
-            'COMPOSE_DISABLE_ENV_FILE',
-        ):
-            os.environ.pop(key, None)
-        # The plan above was confirmed; install.py shows its own detail and runs it.
-        common.run(
-            'bash',
-            common.ROOT / 'install.sh',
-            'docker',
-            'install',
-            '--compose-file',
-            config,
-            '--tianai',
-            '--online-update',
-            '--yes',
-        )
-    except BaseException:
-        remove_new(target, config, project)
-        raise
-    tty.write(
-        f'\n部署成功 / Deployed: {origin or f"http://127.0.0.1:{port}"}\n'
-        f'管理员密码保存在 / Administrator password saved in: {envfile}\n'
-        'Use a trusted HTTPS reverse proxy for remote access.\n'
-    )
-
-
-def remove_new(target, config, project):
-    """Undo a failed new deployment: everything in it was created by this run."""
-    if config.is_file():
-        subprocess.run(
-            [
-                'docker',
-                'compose',
-                '-f',
-                str(config),
-                '-p',
-                project,
-                'down',
-                '--volumes',
-                '--remove-orphans',
-            ],
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-    shutil.rmtree(target, ignore_errors=True)
-    print(
-        '新部署失败，已删除本次创建的目录、容器与数据卷 / New deployment failed; the directory, containers and volume it created were removed.',
-        file=sys.stderr,
-    )
+        chosen = components.choose(Bilingual(tty, 'zh', False), version)
+    except EOFError:
+        raise common.InstallError('Input closed; no automatic confirmation.') from None
+    return None if chosen is components.BACK else components.flags(chosen)
 
 
 def source_registered(host):
@@ -497,15 +401,23 @@ def wizard(tty):
     """Find the deployment, pick install or upgrade, and hand over to install.py.
 
     Questions are asked only where detection is ambiguous. install.py then
-    shows the run's whole plan (backups, restarts, Tianai, online update,
-    permissions, web repair) and asks for its single confirmation.
+    shows the run's whole plan (backups, restarts, components, permissions)
+    and asks for its single confirmation.
     """
     sources = source_candidates()
     composes = compose_candidates()
     tty.write(
-        '\nElecterm Web CAPTCHA Plus · 一键安装 / Quick setup\n'
-        '先只读检测，再显示一份完整计划，确认一次后执行；确认前不做任何更改。\n'
-        'Inspects first, then shows one complete plan and asks once; nothing changes before you confirm.\n'
+        '\nElecterm Web CAPTCHA Plus · '
+        + lang.t('一键安装', 'Quick setup')
+        + '\n'
+        + {
+            'zh': '先只读检测，再显示一份完整计划，确认一次后执行；确认前不做任何更改。\n',
+            'en': 'Inspects first, then shows one complete plan and asks once; nothing changes before you confirm.\n',
+        }.get(
+            lang.current(),
+            '先只读检测，再显示一份完整计划，确认一次后执行；确认前不做任何更改。\n'
+            'Inspects first, then shows one complete plan and asks once; nothing changes before you confirm.\n',
+        )
     )
     mode = (
         'docker'
@@ -516,10 +428,12 @@ def wizard(tty):
     )
     if not mode:
         tty.write(
-            '  1. 已有 Docker 部署（Compose 或独立容器） / Existing Docker deployment (Compose or a standalone container)\n'
-            '  2. 已有源码部署 / Existing source host\n'
-            '  3. 全新 Docker 部署 / New Docker deployment\n'
-            '  0. 退出 / Exit\n'
+            lang.pick(
+                '  1. 已有 Docker 部署（Compose 或独立容器） / Existing Docker deployment (Compose or a standalone container)\n'
+                '  2. 已有源码部署 / Existing source host\n'
+                '  3. 全新 Docker 部署 / New Docker deployment\n'
+                '  0. 退出 / Exit\n'
+            )
         )
         default = '1' if composes and not sources else '2' if sources and not composes else None
         choice = ask(tty, '选择 / Select', default)
@@ -541,19 +455,22 @@ def wizard(tty):
         host = choose_path(tty, sources, 'Electerm Web directory', 'source')
         action = 'upgrade' if source_registered(host) else 'install'
         args = ['source', action, '--host', str(host)]
-        tty.write(f'源码部署 / Source deployment: {host}\n')
+        tty.write(lang.t('源码部署', 'Source deployment') + f': {host}\n')
         data = source_data_path(host)
         if data:
-            tty.write(f'数据目录（.env） / Configured data directory: {data}\n')
+            tty.write(lang.t('数据目录（.env）', 'Configured data directory') + f': {data}\n')
         unit = choose_unit(tty, host)
         args += ['--systemd', unit] if unit else ['--stopped']
     if action == 'install':
-        args += ['--tianai']
-    args += ['--online-update']
+        # An upgrade keeps the components and permissions as they are.
+        chosen = choose_components(tty)
+        if chosen is None:
+            return
+        args += chosen
     tty.write(
-        ('将升级 / Upgrading' if action == 'upgrade' else '将安装 / Installing')
-        + '。状态、卸载或排除某项功能请使用 / For status, uninstall or to leave a capability out: '
-        + f'install.sh {args[0]} status|uninstall|{action} --help\n'
+        lang.t('将升级', 'Upgrading') + '\n'
+        if action == 'upgrade'
+        else lang.t('将安装', 'Installing') + '\n'
     )
     common.run('bash', common.ROOT / 'install.sh', *args)
 
@@ -571,7 +488,7 @@ def main():
 
             wizard(Terminal())
     except (common.InstallError, OSError, subprocess.CalledProcessError, ValueError) as exc:
-        print('Quick setup:', exc, file=sys.stderr)
+        print('Quick setup:', messages.explain(exc), file=sys.stderr)
         print(
             'Use explicit install.sh source/docker arguments for non-interactive deployment.',
             file=sys.stderr,

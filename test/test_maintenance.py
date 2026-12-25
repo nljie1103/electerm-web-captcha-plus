@@ -1,0 +1,536 @@
+"""Logs, redaction, the health check, Detect and Verify, and Tianai's removal."""
+
+import contextlib
+import io
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'test'))
+sys.path.insert(0, str(ROOT / 'scripts'))
+
+import docker_cli  # noqa: E402
+import menu_state  # noqa: E402
+import tui  # noqa: E402
+from manager import (  # noqa: E402
+    command,
+    common,
+    components,
+    consent,
+    docker_host,
+    health,
+    logs,
+    report,
+    status,
+)
+from manager.redaction import redact  # noqa: E402
+from manager.target import Target  # noqa: E402
+from proxy_repair import (  # noqa: E402
+    diagnosis,
+    docker_job,
+    nginx_route,
+    root_helper,
+    terminal_setup,
+    verification,
+)
+
+SECRETS = {
+    'administrator password': ('SERVER_PASS=hunter2 with spaces', 'hunter2', 'spaces'),
+    'password in YAML': ('      SERVER_PASS: "hun ter2"', 'hun', 'ter2'),
+    'CAPTCHA secret in JSON': ('{"TURNSTILE_SECRET_KEY":"0xAA\\"B","a":1}', '0xAA'),
+    'TOTP secret': ('TOTP_SECRET=JBSWY3DPEHPK3PXP', 'JBSWY3DPEHPK3PXP'),
+    'TOTP address': ('scan otpauth://totp/a?secret=JBSWY3DP&issuer=x now', 'JBSWY3DP'),
+    'SMTP login in a URL': ('connect smtp://mail:letmein@smtp.example.com:587', 'letmein'),
+    'SMTP password': ("smtp_password: 'letmein'", 'letmein'),
+    'proxy token header': ('X-Electerm-Proxy-Token: ' + 'ab' * 32, 'abab'),
+    'proxy token': ('PLUS_TRUSTED_PROXY_TOKEN=' + 'cd' * 32, 'cdcd'),
+    'bearer token': ('Authorization: Bearer abc.def-123456', 'abc.def', '123456'),
+    'session cookie': ('Set-Cookie: electerm=s3ss10n; Path=/; HttpOnly', 's3ss10n'),
+    'query token': ('GET /ws?token=t0ken&x=1 HTTP/1.1', 't0ken'),
+    'JWT': ('user eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln ok', 'eyJhbGci'),
+    'encryption key': ('loaded ' + 'ef' * 32, 'efef'),
+    'random base64': ('value qN3vX8rT2mK7pL5wZ9yB4cD6fG1hJ0sAeRtYuIoP12', 'qN3vX8'),
+}
+
+
+class Redaction(unittest.TestCase):
+    def test_every_kind_of_secret_is_removed(self):
+        for what, (line, *hidden) in SECRETS.items():
+            shown = redact(line + '\n')
+            self.assertIn('[redacted]', shown, what)
+            for value in hidden:
+                self.assertNotIn(value, shown, what)
+
+    def test_ordinary_lines_stay_readable(self):
+        for line in (
+            'HTTP startup probe passed.',
+            '[Success] All requested operations completed.',
+            'CAPTCHA Plus v0.14.2 → /srv/electerm-web-captcha-plus-installed-backup-k3x9a_bc',
+            'zxdong262/electerm-web@sha256:' + '0a' * 32,
+            'password-only sign-in',
+            '{"ENABLE_TOTP_KEY": true}',
+        ):
+            self.assertEqual(redact(line), line)
+
+
+class Following(unittest.TestCase):
+    def view(self, script, keep=None, lines=None, follow=False):
+        out = []
+        shown, code = logs.view(out.append, ['sh', '-c', script], keep, lines, follow)
+        return shown, code, ''.join(out)
+
+    def test_every_line_is_redacted(self):
+        shown, code, text = self.view('echo SERVER_PASS=hunter2; echo plain')
+        self.assertEqual((shown, code, text), (2, 0, 'SERVER_PASS=[redacted]\nplain\n'))
+
+    def test_a_followed_log_is_redacted_as_it_arrives(self):
+        out, seen = [], threading.Event()
+
+        def write(line):
+            out.append(line)
+            seen.set()
+
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / 'log'
+            path.write_text('first\n')
+
+            def later():
+                seen.wait(5)
+                with open(path, 'a') as f:
+                    f.write('TOTP_SECRET=JBSWY3DPEHPK3PXP\n')
+                deadline = time.monotonic() + 10
+                while len(out) < 2 and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                os.kill(os.getpid(), signal.SIGINT)
+
+            thread = threading.Thread(target=later)
+            thread.start()
+            # Ctrl+C returns normally, and the reading process is gone.
+            shown, code = logs.view(write, logs.tail(path, 50, True), follow=True)
+            thread.join()
+        self.assertEqual((shown, code), (2, 0))
+        self.assertEqual(out, ['first\n', 'TOTP_SECRET=[redacted]\n'])
+
+    def test_a_filter_keeps_the_last_matching_lines(self):
+        script = 'for i in 1 2 3 4 5; do echo "tianai $i"; echo "other $i"; done'
+        shown, _, text = self.view(script, logs.TIANAI.search, lines=2)
+        self.assertEqual((shown, text), (2, 'tianai 4\ntianai 5\n'))
+
+    def test_a_missing_program_is_a_clear_error(self):
+        with self.assertRaises(common.InstallError):
+            logs.view(lambda line: None, ['/nonexistent/program'])
+
+
+class Sources(unittest.TestCase):
+    JOURNAL = [
+        'Persistence guard: ok',
+        '[job] update start v0.14.3',
+        'npm ci',
+        '[job] update end succeeded',
+        '[job] repair-ip start',
+        'Repair check failed: x',
+        '[job] repair-ip end failed',
+        'Persistence guard: ok',
+    ]
+
+    def test_update_and_repair_never_show_each_other(self):
+        keep = logs.JobLines('update')
+        self.assertEqual([x for x in self.JOURNAL if keep(x)], self.JOURNAL[1:4])
+        keep = logs.JobLines('repair')
+        self.assertEqual([x for x in self.JOURNAL if keep(x)], self.JOURNAL[4:7])
+
+    def test_lines_of_earlier_releases_are_still_found(self):
+        self.assertTrue(logs.JobLines('update')('Online update failed: download-failed X'))
+        self.assertTrue(logs.JobLines('repair')('Host job failed: proxy-proof-failed X'))
+        self.assertFalse(logs.JobLines('update')('Host job failed: repair-expired X'))
+
+    def test_missing_sources_are_none(self):
+        with tempfile.TemporaryDirectory() as work, patch.object(command, 'STATE', Path(work)):
+            target = SimpleNamespace(kind='source', unit=None, path=Path('/srv/x'), service=None)
+            for name in logs.SOURCES:
+                self.assertIsNone(logs.source(target, name, 50, False), name)
+
+    def test_repair_logs_include_terminal_repairs(self):
+        with tempfile.TemporaryDirectory() as work, patch.object(command, 'STATE', Path(work)):
+            folder = Path(work) / 'logs'
+            folder.mkdir()
+            (folder / '20261225-010101-repair-ip.log').write_text('x')
+            (folder / '20261225-010102-upgrade.log').write_text('x')
+            target = SimpleNamespace(kind='source', unit=None, path=Path('/srv/x'), service=None)
+            cmd, keep = logs.source(target, 'repair', 50, False)
+            self.assertTrue(cmd[-1].endswith('-repair-ip.log'))
+            cmd, keep = logs.source(target, 'installer', 50, False)
+            self.assertTrue(cmd[-1].endswith('-upgrade.log'))
+
+
+SUMMARY = {
+    'present': True, 'paired': True, 'revision': 3, 'hasPrevious': True,
+    'captcha': {'types': [], 'saved': True},
+    'providers': {'turnstile': 'configured', 'hcaptcha': 'incomplete', 'geetest': 'none'},
+    'failover': False, 'monitor': True,
+    'tianai': {'external': False, 'sleep': True, 'idleMinutes': 15},
+    'mfa': {'mode': 'all', 'email': False, 'emailReady': True, 'totp': True, 'totpReady': True,
+            'recoveryCodes': 0},
+    'guard': {'ipBan': True, 'globalPause': False}, 'whitelist': False,
+    'login': None, 'loginFailure': None,
+}  # fmt: skip
+
+
+class HealthCheck(unittest.TestCase):
+    def rows(self, summary=None, state=None, live=None, env=None, lang='en'):
+        ui = tui.UI(SimpleNamespace(write=lambda s: None, flush=lambda: None), lang, False)
+        target = SimpleNamespace(
+            kind='source', path=Path('/srv/h'), unit='x.service', destination=Path('/srv/d'),
+            service=None, settings_summary=lambda: summary, home=None,
+        )  # fmt: skip
+        with patch.object(
+            health.status, 'collect', return_value=state or menu_state.installed()
+        ), patch.object(health.Check, 'limits_file', lambda self: live), patch.object(
+            health.Check,
+            'environment',
+            lambda self: env or {'ENABLE_AUTH': '1', 'SERVER_PASS': 'hunter2', 'HOST': '127.0.0.1'},
+        ), patch.object(health.components, 'runtime_state', return_value='installed'):
+            rows = health.Check(ui, target).run()
+        self.assertNotIn('hunter2', str(rows))
+        return rows
+
+    def find(self, rows, words):
+        found = [(level, text) for _, level, text in rows if words in text]
+        self.assertEqual(len(found), 1, (words, [t for _, _, t in rows]))
+        return found[0]
+
+    def test_no_login_captcha_is_a_warning(self):
+        level, text = self.find(self.rows(SUMMARY), 'no required sign-in CAPTCHA')
+        self.assertEqual(level, 'warn')
+        rows = self.rows({**SUMMARY, 'captcha': {'types': ['image'], 'saved': True}})
+        self.assertFalse([t for _, _, t in rows if 'no required sign-in CAPTCHA' in t])
+
+    def test_a_healthy_probe_is_never_called_a_verification(self):
+        summary = {**SUMMARY, 'captcha': {'types': ['turnstile'], 'saved': True}}
+        live = {'providers': {'turnstile': {'state': 'HEALTHY'}}}
+        level, text = self.find(self.rows(summary, live=live), 'Cloudflare Turnstile')
+        self.assertEqual(level, 'warn')
+        self.assertIn('probe healthy (not a real verification)', text)
+        self.assertIn('not tested by a real sign-in', text)
+        summary = {**summary, 'login': {'at': 1, 'current': True}}
+        level, text = self.find(self.rows(summary, live=live), 'Cloudflare Turnstile')
+        self.assertEqual(level, 'ok')
+        self.assertIn('passed in a real sign-in under the current settings', text)
+        # A sign-in under other settings proves nothing about these.
+        summary = {**summary, 'login': {'at': 1, 'current': False}}
+        _, text = self.find(self.rows(summary, live=live), 'Cloudflare Turnstile')
+        self.assertIn('not tested', text)
+
+    def test_provider_states_are_told_apart(self):
+        rows = self.rows(SUMMARY)
+        self.assertIn('configured, disabled', self.find(rows, 'Cloudflare Turnstile')[1])
+        self.assertIn('incomplete, disabled', self.find(rows, 'hCaptcha')[1])
+        self.assertFalse([t for _, _, t in rows if 'GeeTest' in t])
+        for state, level, words in (
+            ('UNAVAILABLE', 'error', 'provider unavailable'),
+            ('CONFIG_ERROR', 'error', 'refused by the provider'),
+            ('UNKNOWN', 'warn', 'not probed yet'),
+        ):
+            summary = {**SUMMARY, 'captcha': {'types': ['turnstile'], 'saved': True}}
+            found = self.find(
+                self.rows(summary, live={'providers': {'turnstile': {'state': state}}}),
+                'Cloudflare Turnstile',
+            )
+            self.assertEqual(found[0], level)
+            self.assertIn(words, found[1])
+
+    def test_a_sleeping_tianai_is_healthy(self):
+        summary = {**SUMMARY, 'captcha': {'types': ['tianai'], 'saved': True}}
+        rows = self.rows(summary, live={'providers': {'tianai': {'state': 'SLEEPING'}}})
+        self.assertEqual(self.find(rows, 'Tianai service: Sleeping')[0], 'ok')
+        self.assertNotEqual(self.find(rows, 'Tianai CAPTCHA: enabled, sleeping')[0], 'error')
+
+    def test_unreadable_settings_assume_nothing(self):
+        rows = self.rows(None)
+        self.assertEqual(self.find(rows, 'could not be read; nothing is assumed')[0], 'warn')
+        self.assertFalse([t for _, _, t in rows if 'no required sign-in CAPTCHA' in t])
+        rows = self.rows({'present': True, 'paired': False})
+        self.assertEqual(self.find(rows, 'Security database: damaged')[0], 'error')
+
+    def test_exposure_and_missing_proof_are_reported(self):
+        env = {
+            'ENABLE_AUTH': '0', 'SERVER_PASS': '', 'HOST': '0.0.0.0',
+            'PLUS_LOGIN_IP_SOURCE': 'trusted-proxy', 'PLUS_TRUSTED_PROXY_IPS': '192.0.2.0/24',
+        }  # fmt: skip
+        rows = self.rows(SUMMARY, env=env)
+        self.assertEqual(self.find(rows, 'Official password authentication')[0], 'error')
+        self.assertEqual(self.find(rows, 'Backend port')[0], 'warn')
+        self.assertEqual(self.find(rows, 'a whole network is trusted')[0], 'error')
+        self.assertEqual(self.find(rows, 'Private proxy proof: missing')[0], 'error')
+
+    def test_unverified_addresses_are_not_called_verified(self):
+        rows = self.rows(SUMMARY, menu_state.installed(real_ip='configured'))
+        level, text = self.find(rows, 'Real client IP')
+        self.assertEqual(level, 'warn')
+        self.assertIn('not verified', text)
+
+    def test_every_supported_method_is_covered(self):
+        types = (ROOT / 'captcha/types.js').read_text().split('[', 1)[1].split(']', 1)[0]
+        self.assertEqual(set(health.PROVIDERS), {t.strip(" '") for t in types.split(',')})
+
+
+class Tianai(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.host = Path(work.name) / 'electerm-web'
+        self.host.mkdir()
+        self.target = Target('source', self.host, 'x.service')
+        self.runtime = self.target.destination / '.runtime'
+        java = self.runtime / 'jre/bin/java'
+        java.parent.mkdir(parents=True)
+        java.write_text('java')
+        java.chmod(0o755)
+        (self.runtime / 'tianai-enabled').touch()
+        from manager.backups import file_digest
+
+        self.manifest = {'bin/java': {'size': 4, 'sha256': file_digest(java), 'exec': True}}
+        (self.runtime / 'jre.manifest.json').write_text(
+            json.dumps({'version': 1, 'files': self.manifest})
+        )
+        (self.target.destination / 'package.json').write_text('{"version":"0.14.2"}')
+        (self.target.destination / common_marker()).write_text('x')
+        jar = self.target.destination / 'runtime'
+        jar.mkdir()
+        (jar / 'tianai-service.jar').write_text('jar')
+        (jar / 'SHA256SUMS').write_text(file_digest(jar / 'tianai-service.jar') + '  x\n')
+        for module in (report, consent):
+            module.reset()
+            self.addCleanup(module.reset)
+
+    def summary(self, types, **changes):
+        return {**SUMMARY, 'captcha': {'types': types, 'saved': True}, **changes}
+
+    def test_state_and_integrity_from_files_alone(self):
+        with patch.object(subprocess, 'run', side_effect=AssertionError('a process was started')):
+            self.assertEqual(components.runtime_state(self.target.destination), 'installed')
+            self.assertEqual(
+                components.runtime_state(self.target.destination, deep=True), 'installed'
+            )
+            (self.runtime / 'jre/bin/java').write_text('jawa')
+            self.assertEqual(components.runtime_state(self.target.destination), 'installed')
+            self.assertEqual(
+                components.runtime_state(self.target.destination, deep=True), 'damaged'
+            )
+            (self.runtime / 'jre/bin/java').chmod(0o644)
+            self.assertEqual(components.runtime_state(self.target.destination), 'damaged')
+
+    def test_sleeping_and_running_are_seen_without_waking_it(self):
+        with patch.object(components, 'runtime_running', return_value=False):
+            self.assertEqual(status.tianai(self.target), 'sleeping')
+            self.assertEqual(status.tianai(self.target, service='stopped'), 'stopped')
+        with patch.object(components, 'runtime_running', return_value=True):
+            self.assertEqual(status.tianai(self.target), 'running')
+        self.assertIs(components.runtime_running(self.target), False)
+
+    def test_a_required_or_unreadable_policy_blocks_the_removal(self):
+        for summary in (
+            self.summary(['tianai']),
+            self.summary(['image', 'tianai']),
+            {'present': False, 'captcha': {'types': ['tianai']}, 'tianai': {'external': False}},
+            {'present': True, 'paired': False},
+            None,
+        ):
+            with patch.object(Target, 'settings_summary', lambda self, s=summary: s):
+                with self.assertRaises(common.InstallError):
+                    components.plan_removal(self.target, consent.Plan('t'))
+        self.assertTrue(self.runtime.is_dir())
+
+    def test_only_the_private_runtime_is_removed(self):
+        with patch.object(Target, 'settings_summary', lambda self: SUMMARY):
+            plan = consent.Plan('t')
+            components.plan_removal(self.target, plan)
+            self.assertIn('any other Java on this system', plan.render())
+            components.remove_runtime(self.target)
+        self.assertFalse(self.runtime.exists())
+        self.assertTrue((self.target.destination / 'runtime/tianai-service.jar').is_file())
+        self.assertEqual(components.runtime_state(self.target.destination), 'absent')
+        # A later upgrade has nothing to bring back.
+        self.assertFalse(components.runtime_present(self.target.destination))
+
+    def test_a_policy_that_changed_meanwhile_stops_it(self):
+        answers = iter([SUMMARY, self.summary(['tianai'])])
+        with patch.object(Target, 'settings_summary', lambda self: next(answers)):
+            components.plan_removal(self.target, consent.Plan('t'))
+            with self.assertRaisesRegex(common.InstallError, 'nothing was removed'):
+                components.remove_runtime(self.target)
+        self.assertTrue(self.runtime.is_dir())
+
+
+def common_marker():
+    from manager import deploy
+
+    return deploy.MARKER
+
+
+def site(domain):
+    return {
+        'domain': domain,
+        'config': Path('/etc/nginx/conf.d/a.conf'),
+        'configs': [Path('/etc/nginx/conf.d/a.conf')],
+        'real_ip': None,
+        'target': {'address': '127.0.0.1', 'port': 443, 'proxy_protocol': False},
+        'ignored': ['/etc/nginx/conf.d/z.conf:3'],
+    }
+
+
+TRUST = {
+    'PLUS_LOGIN_IP_SOURCE': 'trusted-proxy',
+    'PLUS_TRUSTED_PROXY_IPS': '127.0.0.1',
+    'PLUS_TRUSTED_PROXY_TOKEN': 'a' * 64,
+}
+
+
+class DetectAndVerify(unittest.TestCase):
+    def run_diagnosis(self, trust=TRUST, refused=(), failing=(), condition='current'):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.record = Path(work.name)
+        helper = self.record / 'helper-dir' / 'helper'
+        helper.parent.mkdir()
+        target = SimpleNamespace(answers=lambda: 'loaded', kind='source')
+
+        def proof(domain, listen=None):
+            if domain in failing:
+                raise nginx_route.ProofFailed(domain, 'no proof')
+            return True
+
+        changed = AssertionError('the diagnosis changed something')
+        with contextlib.ExitStack() as stack:
+            for obj, name, value in (
+                (diagnosis, 'nginx_identity', lambda: ('Standard Linux', Path('/usr/sbin/nginx'), [], 'unit', 10)),
+                (nginx_route, 'loaded_files', lambda *a: {'/etc/nginx/nginx.conf': ''}),
+                (diagnosis, 'helper_of', lambda target: helper),
+                (diagnosis, 'record_dir', lambda target: self.record),
+                (diagnosis, 'trust_of', lambda target: trust),
+                (diagnosis, 'live', lambda target: ({}, 5577)),
+                (nginx_route, 'detect_sites', lambda env, port, domain=None, helper=None: {
+                    'sites': [site('a.example'), site('b.example')],
+                    'skipped': [('c.example', 'This site is served over IPv6 only, which the end-to-end check cannot reach')],
+                }),
+                (root_helper, 'helper_condition', lambda helper: condition),
+                (nginx_route, 'survey_domains', lambda domains, helper, admin=False: {
+                    d: {'target': None if d in refused else site(d)['target'], 'refused': 'nginx-site-changed' if d in refused else None, 'before': None}
+                    for d in domains
+                }),
+                (nginx_route, 'proof_check', proof),
+            ):  # fmt: skip
+                stack.enter_context(patch.object(obj, name, value))
+            for obj, name in ((common, 'run'), (root_helper, 'helper_call')):
+                stack.enter_context(patch.object(obj, name, side_effect=changed))
+            stack.enter_context(patch.dict('os.environ', {'CAPTCHA_PLUS_LANG': 'en'}))
+            rows, result = diagnosis.run(target, ('info', 'permission'))
+        return rows, result
+
+    def test_everything_is_covered_and_nothing_changed(self):
+        rows, result = self.run_diagnosis()
+        text = '\n'.join(t for _, _, t in rows)
+        for words in (
+            'Standard Linux', 'Effective configuration', '127.0.0.1:5577', 'https://a.example',
+            'https://b.example', 'behind a CDN', 'IPv6 only', 'ignores a duplicate server_name',
+            'Repair helper: from this release', 'permission', 'Trusted proxy: 127.0.0.1',
+            'a.example: verified', 'outside network',
+        ):  # fmt: skip
+            self.assertIn(words, text)
+        self.assertEqual(result['verified'], ['a.example', 'b.example'])
+        self.assertNotIn('a' * 64, text)
+
+    def test_domains_are_judged_one_by_one(self):
+        rows, result = self.run_diagnosis(refused=['b.example'])
+        self.assertEqual(result['verified'], ['a.example'])
+        self.assertEqual(result['refused'], [('b.example', 'nginx-site-changed')])
+        self.assertEqual(verification.state(TRUST, verification.load(self.record)), 'partial')
+        rows, result = self.run_diagnosis(failing=['a.example', 'b.example'])
+        self.assertEqual(result['verified'], [])
+        self.assertEqual(verification.state(TRUST, verification.load(self.record)), 'failed')
+
+    def test_without_trust_or_helper_nothing_is_verified(self):
+        rows, result = self.run_diagnosis(trust={})
+        self.assertIsNone(result)
+        self.assertIsNone(verification.load(self.record))
+        rows, result = self.run_diagnosis(condition='modified')
+        self.assertIsNone(result)
+        self.assertTrue([1 for _, level, _ in rows if level == 'error'])
+
+
+class Verification(unittest.TestCase):
+    def test_a_record_counts_only_for_the_trust_it_was_made_for(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            result = {'verified': ['a.example'], 'refused': []}
+            verification.save(folder, TRUST, result, 'terminal')
+            record = verification.load(folder)
+            self.assertNotIn('a' * 64, (folder / verification.FILE).read_text())
+            self.assertEqual(verification.state(TRUST, record), 'verified')
+            for key, value in (
+                ('PLUS_TRUSTED_PROXY_IPS', '192.0.2.1'),
+                ('PLUS_TRUSTED_PROXY_TOKEN', 'b' * 64),
+            ):
+                self.assertEqual(verification.state({**TRUST, key: value}, record), 'configured')
+            self.assertEqual(verification.state({}, record), 'not-configured')
+            self.assertEqual(verification.state(TRUST, None), 'configured')
+            self.assertEqual(verification.state({'PLUS_LOGIN_IP_SOURCE': 'direct'}, None), 'direct')
+
+
+class TerminalRepair(unittest.TestCase):
+    def test_the_console_grant_is_neither_needed_nor_used(self):
+        found = {
+            'domain': 'a.example', 'domains': ['a.example', 'b.example'], 'port': 5577,
+            'gateway': '192.0.2.1', 'network': 'n', 'helper': '/x/helper', 'config': '/c',
+            'skipped': [], 'ignored': [], 'existing': {}, 'source': 'Nginx', 'real_ip': None,
+        }  # fmt: skip
+        dep = SimpleNamespace(home=Path('/x'), standalone=True, compose=Path('/x/c'), service='s')
+        result = {
+            'verified': ['a.example'], 'refused': [('b.example', 'nginx-route-unsupported')],
+            'untrusted': [], 'ignored': [],
+        }  # fmt: skip
+        for module in (report, consent):
+            module.reset()
+            self.addCleanup(module.reset)
+        with contextlib.ExitStack() as stack:
+            for obj, name, value in (
+                (docker_cli, 'require_root', lambda what: None),
+                (docker_host, 'deployment', lambda args: (dep, {})),
+                (docker_cli, 'registered', lambda dep: True),
+                (docker_job, 'assess', lambda dep, domain: found),
+                (docker_job, 'install_helper', lambda found: None),
+                (docker_job, 'repair', lambda dep, found, progress, web: self.assertFalse(web) or result),
+                (docker_host, 'capabilities', lambda home: self.fail('read the console grant')),
+                (docker_host, 'save_capabilities', lambda home, caps: self.fail('changed it')),
+            ):  # fmt: skip
+                stack.enter_context(patch.object(obj, name, value))
+            stack.enter_context(patch.dict('os.environ', {'CAPTCHA_PLUS_LANG': 'en'}))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            self.assertTrue(docker_cli.run_repair(SimpleNamespace(domain=None, yes=True)))
+            text = report.render()
+        # Domains are reported separately: one repaired, one left as it was.
+        self.assertEqual(report.status(), 'partial')
+        self.assertIn('Real client address: a.example: Verified over HTTPS', text)
+        self.assertIn('Real client address: b.example: NOT repaired', text)
+
+    def test_restoring_explains_a_conflict(self):
+        exc = root_helper.HelperFailed('Web repair helper: site-edited', 'site-edited')
+        from manager import messages
+
+        self.assertIn('edited', messages.explain(exc, 'en'))
+        self.assertIn('修改', messages.explain(exc, 'zh'))
+        self.assertTrue(callable(terminal_setup.describe_restore))
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -34,7 +34,7 @@ expect_status 204 "https://$domain/captcha-settings/proxy-check" "${probe[@]}" -
 pass "terminal repair active through $legacy"
 
 step 'Upgrade: one confirmation covers both new grants and the migration'
-log=$(with_tty y bash "$EXT_SRC/install.sh" source upgrade --host "$HOST_DIR" --systemd electerm-web.service --online-update 2>&1) || { echo "$log"; fail 'upgrade failed'; }
+log=$(with_tty y bash "$EXT_SRC/install.sh" source upgrade --host "$HOST_DIR" --systemd electerm-web.service --online-update --web-repair 2>&1) || { echo "$log"; fail 'upgrade failed'; }
 grep -q 'earlier terminal repair taken over by the helper' <<<"$log" || { echo "$log"; fail 'migration not in the plan'; }
 grep -q 'systemctl stop|start electerm-web.service' <<<"$log" || { echo "$log"; fail 'service permission not in the plan'; }
 grep -q 'Web proxy repair: terminal repair migrated' <<<"$log" || { echo "$log"; fail 'migration not completed'; }
@@ -61,7 +61,7 @@ pass 'console repair verified it without changes'
 
 step 'Terminal repair-ip runs the same job: one confirmation, no new grant'
 log=$(with_tty y bash "$EXT_SRC/install.sh" source repair-ip --host "$HOST_DIR" --systemd electerm-web.service 2>&1) || { echo "$log"; fail 'terminal repair failed'; }
-grep -q 'Proxy repair complete' <<<"$log" || { echo "$log"; fail 'terminal repair did not complete'; }
+grep -q "$domain: .*Verified over HTTPS" <<<"$log" || { echo "$log"; fail 'terminal repair did not complete'; }
 expect_confirmations 1 "$log" 'terminal repair-ip'
 ! grep -q 'New permissions' <<<"$log" || { echo "$log"; fail 'terminal repair asked for a new grant'; }
 [ "$(sha256sum < "$site")" = "$before" ] || fail 'terminal repair changed the site'
@@ -69,7 +69,7 @@ expect_status 204 "https://$domain/captcha-settings/proxy-check" "${probe[@]}" -
 pass 'terminal and console repair share one implementation'
 
 step 'Uninstall removes the migrated repair completely (one confirmation)'
-log=$(with_tty y bash "$EXT_SRC/install.sh" source uninstall --host "$HOST_DIR" --systemd electerm-web.service 2>&1) || { echo "$log"; fail 'uninstall failed'; }
+log=$(with_tty UNINSTALL bash "$EXT_SRC/install.sh" source uninstall --host "$HOST_DIR" --systemd electerm-web.service 2>&1) || { echo "$log"; fail 'uninstall failed'; }
 cmp -s "$site" "$HOME/site.original" || { diff "$HOME/site.original" "$site" || true; fail 'site not restored'; }
 ! grep -q '^PLUS_' "$HOST_DIR/.env" || fail '.env still trusts the proxy'
 left=$(admin find /etc/sudoers.d -name '*captcha-plus*')

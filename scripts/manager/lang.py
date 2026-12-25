@@ -35,7 +35,7 @@ def _line(line, lang):
     if len(parts) != 2:
         return line
     left, right = parts
-    head = re.match(r'^(\s*(?:-\s+)?)', left).group(1)
+    head = re.match(r'^(\s*(?:-\s+|\d+\.\s+)?)', left).group(1)
     body = left[len(head) :]
     cjk_left, cjk_right = bool(CJK.search(body)), bool(CJK.search(right))
     if cjk_left == cjk_right:
@@ -43,7 +43,9 @@ def _line(line, lang):
     zh, en = (body, right) if cjk_left else (right, body)
     if lang == 'en':
         return head + en
-    # Details after the English label ("Execution plan: docker install").
-    if ':' in en and ':' not in zh and '：' not in zh:
-        zh += en[en.index(':') :]
+    # Details after the English label ("Execution plan: docker install"), not
+    # the colon of a URL or a port.
+    details = re.search(r':(?=\s|$)', en)
+    if details and ':' not in zh and '：' not in zh:
+        zh += en[details.start() :]
     return head + zh

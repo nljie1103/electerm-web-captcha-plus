@@ -143,5 +143,13 @@ export function createLoginGuard(env, { clock = Date.now, audit = () => {} } = {
       }
     }
   }
-  return { configure, admit, status }
+  // For the host's status file: whether each protection is on and how much it
+  // holds back now. Counts only, never an address.
+  function overview(now = clock()) {
+    let banned = 0
+    if (enabled('ENABLE_LOGIN_IP_BAN')) for (const row of ips.values()) if (row.until > now) banned++
+    const paused = enabled('ENABLE_LOGIN_GLOBAL_PAUSE') && globalUntil > now ? Math.ceil((globalUntil - now) / 1000) : 0
+    return { ipBan: { enabled: enabled('ENABLE_LOGIN_IP_BAN'), active: banned }, globalPause: { enabled: enabled('ENABLE_LOGIN_GLOBAL_PAUSE'), seconds: paused } }
+  }
+  return { configure, admit, status, overview }
 }

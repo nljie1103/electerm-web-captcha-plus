@@ -1,7 +1,8 @@
-// The protection status file for the CLI (`electerm-captcha limits`): a
-// snapshot of the engine written atomically, owner-only, in the settings
-// directory. It holds limits, counts and recent rejection reasons, never an
-// address, a session or a secret.
+// The protection status file for the host terminal (`electerm-captcha limits`
+// and the health check): a snapshot of the engine, the number of temporary
+// bans, the state of each CAPTCHA provider and of the Tianai service, written
+// atomically, owner-only, in the settings directory. It holds limits, counts,
+// times and fixed names, never an address, a session or a secret.
 import { chmodSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 

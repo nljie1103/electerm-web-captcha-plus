@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from . import common, environment
+from . import common, environment, lang, report
 
 REPO = 'https://github.com/nljie1103/electerm-web-captcha-plus.git'
 MARKER = '.captcha-plus-managed'
@@ -18,34 +18,35 @@ HEALTHY = '.captcha-plus-healthy'
 # Written into a candidate that failed and was moved aside; never pruned.
 FAILED = '.captcha-plus-failed-candidate'
 DEFAULT_KEEP_BACKUPS = 2
+TIANAI = '天爱验证码运行时 / Tianai CAPTCHA runtime'
 TIANAI_FAILED = (
-    '天爱：Java 运行时安装或自检失败；CAPTCHA Plus 已继续安装，天爱暂不可用，原因见控制台 / '
-    'Tianai: the Java runtime setup or self-test failed; CAPTCHA Plus is installed without it '
-    'and the console shows the reason'
+    'Java 运行时安装或自检失败；CAPTCHA Plus 不受影响，天爱暂不可用，原因见控制台 / '
+    'the Java runtime setup or self-test failed; CAPTCHA Plus is not affected, Tianai is not '
+    'available and the console shows the reason'
 )
 
 
 def tianai_skipped(place):
-    """The installer's note when Tianai is not supported where it installs."""
+    """Why Tianai is not set up where this deployment lives."""
     if place['state'] == 'protected_environment':
-        return (
-            '天爱：'
-            + place['canonical']
+        return lang.t(
+            place['canonical']
             + ' 位于宝塔面板管理的目录 '
             + place['baota']['root']
-            + ' 下，此处不支持天爱，已跳过；CAPTCHA Plus 与远程验证码照常安装 / Tianai: '
-            + place['canonical']
+            + ' 下，此处不支持天爱，已跳过；CAPTCHA Plus 与远程验证码照常安装',
+            place['canonical']
             + ' is inside '
             + place['baota']['root']
             + ', a directory tree BaoTa resets permissions on. Tianai is not supported there and '
             'was skipped; CAPTCHA Plus and the remote providers are installed as usual. To use '
-            'Tianai, deploy Electerm Web outside that tree.'
+            'Tianai, deploy Electerm Web outside that tree.',
         )
-    return (
-        '天爱：无法确认安装位置（' + str(place.get('reason')) + '），已跳过天爱 / Tianai: the '
-        'installation directory could not be verified ('
-        + str(place.get('reason'))
-        + '); Tianai was skipped and CAPTCHA Plus is installed as usual.'
+    reason = str(place.get('reason'))
+    return lang.t(
+        '无法确认安装位置（' + reason + '），已跳过天爱；CAPTCHA Plus 照常安装',
+        'the installation directory could not be verified ('
+        + reason
+        + '); Tianai was skipped and CAPTCHA Plus is installed as usual.',
     )
 
 
@@ -104,7 +105,8 @@ def stage_release(destination, ref, docker_image=None, tianai=False, previous=No
         place = environment.assess(destination.parent)
         tianai_step = None
         if wanted and place['state'] != 'supported':
-            print(tianai_skipped(place), flush=True)
+            # Asked for and not possible; or already absent here, as before.
+            report.record('failed' if tianai else 'skipped', TIANAI, tianai_skipped(place))
         elif wanted:
             check = 'node scripts/check-runtime.js'
             # A real start, challenge, idle stop and restart (Appendix E §10).
@@ -129,6 +131,9 @@ def stage_release(destination, ref, docker_image=None, tianai=False, previous=No
                     'HOME=/tmp',
                     '-e',
                     'npm_config_cache=/tmp/npm-cache',
+                    # The language of the scripts' own lines, when one was chosen.
+                    '-e',
+                    'CAPTCHA_PLUS_LANG',
                     '--entrypoint',
                     'sh',
                     docker_image,
@@ -146,8 +151,15 @@ def stage_release(destination, ref, docker_image=None, tianai=False, previous=No
             )
 
         in_stage('npm ci --include=dev')
-        if tianai_step and not in_stage(tianai_step, fatal=False):
-            print(TIANAI_FAILED, flush=True)
+        if tianai_step:
+            if in_stage(tianai_step, fatal=False):
+                report.record(
+                    'kept' if old_runtime and not tianai else 'done',
+                    TIANAI,
+                    '已安装并通过自检 / installed, self-test passed',
+                )
+            else:
+                report.record('failed', TIANAI, TIANAI_FAILED)
         # Build tools and test frameworks are not needed at runtime; the
         # fallback character CAPTCHA works on this platform.
         in_stage('npm prune --omit=dev && node scripts/check-fallback.js')
@@ -216,7 +228,7 @@ def restore(destination, backup):
         destination.rename(failed)
         (failed / HEALTHY).unlink(missing_ok=True)
         (failed / FAILED).write_text('Failed installation candidate; kept for diagnosis.\n')
-        print('Failed candidate retained at:', failed)
+        print(lang.t('失败的候选版本保留在：', 'Failed candidate retained at: ') + str(failed))
     if backup:
         backup.rename(destination)
 
@@ -262,7 +274,12 @@ def prune_extension_backups(destination, keep):
         shutil.rmtree(entry)
         removed.append(entry.name)
     if removed:
-        print('Removed', len(removed), 'older extension backup(s); kept the newest', keep)
+        print(
+            lang.t(
+                f'已删除 {len(removed)} 个较早的扩展备份，保留最新 {keep} 个',
+                f'Removed {len(removed)} older extension backup(s); kept the newest {keep}',
+            )
+        )
     return removed
 
 

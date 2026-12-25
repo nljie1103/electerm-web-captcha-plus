@@ -3,11 +3,13 @@
 import fcntl
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from typing import NamedTuple
 
 # The extension checkout this code runs from (scripts/manager/ -> root).
 ROOT = Path(__file__).resolve().parents[2]
@@ -49,7 +51,9 @@ def operation_lock(path, wait=0):
                         'Another installer operation is active.', 'installer-busy'
                     ) from None
                 if not told:
-                    print(
+                    from . import messages
+
+                    messages.say(
                         'Waiting for another operation on this deployment (installer or '
                         'persistence guard) to finish...',
                         file=sys.stderr,
@@ -91,3 +95,30 @@ def run(*args, cwd=None, capture=False, env=None):
         text=True,
         stdout=subprocess.PIPE if capture else None,
     ).stdout
+
+
+class RootEntry(NamedTuple):
+    kind: str  # 'f' a file, 'l' a link, anything else
+    uid: int
+    mode: int
+    hidden: bool  # only root may look into its directory
+
+
+def root_entry(path):
+    """What is at path in a directory of root such as /etc/sudoers.d, or None.
+
+    RHEL and some Ubuntu images close that directory to everyone but root;
+    there the administrator's own sudo looks.
+    """
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        return None
+    except PermissionError:
+        found = run(
+            'sudo', 'find', path.parent, '-mindepth', '1', '-maxdepth', '1',
+            '-name', path.name, '-printf', '%y %U %m\\n', capture=True,
+        ).split()  # fmt: skip
+        return RootEntry(found[0], int(found[1]), int(found[2], 8), True) if found else None
+    kind = 'l' if stat.S_ISLNK(st.st_mode) else 'f' if stat.S_ISREG(st.st_mode) else '?'
+    return RootEntry(kind, st.st_uid, stat.S_IMODE(st.st_mode), False)

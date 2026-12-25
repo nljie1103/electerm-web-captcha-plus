@@ -50,7 +50,7 @@ log=$(with_tty y bash "$EXT_SRC/install.sh" source upgrade --host "$HOST_DIR" --
 expect_confirmations 1 "$log" 'terminal upgrade from v0.7.0'
 ! grep -q 'New permissions' <<<"$log" || { echo "$log"; fail 'existing grants were requested again'; }
 grep -q 'passwordless stop/start of electerm-web.service' <<<"$log" || { echo "$log"; fail 'service permission not shown as reused'; }
-grep -q "replaced with this release's files; still only these fixed operations" <<<"$log" || { echo "$log"; fail 'helper upgrade not in the plan'; }
+grep -qE "replaced with this release's files; still only (these|the) fixed operations" <<<"$log" || { echo "$log"; fail 'helper upgrade not in the plan'; }
 [ "$(digest "$helper")" = "$(digest "$EXT_SRC/scripts/proxy-root.py")" ] || fail 'helper not brought up to this release'
 sudo -K
 [ "$(sudo -n "$helper" status)" = '{"protocol": 2, "pending": false}' ] || fail 'helper rule not reused'
@@ -58,7 +58,7 @@ expect_status 204 "https://$domain/captcha-settings/proxy-check" "${probe[@]}" -
 pass 'both permissions reused; nothing re-entered'
 
 step 'A second terminal upgrade reuses everything as is'
-log=$(with_tty y bash "$EXT_SRC/install.sh" source upgrade --host "$HOST_DIR" --systemd electerm-web.service --online-update 2>&1) || { echo "$log"; fail 'second upgrade failed'; }
+log=$(with_tty y bash "$EXT_SRC/install.sh" source upgrade --host "$HOST_DIR" --systemd electerm-web.service --online-update --web-repair 2>&1) || { echo "$log"; fail 'second upgrade failed'; }
 expect_confirmations 1 "$log" 'second terminal upgrade'
 grep -q 'Web proxy repair: existing fixed authorization reused and verified' <<<"$log" || { echo "$log"; fail 'repair authorization not reused'; }
 pass 'repair reused and verified'

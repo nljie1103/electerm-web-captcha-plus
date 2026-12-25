@@ -27,8 +27,21 @@ wait_status() {
   fail "$url returned $got, expected $want within ${limit}s"
 }
 
+# wait_site <url> <curl options...>: a reload returns before Nginx has opened
+# the new listener; wait until it answers, whatever it answers.
+wait_site() {
+  local url=$1
+  shift
+  for _ in $(seq 40); do
+    curl -sk -o /dev/null --max-time 3 --noproxy '*' "$@" "$url" && return 0
+    sleep 0.25
+  done
+  fail "Nginx does not answer at $url"
+}
+
 # with_tty <answers> <command...>: run on a pseudo-terminal and answer each
-# (y/N) prompt in order, e.g. with_tty y bash install.sh ... The answers are
+# confirmation in order, e.g. with_tty y bash install.sh ..., or with_tty
+# UNINSTALL for a removal. The answers are
 # exactly the confirmations the run must ask; one more or one fewer fails.
 # Confirmation is interactive by design; answer.py supplies the terminal.
 with_tty() {
@@ -236,7 +249,9 @@ wait_capability() {
 }
 
 enqueue_repair() {
-  node --input-type=module -e "const {createUpdateQueue}=await import('$EXT_DIR/settings/update-queue.js');createUpdateQueue('$settings').enqueueRepair()"
+  node --input-type=module -e "const {createUpdateQueue}=await import('$EXT_DIR/settings/update-queue.js');createUpdateQueue('$settings').enqueueRepair()" && return
+  date +%s%3N; ls -A "$settings/online-update"; cat "$settings/online-update/status.json"; worker_journal
+  fail 'the console cannot submit a repair'
 }
 
 # wait_repair: prints "<state> <errorCode>" of the finished repair job, read
@@ -250,6 +265,23 @@ wait_repair() {
     sleep 2
   done
   echo timeout
+}
+
+# grants: the console's view of the two permissions, "<update> <repair>".
+grants() {
+  node -e "try{const c=require('$settings/online-update/status.json').capabilities;console.log(c.update+' '+(c.repair!=='none'&&c.repair!==false))}catch{console.log('absent')}"
+}
+
+# wait_grants <update> <repair> <what>: until the worker reports exactly these.
+wait_grants() {
+  local got=
+  for _ in $(seq 30); do
+    got=$(grants)
+    [ "$got" = "$1 $2" ] && { pass "$3: online update $1, console repair $2"; return 0; }
+    sleep 2
+  done
+  worker_journal
+  fail "$3: the console sees '$got', expected '$1 $2'"
 }
 
 worker_journal() {

@@ -9,7 +9,8 @@ const domainPattern = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+
 const phases = new Set(['checking', 'backup', 'download', 'install', 'health'])
 const errors = new Set(['failed-checking', 'failed-backup', 'failed-download', 'failed-install', 'failed-health', 'interrupted'])
 const unavailable = { available: false, state: 'unavailable' }
-// A Docker host agent reports its single-use console repair grant.
+// What the host authorized, each on its own: online update, and the console
+// repair (a Docker host agent reports the state of its single-use grant).
 const grants = new Set(['none', 'usable', 'expired', 'consumed'])
 // The installed root helper's condition (scripts/proxy_repair/root_helper.py).
 const helpers = new Set(['current', 'outdated', 'incompatible', 'modified', 'missing'])
@@ -52,13 +53,13 @@ export function createUpdateQueue(settingsDir, { now = Date.now } = {}) {
       // Every domain the authorized repair covers; earlier agents name one.
       const listed = Array.isArray(raw.repairDomains) ? raw.repairDomains.slice(0, 16).filter(domainOf) : []
       const repairDomains = repairDomain ? [...new Set([repairDomain, ...listed])] : []
-      const capabilities = raw.deployment === 'docker' && raw.capabilities && typeof raw.capabilities === 'object' ? { update: raw.capabilities.update === true, repair: grants.has(raw.capabilities.repair) ? raw.capabilities.repair : 'none', guard: raw.capabilities.guard === true } : null
+      const capabilities = raw.capabilities && typeof raw.capabilities === 'object' ? { update: raw.capabilities.update === true, repair: grants.has(raw.capabilities.repair) ? raw.capabilities.repair : 'none', guard: raw.capabilities.guard === true } : null
       return { available: fresh, deployment: raw.deployment === 'docker' ? 'docker' : 'source', capabilities, state, tag: tagPattern.test(raw.tag) ? raw.tag : null, phase: phases.has(raw.phase) ? raw.phase : null, error: errors.has(raw.error) ? raw.error : null, errorCode: jobErrorCodes.includes(raw.errorCode) ? raw.errorCode : null, operation, repairDomain, repairDomains, failedDomain: domainOf(raw.failedDomain), helper: helpers.has(raw.helper) ? raw.helper : null, notice: notices.has(raw.notice) ? raw.notice : null }
     } catch { return unavailable }
   }
   function publish(payload, repair = false) {
     const s = status()
-    if (!s.available || ['queued', 'running'].includes(s.state) || existsSync(active) || existsSync(request) || (repair && !s.repairDomain)) throw new Error('agent-unavailable-or-busy')
+    if (!s.available || ['queued', 'running'].includes(s.state) || existsSync(active) || existsSync(request) || (repair ? !s.repairDomain : s.capabilities && !s.capabilities.update)) throw new Error('agent-unavailable-or-busy')
     const id = randomUUID()
     const temp = join(dir, '.request-' + id)
     try {

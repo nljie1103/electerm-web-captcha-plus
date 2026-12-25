@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { Readable, Transform } from 'node:stream'
 import { execFileSync } from 'node:child_process'
+import { say } from './say.js'
 import { bundledJava, createRuntimeVerifier, diagnoseCommand, findJava, manifestOf, manifestPath, runtimeDir, jar } from '../runtime/java.js'
 // Idempotent: a bundled runtime that runs and matches its manifest is kept as
 // it is. Otherwise the pinned, checksummed Temurin archive is installed again
@@ -15,7 +16,7 @@ const expected = (await readFile(new URL('../runtime/SHA256SUMS', import.meta.ur
 if (createHash('sha256').update(await readFile(jar)).digest('hex') !== expected) throw new Error('Tianai JAR integrity check failed')
 const bundledReady = async () => diagnoseCommand(bundledJava).ok && (await createRuntimeVerifier()()).ok
 if (await bundledReady()) {
-  console.log('Tianai: Java runtime ready')
+  say('Tianai: Java runtime ready', '天爱：Java 运行时已就绪')
   process.exit(0)
 }
 const libc = process.platform === 'linux' && !process.report.getReport().header.glibcVersionRuntime ? 'alpine-linux' : 'linux'
@@ -33,7 +34,7 @@ const checksums = {
 const hash = checksums[arch + '_' + platform]
 if (!hash) {
   if (process.env.TIANAI_ALLOW_SYSTEM_JAVA === '1' && findJava()) {
-    console.log('Tianai: using the system Java runtime (TIANAI_ALLOW_SYSTEM_JAVA=1)')
+    say('Tianai: using the system Java runtime (TIANAI_ALLOW_SYSTEM_JAVA=1)', '天爱：使用系统 Java（TIANAI_ALLOW_SYSTEM_JAVA=1）')
     process.exit(0)
   }
   throw new Error('Tianai: no bundled Java runtime for this platform; install Java 21+ and set TIANAI_ALLOW_SYSTEM_JAVA=1')
@@ -88,5 +89,5 @@ try {
     if (movedManifest) await rename(previousManifest, manifestPath)
     throw error
   }
-  console.log('Tianai: verified private Java runtime installed')
+  say('Tianai: verified private Java runtime installed', '天爱：已校验并安装私有 Java 运行时')
 } finally { await rm(temp, { recursive: true, force: true }) }

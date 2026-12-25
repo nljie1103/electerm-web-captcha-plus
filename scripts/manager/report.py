@@ -1,6 +1,23 @@
-"""The final status of an installer run: every planned operation and its outcome."""
+"""The result of an installer run, judged from what each part of it achieved.
 
-from . import lang
+Code records every planned operation and its outcome, the stage the run is
+in, and, after a failure, what an inspection of the deployment found.
+render() turns that into the one result an administrator reads:
+
+  success   everything that was asked for is in place
+  partial   CAPTCHA Plus is in place, something else asked for is not
+  failed    the operation did not complete (stage, reason, rollback, state)
+  cancelled the administrator declined the plan; nothing was changed
+
+The interactive menu names a file in CAPTCHA_PLUS_RESULT; the same result
+is written there as JSON, so the menu never infers success from the exit
+status alone.
+"""
+
+import json
+import os
+
+from . import lang, messages
 
 LABELS = {
     'done': '完成 / Done',
@@ -8,13 +25,39 @@ LABELS = {
     'skipped': '未执行 / Not done',
     'failed': '失败 / Failed',
 }
+STATUS = {
+    'success': '[成功] 所有请求的操作均已完成 / [Success] All requested operations completed',
+    'partial': '[部分成功] 有请求的操作没有完成 / [Partial Success] Some requested operations did not complete',
+    'failed': '[失败] 操作没有完成 / [Failed] The operation did not complete',
+    'cancelled': '[已取消] 未做任何更改 / [Cancelled] Nothing was changed',
+}
+STAGES = {
+    'requirements': '条件检查 / Requirement checks',
+    'authorization': '宿主授权 / Host authorization',
+    'backup': '创建备份 / Creating the backup',
+    'prepare': '下载、校验与构建新版本 / Downloading, verifying and building the release',
+    'switch': '切换扩展并重启服务 / Switching the extension and restarting the service',
+    'verify': '服务启动验证 / Service startup verification',
+    'nginx': 'Nginx 修改与端到端验证 / Nginx change and end-to-end verification',
+    'restore': '恢复备份 / Restoring the backup',
+    'remove': '移除 / Removal',
+}
+ROLLBACK = {
+    'verified': '已验证：原部署已恢复 / Verified: the previous deployment is back',
+    'failed': '失败：未能确认恢复，请检查宿主 / Failed: the previous state could not be confirmed; inspect the host',
+    'not-applicable': '不适用：尚未修改部署 / Not applicable: the deployment had not been changed',
+}
 _entries = []
 _closing = []
+_facts = []
+_state = {}
 
 
 def reset():
     _entries.clear()
     _closing.clear()
+    _facts.clear()
+    _state.clear()
 
 
 def finish(text):
@@ -26,19 +69,90 @@ def record(outcome, text, reason=''):
     _entries.append((outcome, text, reason))
 
 
+def fact(label, value):
+    """A detected fact about the finished deployment ("label: value")."""
+    if value not in (None, ''):
+        _facts.append((label, str(value)))
+
+
 def failed():
     return any(outcome == 'failed' for outcome, _, _ in _entries)
 
 
+def recorded():
+    return bool(_entries)
+
+
+def stage(name):
+    """What the run is doing now; named if it fails."""
+    assert name in STAGES
+    _state['stage'] = name
+
+
+def touched():
+    """The deployment itself is being changed from here on."""
+    _state['touched'] = True
+
+
+def was_touched():
+    return bool(_state.get('touched'))
+
+
+def cancel():
+    _state['status'] = 'cancelled'
+
+
+def fail(reason, rollback='not-applicable', version=None, service=None):
+    """The run failed; rollback, version and service are what an inspection found."""
+    _state.update(
+        status='failed', reason=reason, rollback=rollback, version=version, service=service
+    )
+
+
+def status():
+    return _state.get('status') or ('partial' if failed() else 'success')
+
+
 def render():
-    if not _entries:
+    current = status()
+    if not _entries and current in ('success', 'cancelled'):
         return ''
-    out = ['', '== ' + lang.pick('结果 / Result') + ' ==']
+    out = ['', '== ' + lang.pick('结果 / Result') + ' ==', lang.pick(STATUS[current])]
     for outcome, text, reason in _entries:
         out.append(
             f'  [{lang.pick(LABELS[outcome])}] {lang.pick(text)}'
-            + (f': {reason}' if reason else '')
+            + (f': {messages.text(reason)}' if reason else '')
         )
+    if current == 'failed':
+        colon = '：' if lang.current() == 'zh' else ': '
+        for label, value in (
+            ('失败阶段 / Failure stage', STAGES.get(_state.get('stage'))),
+            ('原因 / Reason', _state.get('reason')),
+            ('回滚状态 / Rollback status', ROLLBACK.get(_state.get('rollback'))),
+            ('当前运行版本 / Current running version', _state.get('version')),
+            ('当前服务状态 / Current service state', _state.get('service')),
+        ):
+            if value:
+                out.append('  ' + lang.pick(label) + colon + messages.text(value))
+    if _facts:
+        out.append('')
+        for label, value in _facts:
+            colon = '：' if lang.current() == 'zh' else ': '
+            out.append('  ' + lang.pick(label) + colon + lang.pick(value))
     for text in _closing:
         out.extend(['', text])
     return '\n'.join(out) + '\n'
+
+
+def write(path):
+    """The result for the menu: outcomes and texts only (nothing secret is recorded)."""
+    data = {
+        'version': 1,
+        'status': status(),
+        'entries': [
+            {'outcome': o, 'text': lang.pick(t), 'reason': messages.text(r)} for o, t, r in _entries
+        ],
+        **{k: _state.get(k) for k in ('stage', 'reason', 'rollback')},
+    }
+    with open(path, 'w', encoding='utf8', opener=lambda p, f: os.open(p, f, 0o600)) as out:
+        json.dump(data, out, ensure_ascii=False)

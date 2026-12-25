@@ -8,6 +8,10 @@
 # to its passwordless grants. Also covers the helper's lifecycle:
 #   f2  an include a non-root user can write is refused before Nginx parses it
 #   f4  a repair interrupted between apply and commit is rolled back on restart
+#   permissions  online update and console repair are independent: every
+#       combination, each withdrawn alone, without touching the repaired
+#       site; terminal repair needs no console permission; Detect and Verify
+#       changes nothing
 #   f3  uninstall (one confirmation) removes every grant and restores the site;
 #       reinstall asks once again
 #   outside  (panel) Nginx restarted by the panel's init script outside
@@ -22,7 +26,7 @@ probe=(--resolve "$domain:443:127.0.0.1")
 settings=$HOME/electerm-data/captcha-plus
 site=$(site_path "$domain")
 untrusted=$(untrusted_include_path)
-default_steps='boundary f2 f4 repair f3'
+default_steps='boundary f2 f4 repair permissions f3'
 [ "${LAYOUT:-system}" = panel ] && default_steps="$default_steps outside"
 STEPS=${STEPS:-$default_steps}
 
@@ -47,7 +51,7 @@ stop_master() {
 
 install_authorized() {
   local log
-  log=$(with_tty y bash "$EXT_SRC/install.sh" source install --host "$HOST_DIR" --systemd electerm-web.service --online-update 2>&1) || { echo "$log"; fail 'install failed'; }
+  log=$(with_tty y bash "$EXT_SRC/install.sh" source install --host "$HOST_DIR" --systemd electerm-web.service --online-update --web-repair 2>&1) || { echo "$log"; fail 'install failed'; }
   grep -q "$domain (PUBLIC_ORIGIN) → 127.0.0.1:5577" <<<"$log" || { echo "$log"; fail 'domain not inferred from PUBLIC_ORIGIN'; }
   if [ "${LAYOUT:-system}" = panel ]; then
     grep -qF "$site (panel)" <<<"$log" || { echo "$log"; fail "plan does not name the reverse-proxy file $site"; }
@@ -78,12 +82,12 @@ step 'Cancelled or unconfirmable install changes nothing'
 snapshot() { { admin find /etc/sudoers.d /etc/systemd/system /usr/local/lib -maxdepth 2 2>/dev/null | sort; ls -a "$HOME"; sha256sum "$site" "$HOST_DIR/.env"; } | sha256sum; }
 before=$(snapshot)
 status=0
-log=$(with_tty n bash "$EXT_SRC/install.sh" source install --host "$HOST_DIR" --systemd electerm-web.service --online-update 2>&1) || status=$?
+log=$(with_tty n bash "$EXT_SRC/install.sh" source install --host "$HOST_DIR" --systemd electerm-web.service --online-update --web-repair 2>&1) || status=$?
 [ "$status" = 1 ] || { echo "$log"; fail "cancel exit status $status, expected 1"; }
 grep -q 'Cancelled; nothing was changed' <<<"$log" || { echo "$log"; fail 'cancel not reported'; }
 expect_confirmations 1 "$log" 'cancelled install'
 status=0
-log=$(setsid -w bash "$EXT_SRC/install.sh" source install --host "$HOST_DIR" --systemd electerm-web.service --online-update 2>&1 </dev/null) || status=$?
+log=$(setsid -w bash "$EXT_SRC/install.sh" source install --host "$HOST_DIR" --systemd electerm-web.service --online-update --web-repair 2>&1 </dev/null) || status=$?
 [ "$status" = 1 ] || { echo "$log"; fail "no-terminal exit status $status, expected 1"; }
 grep -q 'No terminal to confirm on; nothing was changed' <<<"$log" || { echo "$log"; fail 'missing terminal not reported'; }
 [ "$(snapshot)" = "$before" ] || fail 'a cancelled run changed the host'
@@ -181,9 +185,89 @@ expect_status 404 http://127.0.0.1:5577/captcha-settings/proxy-check --interface
 pass 'proxy proof required; forged headers rejected'
 ;;
 
+permissions)
+step 'Permissions: online update and console repair are granted and withdrawn separately'
+unit=$(systemctl list-units --all --plain --no-legend 'captcha-plus-update-*' | awk '{print $1}' | head -1)
+flags() { sed -n 's/^ExecStart=.*update-agent.py//p' "/etc/systemd/system/$unit" 2>/dev/null | grep -oE -- '--no-(update|repair)' | tr '\n' ' ' || true; }
+enqueue_update() { node --input-type=module -e "const {createUpdateQueue}=await import('$EXT_DIR/settings/update-queue.js');try{createUpdateQueue('$settings').enqueue('v90.0.0');console.log('queued')}catch{console.log('refused')}"; }
+offer_repair() { node --input-type=module -e "const {createUpdateQueue}=await import('$EXT_DIR/settings/update-queue.js');try{createUpdateQueue('$settings').enqueueRepair();console.log('queued')}catch{console.log('refused')}"; }
+# action <confirmations> <install.sh source arguments...>; the output is in $log
+action() {
+  local count=$1 answers=
+  shift
+  [ "$count" = 0 ] || answers=y
+  log=$(with_tty "$answers" bash "$EXT_SRC/install.sh" source "$1" --host "$HOST_DIR" --systemd electerm-web.service "${@:2}" 2>&1) || { echo "$log"; fail "$1 failed"; }
+  expect_confirmations "$count" "$log" "$1"
+}
+proved() { expect_status 204 "https://$domain/captcha-settings/proxy-check" "${probe[@]}" --interface 127.0.0.2; }
+repaired=$(sha256sum "$site" "$HOST_DIR/.env")
+unchanged() { [ "$(sha256sum "$site" "$HOST_DIR/.env")" = "$repaired" ] || fail "$1 changed the repaired site or .env"; proved; }
+service_rule() { admin grep -rqs 'systemctl stop electerm-web.service' /etc/sudoers.d </dev/null; }
+wait_grants true true 'both granted by the installation'
+[ -z "$(flags)" ] || fail "unit flags: $(flags)"
+
+action 1 disable-update
+wait_grants false true 'online update withdrawn'
+[ "$(flags)" = '--no-update ' ] || fail "unit flags: $(flags)"
+[ "$(enqueue_update)" = refused ] || fail 'a withdrawn update permission was used'
+service_rule || fail 'the service permission the console repair needs was removed'
+unchanged disable-update
+[ "$(offer_repair)" = queued ] || fail 'console repair no longer offered'
+result=$(wait_repair)
+[ "${result%% *}" = succeeded ] || { worker_journal; fail "console repair without the update permission: $result"; }
+pass 'console repair keeps working without the online update permission'
+
+action 1 revoke-web-repair
+! systemctl is-active --quiet "$unit" || fail 'the host task service runs without any permission'
+if service_rule; then fail 'the service permission outlived both capabilities'; fi
+sudo -K
+if sudo -n "$helper" status >/dev/null 2>&1; then fail 'the helper rule outlived the console repair'; fi
+[ "$(offer_repair)" = refused ] || fail 'a withdrawn repair permission was used'
+unchanged revoke-web-repair
+expect_status 401 http://127.0.0.1:5577/captcha-settings/
+pass 'neither: nothing passwordless is left, the repaired site still proves the client address'
+
+action 1 repair-ip
+grep -q "$domain: .*Verified over HTTPS" <<<"$log" || { echo "$log"; fail 'terminal repair without the console permission'; }
+! systemctl is-active --quiet "$unit" || fail 'terminal repair started the host task service'
+sudo -K
+if sudo -n "$helper" status >/dev/null 2>&1; then fail 'terminal repair granted the console repair'; fi
+unchanged 'a terminal repair of a repaired site'
+host_files() { { admin find /etc/nginx /etc/captcha-plus-nginx /www/server /usr/local/lib/captcha-plus-proxy /etc/sudoers.d /etc/systemd/system -type f -not -path '*/logs/*' -not -name '*.log' -not -name '*.pid' -exec sha256sum {} + 2>/dev/null </dev/null || true; } | sort | sha256sum; }
+before=$(host_files)
+action 0 verify-proxy
+grep -q "$domain: \(已验证 / \)\?verified" <<<"$log" || { echo "$log"; fail 'Detect and Verify proved nothing'; }
+[ "$before" = "$(host_files)" ] || fail 'Detect and Verify changed the host'
+pass 'terminal repair and Detect and Verify need and grant no console permission'
+
+action 1 authorize-repair
+wait_grants false true 'only the console repair'
+[ "$(flags)" = '--no-update ' ] || fail "unit flags: $(flags)"
+[ "$(enqueue_update)" = refused ] || fail 'the repair permission brought the update permission'
+unchanged authorize-repair
+
+action 1 authorize-update
+wait_grants true true 'online update added'
+unchanged authorize-update
+action 1 revoke-web-repair
+wait_grants true false 'console repair withdrawn'
+[ "$(flags)" = '--no-repair ' ] || fail "unit flags: $(flags)"
+[ "$(offer_repair)" = refused ] || fail 'a withdrawn repair permission was used'
+service_rule || fail 'the service permission online updates need was removed'
+unchanged revoke-web-repair
+log=$(with_tty y bash "$EXT_SRC/install.sh" source upgrade --host "$HOST_DIR" --systemd electerm-web.service 2>&1) || { echo "$log"; fail 'upgrade failed'; }
+expect_confirmations 1 "$log" 'upgrade with one permission'
+! grep -q 'New permissions' <<<"$log" || { echo "$log"; fail 'an upgrade asked for a permission'; }
+wait_grants true false 'after an upgrade'
+unchanged upgrade
+pass 'an upgrade keeps a withdrawn permission withdrawn'
+action 1 authorize-repair
+wait_grants true true 'both again'
+;;
+
 f3)
 step 'F3: uninstall removes every grant and restores the site'
-log=$(with_tty y bash "$EXT_SRC/install.sh" source uninstall --host "$HOST_DIR" --systemd electerm-web.service 2>&1) || { echo "$log"; fail 'uninstall failed'; }
+log=$(with_tty UNINSTALL bash "$EXT_SRC/install.sh" source uninstall --host "$HOST_DIR" --systemd electerm-web.service 2>&1) || { echo "$log"; fail 'uninstall failed'; }
 echo "$log" | grep -i 'repair' || true
 expect_confirmations 1 "$log" 'uninstall'
 cmp -s "$site" "$HOME/site.original" || { diff "$HOME/site.original" "$site" || true; fail 'site not restored'; }

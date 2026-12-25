@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 import proxy_config
-from manager import common
+from manager import common, lang, messages
 
 from . import root_helper
 
@@ -49,8 +49,7 @@ def install_authorization(helper, private, user, web):
         'An earlier web repair helper exists without its plan; remove it with "install.sh source revoke-repair" first',
     )
     common.require(
-        not root_helper.policy_for(helper).exists()
-        and not root_helper.policy_for(helper).is_symlink(),
+        common.root_entry(root_helper.policy_for(helper)) is None,
         'Existing repair sudoers rule requires review',
     )
     proxy_config.root_owned(root_helper.ROOT.parent)
@@ -100,7 +99,7 @@ def install_authorization(helper, private, user, web):
             root_helper.helper_call(helper, 'check', admin=True)
     except BaseException:
         remove_authorization(helper)
-        print('Repair authorization incomplete; retry from the host terminal.')
+        messages.say('Repair authorization incomplete; retry from the host terminal.')
         raise
 
 
@@ -115,10 +114,17 @@ def remove_authorization(helper):
 def existing_rule(helper, user):
     """True if a rule this installer or an earlier one wrote exists; refuse anything else."""
     policy = root_helper.policy_for(helper)
-    if not policy.exists() and not policy.is_symlink():
+    entry = common.root_entry(policy)
+    if entry is None:
         return False
-    common.require(not policy.is_symlink(), 'Existing custom repair policy preserved')
-    proxy_config.root_owned(policy)
+    common.require(entry.kind != 'l', 'Existing custom repair policy preserved')
+    if entry.hidden:
+        proxy_config.root_owned(policy.parent)
+        common.require(
+            entry.uid == 0 and not entry.mode & 0o022, 'Existing custom repair policy preserved'
+        )
+    else:
+        proxy_config.root_owned(policy)
     common.require(
         common.run('sudo', 'cat', policy, capture=True)
         in (rule(user, helper), *(rule(user, helper, a) for a in EARLIER_ACTIONS)),
@@ -160,9 +166,9 @@ def reauthorize(helper, plan, upgrade, rule):
     else:
         root_helper.helper_call(helper, 'check', admin=True)
     print(
-        'Web proxy repair: helper upgraded / 网页修复器已升级'
+        lang.t('Nginx 修复器已更新', 'Web proxy repair: helper upgraded')
         if upgrade
-        else 'Web proxy repair: authorized / 后台一键 IP 修复已授权'
+        else lang.t('网页一键修复已授权', 'Web proxy repair: authorized')
     )
     return True
 

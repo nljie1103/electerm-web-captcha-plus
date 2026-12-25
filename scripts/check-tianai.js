@@ -6,6 +6,7 @@
 // another real challenge. Exit 0 on success; otherwise one line naming the
 // step and its fixed code, never paths, output or secrets.
 import { createManagedTianai } from '../runtime/managed-tianai.js'
+import { say } from './say.js'
 
 const idleMs = 1500
 const tianai = createManagedTianai({ idleMs, sleep: true, challengeTtl: 500 })
@@ -36,5 +37,5 @@ if (tianai.state() !== 'sleeping') fail('idle-shutdown', tianai.state())
 const second = await challenge('challenge-after-restart')
 if (second === first) fail('challenge-after-restart', 'same-challenge')
 tianai.stop()
-console.log('Tianai self-test: started, challenge issued, stopped when idle, started again, challenge issued')
+say('Tianai self-test: started, challenge issued, stopped when idle, started again, challenge issued', '天爱自检：启动、签发挑战、空闲停止、再次启动、签发挑战均正常')
 process.exit(0)

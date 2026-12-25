@@ -17,6 +17,9 @@
 #             submits it; Nginx, proxy trust and the restart are verified end
 #             to end; the grant cannot be replayed; forged headers sent
 #             straight to the published port are not trusted
+#   separate  terminal repair without a console grant; online update and the
+#             console repair are withdrawn one at a time and leave the
+#             repaired sites and the guard alone; restart; backup and restore
 #   update    a genuine online update between two controlled releases from
 #             a local release source (test-only agent setting), started
 #             through the console's queue code
@@ -24,6 +27,8 @@
 #             lines and recreating the container: the agent restores both
 #   revoke    revoke restores Nginx and removes trust; uninstall removes the
 #             agent and gives back the Compose file as it was
+#   create    a new Docker deployment with its permissions in one plan, then
+#             the complete uninstallation of only that deployment
 set -euo pipefail
 . /it/lib.sh
 : "${WORK:?}" "${ELECTERM_WEB_TAG:?}"
@@ -43,6 +48,7 @@ broken_image=zxdong262/electerm-web:it-broken-$$
 cleanup() {
   systemctl list-units --all --plain --no-legend 'captcha-plus-agent-*' 2>/dev/null | awk '{print $1}' | xargs -r systemctl disable --now >/dev/null 2>&1 || true
   dc down --volumes --remove-orphans >/dev/null 2>&1 || true
+  [ ! -f "$WORK/fresh/compose.yml" ] || docker compose -f "$WORK/fresh/compose.yml" down --volumes --remove-orphans >/dev/null 2>&1 || true
   docker rmi "$next_image" "$broken_image" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -135,7 +141,7 @@ grep -q 'Open the management menu at any time: electerm-captcha' "$WORK/install.
 [ -z "$(find "$home/extension/scripts" "$home/extension/install.sh" \( -perm -0020 -o -perm -0002 \) -print -quit)" ] || fail 'installed code writable by group or others'
 before=$(sha256sum "$compose" "$home/deployment.json" 2>/dev/null; dc ps -q electerm-web)
 out=$("$cli" --lang en status </dev/null 2>&1) || { echo "$out"; fail 'status failed'; }
-grep -q "Docker Compose $compose" <<<"$out" && grep -q "Extension: v$(node -p "require('$home/extension/package.json').version")" <<<"$out" || { echo "$out"; fail 'status output'; }
+grep -q "Docker Compose .*$compose" <<<"$out" && grep -q "CAPTCHA Plus: v$(node -p "require('$home/extension/package.json').version")" <<<"$out" && grep -q 'Nginx Repair Authorization: Unauthorized' <<<"$out" || { echo "$out"; fail 'status output'; }
 grep -q '^electerm-captcha (Electerm Web CAPTCHA Plus) v' <<<"$("$cli" --lang en version </dev/null)" || fail 'version'
 "$cli" --lang en doctor </dev/null >"$WORK/doctor.log" 2>&1 || { cat "$WORK/doctor.log"; fail 'doctor failed'; }
 "$cli" --lang en logs service -n 5 </dev/null >/dev/null 2>&1 || fail 'logs failed'
@@ -254,6 +260,7 @@ done
 nginx -t >/dev/null 2>&1 && systemctl reload nginx.service
 probe=(--resolve "$domain:443:127.0.0.1" --interface 127.0.0.2)
 probe_alias=(--resolve "$alias:443:127.0.0.1" --interface 127.0.0.2)
+wait_site "https://$domain/" "${probe[@]}"
 expect_status 404 "https://$domain/captcha-settings/proxy-check" "${probe[@]}"
 expect_status 404 "https://$alias/captcha-settings/proxy-check" "${probe_alias[@]}"
 
@@ -297,6 +304,62 @@ expect_status 404 "http://127.0.0.1:$port/captcha-settings/proxy-check" -H 'X-El
 expect_status 404 "http://127.0.0.1:$port/captcha-settings/proxy-check" -H 'X-Forwarded-For: 127.0.0.2'
 [ -n "$token" ] && pass 'without the private proof the gateway peer proves nothing'
 
+journal() { journalctl -u "$unit" --no-pager; }
+step 'Separate permissions: terminal repair, console repair and online update'
+action() { bash "$src/install.sh" docker "$1" --compose-file "$compose" --yes "${@:2}" >"$WORK/$1.log" 2>&1 || { cat "$WORK/$1.log"; journal | tail -30; fail "$1 failed"; }; }
+expect_capabilities() {
+  for _ in $(seq 20); do [ "$(status capabilities)" = "$1" ] && return 0; sleep 1; done
+  fail "$2: $(status capabilities)"
+}
+proved() {
+  expect_status 204 "https://$domain/captcha-settings/proxy-check" "${probe[@]}"
+  expect_status 204 "https://$alias/captcha-settings/proxy-check" "${probe_alias[@]}"
+}
+action repair-ip
+grep -q "$domain: .*Verified over HTTPS" "$WORK/repair-ip.log" && grep -q "$alias: .*Verified over HTTPS" "$WORK/repair-ip.log" || { cat "$WORK/repair-ip.log"; fail 'terminal repair did not verify each domain'; }
+expect_capabilities '{"update":true,"repair":"consumed","guard":true}' 'a terminal repair changed the console grant'
+action authorize-repair
+expect_capabilities '{"update":true,"repair":"usable","guard":true}' 'console repair not granted'
+sites=$(cat /www/server/panel/vhost/nginx/proxy/*/electerm.conf "$home/host/proxy-trust.env" | sha256sum)
+action revoke-web-repair
+expect_capabilities '{"update":true,"repair":"none","guard":true}' 'console repair not withdrawn alone'
+out=$(console "try{q.enqueueRepair();console.log('queued')}catch{console.log('refused')}")
+[ "$out" = refused ] || fail 'a withdrawn grant was used'
+action authorize-repair
+action disable-update
+expect_capabilities '{"update":false,"repair":"usable","guard":true}' 'online update not withdrawn alone'
+out=$(console "try{q.enqueue('v90.0.1');console.log('queued')}catch{console.log('refused')}")
+[ "$out" = refused ] || fail 'a withdrawn update permission was used'
+systemctl is-active --quiet "$unit" || fail 'the persistence guard stopped with the update permission'
+action revoke-web-repair
+expect_capabilities '{"update":false,"repair":"none","guard":true}' 'both withdrawn'
+[ "$(cat /www/server/panel/vhost/nginx/proxy/*/electerm.conf "$home/host/proxy-trust.env" | sha256sum)" = "$sites" ] || fail 'withdrawing a permission changed the repaired sites or the trust'
+proved
+action verify-proxy
+grep -q "$domain: .*verified" "$WORK/verify-proxy.log" && grep -q "$alias: .*verified" "$WORK/verify-proxy.log" || { cat "$WORK/verify-proxy.log"; fail 'Detect and Verify did not cover both domains'; }
+[ "$(cat /www/server/panel/vhost/nginx/proxy/*/electerm.conf "$home/host/proxy-trust.env" | sha256sum)" = "$sites" ] || fail 'Detect and Verify changed something'
+action authorize-update
+expect_capabilities '{"update":true,"repair":"none","guard":true}' 'online update granted alone'
+pass 'each permission alone; repaired sites, trust and the guard kept'
+
+step 'Restart, backup and restore'
+action restart
+wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 60
+proved
+setting() { dc exec -T electerm-web node --input-type=module -e "const s=(await import('/opt/electerm-captcha-plus/settings/store.js')).openSecurityStore('/home/electerm/data/captcha-plus');if(process.argv[1])s.save(s.read().revision,{CAPTCHA_TYPE:process.argv[1]});console.log(s.read().value.CAPTCHA_TYPE);s.close()" ${1:+"$1"}; }
+[ "$(setting image)" = image ] || fail 'policy not saved'
+action backup
+saved=$(sed -n 's/.*Backup ID: //p' "$WORK/backup.log")
+[ "$(stat -c %U:%a "$home/backups/saved/$saved")" = root:700 ] || { cat "$WORK/backup.log"; fail 'backup missing or not private'; }
+[ "$(setting altcha)" = altcha ] || fail 'control: policy not changed'
+action restore --backup "$saved"
+wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 60
+[ "$(setting)" = image ] || { cat "$WORK/restore.log"; fail 'settings not restored'; }
+[ "$(dc exec -T electerm-web sh -c 'stat -c %u:%a /home/electerm/data/captcha-plus/settings.key')" = "$cuid:600" ] || fail 'the restored key has another owner or mode'
+proved
+expect_capabilities '{"update":true,"repair":"none","guard":true}' 'a restore changed the permissions'
+pass 'restarted; a backup brings back extension, settings and key; permissions and proxy trust as they were'
+
 step 'Online update between two controlled releases'
 mkdir -p "/etc/systemd/system/$unit.d"
 # release_source <tag> <key>: the agent's newest release and the key it trusts.
@@ -330,7 +393,6 @@ wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 60
 pass 'v90.0.0 -> v90.0.1 through the console queue; backup taken; repair kept; auth enforced'
 
 git -C "$src" -c advice.detachedHead=false checkout -q v90.0.1
-journal() { journalctl -u "$unit" --no-pager; }
 # settle: until the Compose file is registered and the container serves CAPTCHA Plus.
 settle() {
   for _ in $(seq 90); do
@@ -471,3 +533,44 @@ sleep 12
 grep -q '# BEGIN Electerm Web CAPTCHA Plus' "$compose" && fail 'registration came back after uninstall'
 [ ! -e /usr/local/bin/electerm-captcha ] || fail 'management command left behind after the last uninstall'
 pass 'revoked and uninstalled; the Compose file is as the panel wrote it'
+
+step 'A new Docker deployment: components and permissions in one plan'
+fresh=$WORK/fresh
+fresh_domain=fresh.ci.example.test
+fresh_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+printf 'server { listen 127.0.0.1:443 ssl; server_name %s; ssl_certificate %s; ssl_certificate_key %s; location / { proxy_pass http://127.0.0.1:%s; proxy_set_header Host $host; } }\n' \
+  "$fresh_domain" "$certs/fullchain.pem" "$certs/privkey.pem" "$fresh_port" >/www/server/panel/vhost/nginx/$fresh_domain.conf
+cp /www/server/panel/vhost/nginx/$fresh_domain.conf "$WORK/fresh.site"
+nginx -t >/dev/null 2>&1 && systemctl reload nginx.service
+log=$(ANSWER_PY=/it/answer.py with_tty y bash "$src/install.sh" docker create --directory "$fresh" --port "$fresh_port" --origin "https://$fresh_domain" --online-update --web-repair 2>&1) || { echo "$log"; fail 'create failed'; }
+expect_confirmations 1 "$log" 'new Docker deployment with both permissions'
+grep -q "$fresh_domain" <<<"$log" || { echo "$log"; fail 'the plan does not name the site'; }
+[ "$(stat -c %a "$fresh/.env")" = 600 ] || fail 'the password file is not private'
+wait_status 401 "http://127.0.0.1:$fresh_port/captcha-settings/" 120
+fresh_home=$fresh/.captcha-plus-electerm-web
+home=$fresh_home
+for _ in $(seq 20); do [ "$(status capabilities)" = '{"update":true,"repair":"usable","guard":true}' ] && break; sleep 1; done
+[ "$(status capabilities)" = '{"update":true,"repair":"usable","guard":true}' ] || { echo "$log"; fail "permissions of the new deployment: $(cat "$fresh_home/queue/status.json")"; }
+cmp -s /www/server/panel/vhost/nginx/$fresh_domain.conf "$WORK/fresh.site" || fail 'authorization alone changed Nginx'
+bash "$src/install.sh" docker repair-ip --compose-file "$fresh/compose.yml" --yes >"$WORK/fresh-repair.log" 2>&1 || { cat "$WORK/fresh-repair.log"; fail 'repair of the new deployment failed'; }
+expect_status 204 "https://$fresh_domain/captcha-settings/proxy-check" -k --resolve "$fresh_domain:443:127.0.0.1" --interface 127.0.0.2
+[ "$(status capabilities)" = '{"update":true,"repair":"usable","guard":true}' ] || fail 'a terminal repair used the console grant'
+pass 'created, protected, authorized with one confirmation; repaired from the terminal'
+
+step 'Complete uninstallation of the new deployment only'
+fresh_cid=$(docker compose -f "$fresh/compose.yml" ps -q electerm-web)
+docker exec "$fresh_cid" sh -c 'echo kept > /home/electerm/data/marker'
+password=$(sha256sum "$fresh/.env")
+log=$(with_tty PURGE bash "$src/install.sh" docker uninstall --purge --compose-file "$fresh/compose.yml" 2>&1) || { echo "$log"; fail 'complete uninstallation failed'; }
+expect_confirmations 1 "$log" 'complete uninstallation'
+wait_status 200 "http://127.0.0.1:$fresh_port/" 120
+expect_status 404 "http://127.0.0.1:$fresh_port/captcha-settings/"
+[ ! -e "$fresh_home" ] || { echo "$log"; fail 'the extension directory was left behind'; }
+! grep -q 'CAPTCHA Plus' "$fresh/compose.yml" || fail 'still registered'
+cmp -s /www/server/panel/vhost/nginx/$fresh_domain.conf "$WORK/fresh.site" || fail 'the site was not restored'
+[ -z "$(systemctl list-units --all --plain --no-legend 'captcha-plus-agent-*')" ] || fail 'agent left behind'
+fresh_cid=$(docker compose -f "$fresh/compose.yml" ps -q electerm-web)
+[ "$(docker exec "$fresh_cid" cat /home/electerm/data/marker)" = kept ] && ! docker exec "$fresh_cid" test -e /home/electerm/data/captcha-plus || fail 'Electerm data lost, or extension data left'
+[ "$(sha256sum "$fresh/.env")" = "$password" ] || fail 'the administrator password changed'
+[ -d "$compose_dir/.captcha-plus-electerm-web/extension" ] || fail 'files kept for another deployment were deleted'
+pass 'only this deployment: extension, settings, key, permissions and backups are gone; Electerm data and password kept'

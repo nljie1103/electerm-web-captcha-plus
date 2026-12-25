@@ -163,7 +163,15 @@ export function createExtension(env = process.env, options) {
   clientFiles()
   local?.configure(tianaiRuntimeSettings(current.env))
   health.start()
-  if (managedMode) startLimitStatus(bootstrap.CAPTCHA_SETTINGS_DIR, () => protection.snapshot())
+  // Read by the host terminal: numbers and fixed state names (limits/status-file.js).
+  if (managedMode) {
+    startLimitStatus(bootstrap.CAPTCHA_SETTINGS_DIR, () => ({
+      ...protection.snapshot(),
+      bans: guard.overview(),
+      providers: Object.fromEntries(Object.entries(health.snapshot()).map(([id, s]) => [id, { state: s.state, lastOk: s.lastOk, lastFailure: s.lastFailure }])),
+      tianai: local ? { state: local.state() } : { state: 'external' }
+    }))
+  }
   const base = (bootstrap.BASE_PATH || '').replace(/\/$/, '')
   // Java lookup for the console: at most once a minute (it starts a JVM).
   let javaCheck = { at: 0, value: false }

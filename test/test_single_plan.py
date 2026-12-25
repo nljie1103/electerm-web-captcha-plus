@@ -62,7 +62,8 @@ class Session:
         self.calls.append(('repair-assess', found['kind']))
         return found
 
-    def updater(self, args, plan):
+    def updater(self, args, plan, update=True, repair=False):
+        self.planned = {'update': update, 'repair': repair}
         ctl = SimpleNamespace(unit='electerm-web.service', binary='/usr/bin/systemctl')
         if self.updater_state == 'missing':
             p.describe_grant(plan, ctl.unit, 'deployer')
@@ -102,7 +103,9 @@ class Session:
                 p, 'remove_rule', side_effect=lambda *a: self.calls.append(('ungrant', a[0]))
             ),
             patch.object(
-                p, 'provision', side_effect=lambda args: self.calls.append(('updater',)) or HOST
+                p,
+                'provision',
+                side_effect=lambda args, **caps: self.calls.append(('updater',)) or HOST,
             ),
             patch.object(source_install, 'source', side_effect=lambda args: self.install(args)),
             patch.object(terminal_setup, 'assess', side_effect=self.repair),
@@ -126,7 +129,7 @@ class Session:
         return status
 
 
-UPGRADE = ('source', 'upgrade', '--online-update')
+UPGRADE = ('source', 'upgrade', '--online-update', '--web-repair')
 
 
 class SinglePlanTests(unittest.TestCase):

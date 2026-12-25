@@ -230,10 +230,10 @@ def describe(plan):
             f'{path} exists and was not written by this installer; the management command is not installed',
         )
         return
-    verb = '更新' if path.exists() else '安装'
+    zh, en = ('更新', 'updated') if path.exists() else ('安装', 'installed')
     plan.need(
         PLAN_KEY,
         {'path': str(path)},
         'install',
-        f'管理命令 {NAME}（{verb}：{path}） / management command {NAME} ({path})',
+        f'管理命令 {NAME}（{zh}：{path}） / management command {NAME} ({en}: {path})',
     )

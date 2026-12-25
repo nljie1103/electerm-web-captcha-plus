@@ -1,14 +1,20 @@
-"""The interactive installer menu (install.sh without arguments).
+"""The terminal management center (install.sh without arguments, electerm-captcha).
 
-It detects deployments read-only before showing anything, then offers
+It finds the deployment, shows its real state (manager/status.py) and offers
 
-  1 Install / Upgrade   2 Components   3 Reverse proxy repair
-  4 Maintenance & diagnostics   5 Uninstall   0 Exit
+  1 Install or upgrade           4 Backup and recovery
+  2 Component management         5 Uninstallation
+  3 Service maintenance and      6 Language settings
+    diagnostics                  0 Exit
 
-Every change is made by install.py, with its single plan and confirmation;
-the menu only chooses what to run, shows progress and results, and keeps a
-redacted log of each operation. One language at a time (saved), colors
-unless NO_COLOR is set or the output is not a terminal.
+with 0 as the way back in every submenu. Every change is made by install.py,
+with its single plan, its single confirmation and its verified result; the
+menu only chooses what to run and keeps a redacted log of each operation.
+Security policies (CAPTCHA providers, MFA, allowlist, rate limits) belong to
+the web security console and are only shown here.
+
+One language at a time (saved), colors unless NO_COLOR is set or the output
+is not a terminal.
 """
 
 import argparse
@@ -17,32 +23,35 @@ import datetime
 import fcntl
 import json
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
 
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-import provision_updater  # noqa: E402
 import quick_install as detect  # noqa: E402
 from manager import (  # noqa: E402
+    backups,
     command,
     common,
-    compose_registration,
+    components,
     deploy,
-    docker_host,
-    host_compat,
+    health,
+    limits_status,
+    logs,
+    messages,
     overview,
-    persistence,
+    preflight,
     release,
-    standalone,
+    status,
 )
 from manager.redaction import redact  # noqa: E402
+from manager.target import READ_ERRORS, Target  # noqa: E402
 
 CONFIG = Path.home() / '.config' / 'electerm-captcha-plus'
 STATE = Path.home() / '.local' / 'state' / 'electerm-captcha-plus'
-COMPONENTS = ('tianai', 'online_update', 'nginx')
+COMPONENTS = components.COMPONENTS
+RULE = '─' * 40
 
 
 class UI:
@@ -76,7 +85,8 @@ class UI:
 
     def ask(self, prompt, default=None):
         suffix = f' [{default}]' if default else ''
-        self.tty.write(self.paint('1', prompt + suffix + ': '))
+        colon = '：' if self.lang == 'zh' else ': '
+        self.tty.write(self.paint('1', prompt + suffix + colon))
         self.tty.flush()
         answer = self.tty.readline()
         if not answer:
@@ -88,134 +98,27 @@ class UI:
         while True:
             self.title(title)
             for line in header:
-                self.write('  ' + line)
+                self.write(line)
             if header:
-                self.write('')
+                self.write(RULE)
             for key, label in items:
-                self.write(f'  {self.paint("36", key)}. {label}')
-            choice = self.ask(self.t('选择', 'Select'))
+                self.write(f'{self.paint("36", key)}. {label}')
+            choice = self.ask(self.t('请选择', 'Select'))
             if any(choice == key for key, _ in items):
                 return choice
-            self.warn(self.t('请输入列表中的编号。', 'Enter one of the listed numbers.'))
+            self.invalid()
+
+    def invalid(self):
+        self.warn(
+            self.t(
+                '无效的输入，请输入列表中的编号。',
+                'Not a valid choice; enter one of the listed numbers.',
+            )
+        )
 
     def pause(self):
         with contextlib.suppress(EOFError):
-            self.ask(self.t('按回车返回', 'Press Enter to go back'))
-
-
-class Target:
-    """The selected deployment."""
-
-    def __init__(self, kind, path, unit=None, service=None):
-        self.kind, self.path, self.unit = kind, Path(path), unit
-        self.service = self.project = None
-        if kind == 'docker' and service:
-            # Recorded by the installer (electerm-captcha): no detection needed.
-            self.project = detect.compose_project(self.path)
-            self.service = service
-        elif kind == 'docker':
-            self.project = detect.compose_project(self.path)
-            try:
-                config = json.loads(
-                    common.run(*self.compose_cmd(), 'config', '--format', 'json', capture=True)
-                )
-                names = [
-                    n
-                    for n, s in config.get('services', {}).items()
-                    if host_compat.OFFICIAL_IMAGE.fullmatch(s.get('image', ''))
-                ]
-                self.service = names[0] if len(names) == 1 else None
-            except (common.InstallError, OSError, ValueError, subprocess.SubprocessError):
-                self.service = None
-
-    def compose_cmd(self):
-        return standalone.command(self.path, self.project)
-
-    @property
-    def destination(self):
-        if self.kind == 'docker':
-            return (
-                self.path.parent
-                / ('.captcha-plus-' + (self.service or 'electerm-web'))
-                / 'extension'
-            )
-        return self.path.parent / 'electerm-web-captcha-plus-installed'
-
-    def base(self, action):
-        if self.kind == 'docker':
-            args = ['docker', action, '--compose-file', str(self.path)]
-            if self.service:
-                args += ['--service', self.service]
-            return args + (['--project-name', self.project] if self.project else [])
-        args = ['source', action, '--host', str(self.path)]
-        return args + (['--systemd', self.unit] if self.unit else ['--stopped'])
-
-    def installed(self):
-        try:
-            return deploy.version(self.destination) if deploy.managed(self.destination) else None
-        except (OSError, ValueError, KeyError):
-            return None
-
-    def state(self):
-        try:
-            if self.kind == 'docker':
-                ids = common.run(*self.compose_cmd(), 'ps', '-a', '-q', capture=True).split()
-                if not ids:
-                    return 'missing'
-                return common.run(
-                    'docker', 'inspect', '--format', '{{.State.Status}}', ids[0], capture=True
-                ).strip()
-            if not self.unit:
-                return 'manual'
-            result = subprocess.run(
-                ['systemctl', 'is-active', self.unit], capture_output=True, text=True
-            )
-            return result.stdout.strip() or 'unknown'
-        except (common.InstallError, OSError, subprocess.SubprocessError):
-            return 'unknown'
-
-    def deployment(self):
-        return docker_host.Deployment(
-            self.path, self.service, self.project or self.path.parent.name
-        )
-
-    def components(self):
-        """Which optional components are currently set up (read-only)."""
-        runtime = self.destination / '.runtime'
-        out = {
-            'tianai': (runtime / 'tianai-enabled').is_file() or (runtime / 'jre').exists(),
-            'online_update': False,
-            'nginx': False,
-        }
-        try:
-            if self.kind == 'docker' and self.service:
-                from proxy_repair import docker_job
-
-                home = docker_host.home_for(self.path, self.service)
-                if os.geteuid() == 0 and docker_host.capabilities_file(home).exists():
-                    caps = docker_host.capabilities(home)
-                    out['online_update'] = bool(caps['update'])
-                out['online_update'] = (
-                    out['online_update']
-                    or (
-                        Path('/etc/systemd/system')
-                        / provision_updater.unit_name('docker', self.path.resolve(), self.service)
-                    ).exists()
-                )
-                out['nginx'] = docker_job.helper_for(
-                    self.path.resolve(), self.service
-                ).parent.exists()
-            elif self.kind == 'source' and self.unit:
-                from proxy_repair import root_helper
-
-                out['online_update'] = (
-                    Path('/etc/systemd/system')
-                    / provision_updater.unit_name('source', self.path, self.unit)
-                ).exists()
-                out['nginx'] = root_helper.helper_for(self.path, self.unit).parent.exists()
-        except (common.InstallError, OSError, ValueError, subprocess.SubprocessError):
-            pass
-        return out
+            self.ask(self.t('按回车键返回', 'Press Enter to go back'))
 
 
 class Menu:
@@ -226,36 +129,40 @@ class Menu:
     # Running install.py -------------------------------------------------
 
     def run(self, args, title, release_tag=None):
-        """Run install.sh with args; stream and log its output. True on success.
+        """Run install.sh with args; stream and log its output. True unless it
+        failed or was cancelled (a partial success is reported as such).
 
-        From an installed copy (the electerm-captcha command) installs and
-        upgrades run the installer of an exact release downloaded for the
-        run: release_tag ('latest' or vX.Y.Z), else --version in args, else
-        the deployment's installed release.
+        Installs, upgrades and new deployments stage a release from a Git
+        checkout. From an installed copy (the electerm-captcha command) that
+        is the exact, signature-verified release_tag, downloaded for the run;
+        a checkout (bootstrap.sh) uses itself unless a newer one was asked for.
         """
         ui = self.ui
-        if args[1] in ('install', 'upgrade') and not release.checkout_available():
-            tag = release_tag
-            if '--version' in args:
-                tag = args[args.index('--version') + 1]
-            if not tag:
-                installed = self.target.installed() if self.target else None
-                tag = ('v' + installed) if installed else 'latest'
-            try:
-                if tag == 'latest':
-                    tag = release.latest_tag()
-                ui.write(ui.t('下载正式版本 ', 'Downloading release ') + tag + ' …')
-                with release.checkout(tag) as repo:
-                    return self.run_installer(repo, args, title)
-            except common.InstallError as exc:
-                ui.error(str(exc))
-                return False
-        return self.run_installer(common.ROOT, args, title)
+        if args[1] not in ('install', 'upgrade', 'create'):
+            return self.run_installer(common.ROOT, args, title)
+        tag = release_tag
+        if not tag and '--version' in args:
+            tag = args[args.index('--version') + 1]
+        if release.checkout_available() and tag in (None, own_version()):
+            return self.run_installer(common.ROOT, args, title)
+        if not tag:
+            installed = self.target.installed() if self.target else None
+            tag = ('v' + installed) if installed else 'latest'
+        try:
+            if tag == 'latest':
+                tag = release.latest_tag()
+            ui.write(ui.t('下载并校验正式版本 ', 'Downloading and verifying release ') + tag + ' …')
+            with release.checkout(tag) as repo:
+                return self.run_installer(repo, args, title)
+        except common.InstallError as exc:
+            ui.error(messages.text(exc, ui.lang))
+            return False
 
     def run_installer(self, root, args, title):
         ui = self.ui
+        folder = STATE / 'logs'
         STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
-        (STATE / 'logs').mkdir(exist_ok=True, mode=0o700)
+        folder.mkdir(exist_ok=True, mode=0o700)
         lock = os.open(STATE / 'menu.lock', os.O_CREAT | os.O_RDWR, 0o600)
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -263,25 +170,26 @@ class Menu:
             os.close(lock)
             ui.error(
                 ui.t(
-                    '另一个安装菜单正在执行操作。',
-                    'Another installer menu is running an operation.',
+                    '另一个管理菜单正在执行操作。',
+                    'Another management menu is running an operation.',
                 )
             )
             return False
         stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
-        log = STATE / 'logs' / f'{stamp}-{args[1]}.log'
-        env = {**os.environ, 'CAPTCHA_PLUS_LANG': ui.lang, 'PYTHONUNBUFFERED': '1'}
+        log = folder / f'{stamp}-{args[1]}.log'
+        outcome = folder / f'.{stamp}-{os.getpid()}.result'
+        env = {
+            **os.environ,
+            'CAPTCHA_PLUS_LANG': ui.lang,
+            'PYTHONUNBUFFERED': '1',
+            'CAPTCHA_PLUS_LOG': str(log),
+            'CAPTCHA_PLUS_RESULT': str(outcome),
+        }
         if self.options.verbose:
             env['CAPTCHA_PLUS_VERBOSE'] = '1'
         if self.options.debug:
             env['CAPTCHA_PLUS_DEBUG'] = '1'
         ui.title(title)
-        ui.write(
-            ui.t(
-                '进度：先显示完整计划并请求确认一次，确认前不做任何更改。',
-                'Progress: the full plan is shown and confirmed once; nothing changes before that.',
-            )
-        )
         try:
             with open(log, 'w', encoding='utf8') as out:
                 os.chmod(log, 0o600)
@@ -291,33 +199,74 @@ class Menu:
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     text=True,
+                    errors='replace',
                     env=env,
                 )
-                for line in process.stdout:
-                    out.write(redact(line))
-                    ui.tty.write(line)
-                    ui.tty.flush()
+                self.follow(process, out)
                 code = process.wait()
                 out.write(f'\nexit {code}\n')
+            return self.judge(args, code, outcome, log)
         finally:
+            outcome.unlink(missing_ok=True)
             os.close(lock)
-        if code == 0:
-            ui.ok(ui.t('完成。', 'Done.') + ' ' + ui.t('日志：', 'Log: ') + str(log))
+
+    def follow(self, process, out):
+        """Copy the installer's output. Ctrl+C reaches the installer too, which
+        rolls back and says so: keep reading until it is done."""
+        while True:
+            try:
+                for line in process.stdout:
+                    line = redact(line)
+                    out.write(line)
+                    self.ui.tty.write(line)
+                    self.ui.tty.flush()
+                return
+            except KeyboardInterrupt:
+                self.ui.warn(
+                    self.ui.t(
+                        '已收到中断，正在等待安装器停止并回滚……',
+                        'Interrupted; waiting for the installer to stop and roll back...',
+                    )
+                )
+
+    def judge(self, args, code, outcome, log):
+        """The operation's own verified result; never the exit status alone."""
+        ui = self.ui
+        try:
+            result = json.loads(outcome.read_text(encoding='utf8'))['status']
+        except (OSError, ValueError, KeyError, TypeError):
+            result = None
+        if result is None:
+            # An installer of an earlier release reports only its exit status:
+            # look at the deployment instead of believing it.
+            result = 'success' if code == 0 and self.confirmed(args) else 'failed'
+            if result == 'failed':
+                ui.error(
+                    ui.t(
+                        f'操作没有确认成功（退出码 {code}）。',
+                        f'The operation could not be confirmed (exit {code}).',
+                    )
+                )
+        if result in ('success', 'partial'):
             return True
-        ui.error(
-            ui.t('未完成（退出码 ', 'Not completed (exit ')
-            + str(code)
-            + ui.t(
-                '）。已执行的更改会自动回滚；详情见日志：',
-                '). Changes made are rolled back automatically; see the log: ',
-            )
-            + str(log)
-        )
+        if result == 'failed':
+            ui.write(ui.t('详情见操作日志：', 'See the operation log for details: ') + str(log))
         return False
+
+    def confirmed(self, args):
+        if not self.target or args[1] not in ('install', 'upgrade'):
+            return True
+        if '--version' in args:
+            wanted = args[args.index('--version') + 1]
+            if 'v' + str(self.target.installed()) != wanted:
+                return False
+        return self.target.answers() == 'loaded'
 
     # Deployment selection ---------------------------------------------
 
     def detect(self):
+        """Find the deployment once, at startup: one is taken as it is, several
+        are offered with what tells them apart."""
         ui = self.ui
         recorded = registered_targets()
         chosen = getattr(self.options, 'deployment', None)
@@ -364,7 +313,7 @@ class Menu:
             if choice == '0':
                 return False
             if choice == 'n':
-                detect.create_new(ui.tty)
+                self.create()
                 return self.detect()
             if choice == 'm':
                 raw = Path(
@@ -375,6 +324,9 @@ class Menu:
                         )
                     )
                 ).expanduser()
+                if not raw.exists():
+                    ui.error(ui.t('路径不存在：', 'No such path: ') + str(raw))
+                    return self.detect()
                 kind, path = ('docker' if raw.is_file() else 'source'), raw.resolve()
             else:
                 kind, path = found[int(choice) - 1]
@@ -386,422 +338,829 @@ class Menu:
         self.target = Target(kind, path, unit)
         return True
 
-    def header(self):
-        ui, t = self.ui, self.target
-        version = t.installed()
-        state = t.state()
-        comps = t.components()
-        mark = {True: ui.paint('32', ui.t('已启用', 'on')), False: ui.t('未启用', 'off')}
-        lines = [
-            ui.t('部署：', 'Deployment: ')
-            + ('Docker Compose ' if t.kind == 'docker' else ui.t('源码 ', 'Source '))
-            + str(t.path),
-            *deployment_details(ui, t),
-            ui.t('扩展版本：', 'Extension: ')
-            + (('v' + version) if version else ui.t('未安装', 'not installed')),
-            ui.t('服务状态：', 'Service: ') + state,
-            ui.t('组件：', 'Components: ')
-            + ' · '.join(f'{self.label(c)} {mark[comps[c]]}' for c in COMPONENTS),
-        ]
-        if t.kind == 'docker' and os.geteuid() == 0 and t.service and version:
-            with contextlib.suppress(
-                common.InstallError, OSError, ValueError, subprocess.SubprocessError
-            ):
-                if t.deployment().registration() in ('base', 'partial'):
-                    lines.append(
-                        ui.paint(
-                            '31',
-                            ui.t(
-                                '警告：容器正在不带 CAPTCHA Plus 运行，登录只受宿主密码保护；请选择 1 重新注册。',
-                                'WARNING: the container runs WITHOUT CAPTCHA Plus (password-only sign-in); choose 1 to re-register.',
-                            ),
-                        )
-                    )
-        return lines
-
-    def label(self, component):
+    def create(self):
+        """A new Docker deployment: a few facts, the same component screen, one plan."""
         ui = self.ui
-        return {
-            'tianai': ui.t('Tianai 验证码运行时', 'Tianai CAPTCHA runtime'),
-            'online_update': ui.t('在线更新', 'Online update'),
-            'nginx': ui.t('Nginx 反向代理管理', 'Nginx reverse proxy management'),
-        }[component]
+        ui.title(ui.t('全新 Docker 部署', 'New Docker Deployment'))
+        directory = ui.ask(
+            ui.t('新部署目录', 'New deployment directory'),
+            str(Path.home() / 'electerm-captcha-deploy'),
+        )
+        port = ui.ask(ui.t('本地监听端口', 'Local port'), '8082')
+        origin = ui.ask(
+            ui.t(
+                'HTTPS 登录域名，建议只用一个，例如 https://login.example.com（没有则直接回车）',
+                'HTTPS login address, one is recommended, e.g. https://login.example.com (Enter if there is none)',
+            ),
+            '',
+        )
+        tag = self.install_version()
+        if tag is None:
+            return False
+        chosen = components.choose(ui, tag)
+        if chosen is components.BACK:
+            return False
+        args = ['docker', 'create', '--directory', directory, '--port', port]
+        args += ['--origin', origin] if origin else []
+        ok = self.run(
+            args + components.flags(chosen), ui.t('全新 Docker 部署', 'New Docker Deployment'), tag
+        )
+        ui.pause()
+        return ok
 
-    # Screens ------------------------------------------------------------
+    # The main menu ------------------------------------------------------
+
+    def header(self, state=None):
+        """The status block, also printed by `electerm-captcha status`."""
+        state = state or status.collect(self.target)
+        return status.lines(self.ui, self.target, state)
 
     def main(self):
         ui = self.ui
         if not self.detect():
             return
         while True:
+            state = status.collect(self.target)
+            installed = state['version']
+            notes = [ui.paint('31', line) for line in status.warnings(ui, state)]
             choice = ui.menu(
                 'Electerm Web CAPTCHA Plus',
                 [
-                    ('1', ui.t('安装 / 升级', 'Install / Upgrade')),
-                    ('2', ui.t('组件管理', 'Component management')),
-                    ('3', ui.t('反向代理修复', 'Reverse proxy repair')),
-                    ('4', ui.t('维护与诊断', 'Maintenance & diagnostics')),
-                    ('5', ui.t('卸载', 'Uninstall')),
+                    (
+                        '1',
+                        ui.t('升级 CAPTCHA Plus', 'Upgrade CAPTCHA Plus')
+                        if installed
+                        else ui.t('安装 CAPTCHA Plus', 'Install CAPTCHA Plus'),
+                    ),
+                    ('2', ui.t('组件管理', 'Component Management')),
+                    ('3', ui.t('服务维护与诊断', 'Service Maintenance and Diagnostics')),
+                    ('4', ui.t('备份与恢复', 'Backup and Recovery')),
+                    ('5', ui.t('卸载', 'Uninstallation')),
+                    ('6', ui.t('语言设置', 'Language Settings')),
                     ('0', ui.t('退出', 'Exit')),
                 ],
-                self.header(),
+                [
+                    ui.t('终端管理中心', 'Terminal Management Center') + ' · ' + own_version(),
+                    RULE,
+                    *self.header(state),
+                    *notes,
+                ],
             )
             if choice == '0':
                 return
-            {
-                '1': self.install,
-                '2': self.components,
-                '3': self.proxy,
-                '4': self.maintenance,
-                '5': self.uninstall,
-            }[choice]()
+            if choice == '1':
+                (self.upgrade if installed else self.install)(*([state] if installed else []))
+            elif choice == '5':
+                if self.uninstall(state):
+                    return
+            else:
+                {
+                    '2': self.components,
+                    '3': self.maintenance,
+                    '4': self.backups,
+                    '6': self.language,
+                }[choice]()
 
-    def select_components(self, fresh, current):
-        """Toggle optional components; returns the selection or None (back)."""
-        ui = self.ui
-        chosen = {c: True for c in COMPONENTS} if fresh else dict(current)
-        while True:
-            ui.title(ui.t('选择组件', 'Choose components'))
-            for i, c in enumerate(COMPONENTS, 1):
-                box = ui.paint('32', '[x]') if chosen[c] else '[ ]'
-                ui.write(f'  {ui.paint("36", str(i))}. {box} {self.label(c)}')
-            ui.write('')
-            ui.write(
-                '  '
-                + ui.t(
-                    '输入编号切换；回车继续；0 返回。',
-                    'Enter a number to toggle; Enter to continue; 0 to go back.',
-                )
-            )
-            if not fresh:
-                ui.write(
-                    '  '
-                    + ui.t(
-                        '取消勾选不会移除已安装的组件；移除请到“组件管理”。',
-                        'Unchecking does not remove an installed component; use Component management.',
-                    )
-                )
-            choice = ui.ask(ui.t('选择', 'Select'), '')
-            if choice == '':
-                return chosen
-            if choice == '0':
-                return None
-            if choice in ('1', '2', '3'):
-                key = COMPONENTS[int(choice) - 1]
-                chosen[key] = not chosen[key]
+    # Installation and upgrade ---------------------------------------------
+
+    def install_version(self):
+        """The release a first installation gets, or None (told) when unknown."""
+        if release.checkout_available():
+            return own_version()
+        try:
+            return release.latest_tag()
+        except common.InstallError as exc:
+            self.ui.error(messages.text(exc, self.ui.lang))
+            return None
 
     def install(self):
+        """Components, then one plan with every permission, then one result."""
         ui, t = self.ui, self.target
-        installed = t.installed()
-        current = t.components()
-        chosen = self.select_components(not installed, current)
-        if chosen is None:
+        tag = self.install_version()
+        if tag is None:
+            ui.pause()
             return
-        if t.kind == 'docker' and chosen['nginx'] and os.geteuid() != 0:
-            ui.warn(
-                ui.t(
-                    'Docker 的 Nginx 反向代理管理需要 root，本次跳过。',
-                    'Nginx management for Docker needs root; skipped this time.',
-                )
-            )
-            chosen['nginx'] = False
-        steps = install_steps(
-            t.kind, t.base('upgrade' if installed else 'install'), chosen, current
-        )
-        ok = self.run(steps[0], ui.t('安装 / 升级', 'Install / Upgrade'), 'latest')
-        if ok and len(steps) > 1:
-            ui.write(
-                ui.t(
-                    '接下来授权后台一键反向代理修复（单独一份计划）。',
-                    'Next: authorize the console proxy repair (a separate plan).',
-                )
-            )
-            self.run(steps[1], ui.t('授权反向代理修复', 'Authorize proxy repair'))
+        chosen = components.choose(ui, tag)
+        if chosen is components.BACK:
+            return
+        args = t.base('install') + components.flags(chosen)
+        self.run(args, ui.t('安装 CAPTCHA Plus', 'Install CAPTCHA Plus'), tag)
         ui.pause()
 
-    def components(self):
+    def upgrade(self, state):
+        """To the newest release; components and permissions stay as they are."""
         ui, t = self.ui, self.target
-        while True:
-            comps = t.components()
-            state = {True: ui.t('已启用', 'enabled'), False: ui.t('未启用', 'disabled')}
-            choice = ui.menu(
-                ui.t('组件管理', 'Component management'),
-                [
-                    ('1', f'{self.label("tianai")} ({state[comps["tianai"]]})'),
-                    ('2', f'{self.label("online_update")} ({state[comps["online_update"]]})'),
-                    ('3', f'{self.label("nginx")} ({state[comps["nginx"]]})'),
-                    ('0', ui.t('返回', 'Back')),
-                ],
-            )
-            if choice == '0':
+        installed = 'v' + state['version']
+        own = own_version() if release.checkout_available() else None
+        tag = own
+        try:
+            latest = release.latest_tag()
+            if own is None or release.newer(latest, own):
+                tag = latest
+        except common.InstallError as exc:
+            if own is None:
+                ui.error(messages.text(exc, ui.lang))
+                ui.pause()
                 return
-            if choice == '1':
-                sub = ui.menu(
-                    self.label('tianai'),
-                    [
-                        (
-                            '1',
-                            ui.t(
-                                '启用或修复运行时（升级时准备 Java）',
-                                'Enable or repair the runtime (prepares Java on upgrade)',
-                            ),
-                        ),
-                        ('0', ui.t('返回', 'Back')),
-                    ],
-                    [
-                        ui.t(
-                            '停用：在后台改选其他验证码即可；运行时保留。',
-                            'To stop using it, choose another CAPTCHA in the console; the runtime is kept.',
-                        )
-                    ],
-                )
-                if sub == '1':
-                    self.run(t.base('upgrade') + ['--tianai'], self.label('tianai'))
-                    ui.pause()
-            elif choice == '2':
-                sub = ui.menu(
-                    self.label('online_update'),
-                    [
-                        ('1', ui.t('启用', 'Enable')),
-                        (
-                            '2',
-                            ui.t(
-                                '停用（移除宿主服务；不影响反向代理修复）',
-                                'Disable (removes the host service; proxy repair is unaffected)',
-                            ),
-                        ),
-                        ('0', ui.t('返回', 'Back')),
-                    ],
-                )
-                if sub == '1':
-                    self.run(t.base('upgrade') + ['--online-update'], self.label('online_update'))
-                    ui.pause()
-                elif sub == '2':
-                    self.run(t.base('disable-update'), self.label('online_update'))
-                    ui.pause()
-            elif choice == '3':
-                sub = ui.menu(
-                    self.label('nginx'),
-                    [
-                        ('1', ui.t('授权后台一键修复', 'Authorize the console repair')),
-                        ('2', ui.t('撤销（恢复 Nginx 站点）', 'Revoke (restores the Nginx site)')),
-                        ('0', ui.t('返回', 'Back')),
-                    ],
-                )
-                if sub in ('1', '2'):
-                    self.run(
-                        t.base('authorize-repair' if sub == '1' else 'revoke-repair'),
-                        self.label('nginx'),
-                    )
-                    ui.pause()
+            ui.warn(messages.text(exc, ui.lang))
+        broken = state['extension'] == 'not-loaded' or state.get('registration') in (
+            'base',
+            'partial',
+        )
+        if not release.newer(tag, installed):
+            if not broken:
+                ui.ok(ui.t('已是最新正式版本：', 'Already the latest release: ') + installed)
+                ui.pause()
+                return
+            # Not an upgrade: the same release is registered again.
+            tag = installed
+        self.run(t.base('upgrade'), ui.t('升级 CAPTCHA Plus', 'Upgrade CAPTCHA Plus'), tag)
+        ui.pause()
 
-    def proxy(self):
-        ui, t = self.ui, self.target
-        while True:
+    def needs_installation(self):
+        """True (told) while there is nothing here to manage yet."""
+        if self.target.registered():
+            return False
+        self.ui.warn(
+            self.ui.t(
+                '此部署还没有安装 CAPTCHA Plus，请先在主菜单选择 1 安装。',
+                'CAPTCHA Plus is not installed in this deployment; choose 1 in the main menu first.',
+            )
+        )
+        self.ui.pause()
+        return True
+
+    # Components --------------------------------------------------------------
+
+    def components(self):
+        ui = self.ui
+        while not self.needs_installation():
+            state = status.collect(self.target)
+            host = {'absent': None}.get(state['host_service'], state['host_service'])
+            names = state['domains']
             choice = ui.menu(
-                ui.t('反向代理修复', 'Reverse proxy repair'),
+                ui.t('组件管理', 'Component Management'),
                 [
-                    ('1', ui.t('状态与诊断', 'Status and diagnosis')),
+                    (
+                        '1',
+                        ui.t('Tianai 天爱验证码运行时', 'Tianai CAPTCHA Runtime')
+                        + '\n   '
+                        + status.tianai_text(ui, state['tianai']),
+                    ),
                     (
                         '2',
-                        ui.t(
-                            '授权后台一键修复（限时、仅一次）',
-                            'Authorize the console repair (expiring, single use)',
-                        ),
+                        ui.t('在线更新', 'Online Update')
+                        + '\n   '
+                        + status.shown(ui, state['update'])
+                        + ui.t(' / 宿主服务：', ' / Host Service: ')
+                        + (status.shown(ui, host) if host else status.shown(ui, 'not-installed')),
                     ),
-                    ('3', ui.t('立即在终端修复', 'Repair now from this terminal')),
-                    ('4', ui.t('撤销修复', 'Revoke the repair')),
-                    ('5', ui.t('纵深防御建议', 'Defense in depth')),
+                    (
+                        '3',
+                        ui.t('Nginx 反向代理管理', 'Nginx Reverse Proxy Management')
+                        + '\n   '
+                        + ui.t('修复器：', 'Repair Helper: ')
+                        + status.shown(ui, state['helper'])
+                        + '\n   '
+                        + ui.t('网页修复授权：', 'Web Repair Authorization: ')
+                        + status.repair_text(ui, state)
+                        + '\n   '
+                        + ui.t('真实访客 IP：', 'Real Client IP: ')
+                        + status.real_ip_text(ui, state)
+                        + '\n   '
+                        + ui.t('关联域名：', 'Associated Domains: ')
+                        + (ui.t('未知', 'Unknown') if names is None else str(len(names))),
+                    ),
                     ('0', ui.t('返回', 'Back')),
                 ],
             )
             if choice == '0':
                 return
+            {'1': self.tianai, '2': self.online_update, '3': self.nginx}[choice]()
+
+    def tianai(self):
+        ui, t = self.ui, self.target
+        while True:
+            ui.write(ui.t('正在核对运行时文件……', 'Checking the runtime files...'))
+            state = status.collect(t)
+            deep = components.runtime_state(t.destination, deep=True)
+            summary = t.settings_summary() or {}
+            sleep = (summary.get('tianai') or {}).get('sleep')
+            minutes = (summary.get('tianai') or {}).get('idleMinutes')
+            title = ui.t('Tianai 天爱验证码运行时', 'Tianai CAPTCHA Runtime')
+            choice = ui.menu(
+                title,
+                [
+                    ('1', ui.t('安装或修复', 'Install or Repair')),
+                    ('2', ui.t('卸载运行时', 'Uninstall Runtime')),
+                    ('0', ui.t('返回', 'Back')),
+                ],
+                [
+                    ui.t('安装状态：', 'Installation: ')
+                    + status.shown(ui, 'not-installed' if deep == 'absent' else 'installed'),
+                    ui.t('完整性：', 'Integrity: ')
+                    + (
+                        '—'
+                        if deep == 'absent'
+                        else status.shown(ui, 'verified' if deep == 'installed' else 'damaged')
+                    ),
+                    ui.t('运行状态：', 'Runtime: ')
+                    + ('—' if deep == 'absent' else status.shown(ui, state['tianai'])),
+                    ui.t('空闲休眠：', 'Idle Sleep: ')
+                    + (
+                        ui.t('未知', 'Unknown')
+                        if sleep is None
+                        else (
+                            ui.t('已启用', 'Enabled')
+                            + (
+                                ui.t(f'（{minutes} 分钟）', f' ({minutes} minutes)')
+                                if minutes
+                                else ''
+                            )
+                        )
+                        if sleep
+                        else ui.t('已关闭，保持运行', 'Off, kept running')
+                    ),
+                ],
+            )
+            if choice == '0':
+                return
             if choice == '1':
-                self.run(t.base('status'), ui.t('状态', 'Status'))
-            elif choice in ('2', '3', '4'):
-                action = {'2': 'authorize-repair', '3': 'repair-ip', '4': 'revoke-repair'}[choice]
-                self.run(t.base(action), ui.t('反向代理修复', 'Reverse proxy repair'))
+                # The same release again, with the runtime: missing or damaged
+                # files are replaced from the verified archive.
+                self.run(
+                    t.base('upgrade') + ['--tianai'],
+                    title + ' · ' + ui.t('安装或修复', 'Install or Repair'),
+                    'v' + str(t.installed()),
+                )
+            elif deep == 'absent':
+                ui.warn(ui.t('没有安装天爱运行时。', 'The Tianai runtime is not installed.'))
             else:
-                self.defense()
+                self.run(
+                    t.base('remove-tianai'),
+                    title + ' · ' + ui.t('卸载运行时', 'Uninstall Runtime'),
+                )
             ui.pause()
 
-    def defense(self):
-        ui = self.ui
-        ui.title(ui.t('纵深防御建议', 'Defense in depth'))
-        for zh, en in (
-            (
-                '只让 Nginx 对外：Electerm 只发布在 127.0.0.1（如 127.0.0.1:5577:5577）。',
-                'Only Nginx is public: publish Electerm on 127.0.0.1 only (for example 127.0.0.1:5577:5577).',
+    def online_update(self):
+        ui, t = self.ui, self.target
+        title = ui.t('在线更新', 'Online Update')
+        while True:
+            now = status.permissions(t)
+            choice = ui.menu(
+                title,
+                [
+                    ('1', ui.t('启用或修复授权', 'Enable or Repair Authorization')),
+                    ('2', ui.t('停用并撤销授权', 'Disable and Revoke Authorization')),
+                    ('0', ui.t('返回', 'Back')),
+                ],
+                [
+                    ui.t('授权状态：', 'Authorization: ') + status.shown(ui, now['update']),
+                    ui.t('宿主任务服务：', 'Host Task Service: ')
+                    + (
+                        status.shown(ui, 'not-installed')
+                        if now['host_service'] == 'absent'
+                        else status.shown(ui, now['host_service'])
+                    ),
+                    ui.t('发布签名校验：', 'Release Signature Verification: ')
+                    + ui.t('已启用', 'Enabled'),
+                    ui.t('授权方式：', 'Mechanism: ') + self.mechanism('update'),
+                ],
+            )
+            if choice == '0':
+                return
+            action = {'1': 'authorize-update', '2': 'disable-update'}[choice]
+            self.run(t.base(action), title)
+            ui.pause()
+
+    def mechanism(self, capability):
+        """How this deployment type really grants it."""
+        ui, t = self.ui, self.target
+        if t.kind == 'source':
+            return {
+                'update': ui.t(
+                    '以部署用户运行的任务服务，sudo 仅允许启停本服务',
+                    'a task service running as the deployment user; sudo allows only stopping and starting this service',
+                ),
+                'repair': ui.t(
+                    '任务服务 + root 修复器的 sudo 固定操作，直到撤销前有效',
+                    'the task service plus fixed operations of a root helper through sudo, valid until revoked',
+                ),
+            }[capability]
+        return {
+            'update': ui.t(
+                'root 宿主代理的独立权限，只更新此部署',
+                'a separate permission of the root host agent, for this deployment only',
             ),
-            (
-                '使用 CDN 时，源站防火墙只放行 CDN 的回源地址，并启用回源认证（如 Cloudflare Authenticated Origin Pulls）。',
-                'Behind a CDN, firewall the origin to the CDN only and require authenticated origin pulls.',
+            'repair': ui.t(
+                'root 宿主代理的一次性授权，默认 24 小时内有效',
+                'a single-use grant of the root host agent, valid for 24 hours by default',
             ),
-            (
-                '一键修复只信任“容器网关/本机地址 + 私有令牌”，从不信任整个网段或单独的转发头。',
-                'The repair trusts only the gateway or loopback address plus a private token, never a subnet or forwarding headers alone.',
-            ),
-            (
-                'CDN 或多层代理链请手动配置，修复器会拒绝无法验证的结构。',
-                'Configure CDN or multi-proxy chains manually; the repair refuses layouts it cannot verify.',
-            ),
-            (
-                '白名单只免除验证码和二次验证，账户密码始终需要。',
-                'The whitelist skips only CAPTCHA and the second factor; the password is always required.',
-            ),
-        ):
-            ui.write('  - ' + ui.t(zh, en))
+        }[capability]
+
+    def nginx(self):
+        ui, t = self.ui, self.target
+        title = ui.t('Nginx 反向代理管理', 'Nginx Reverse Proxy Management')
+        actions = {
+            '1': ('verify-proxy', '检测与验证', 'Detect and Verify'),
+            '2': ('authorize-repair', '授权网页一键修复', 'Authorize Web Console One-click Repair'),
+            '3': ('repair-ip', '立即修复', 'Repair Now'),
+            '4': ('revoke-web-repair', '撤销网页修复授权', 'Revoke Web Repair Authorization'),
+            '5': ('revoke-repair', '恢复原始代理配置', 'Restore Original Proxy Configuration'),
+        }
+        while True:
+            state = status.collect(t)
+            names = state['domains']
+            choice = ui.menu(
+                title,
+                [(key, ui.t(zh, en)) for key, (_, zh, en) in actions.items()]
+                + [('0', ui.t('返回', 'Back'))],
+                [
+                    ui.t('关联站点：', 'Associated Sites: ')
+                    + (
+                        ui.t(
+                            '未知（无法读取 Nginx 配置）',
+                            'Unknown (Nginx configuration not readable)',
+                        )
+                        if names is None
+                        else f'{len(names)}'
+                        + (ui.t('（', ' (') + ', '.join(names) + ui.t('）', ')') if names else '')
+                    ),
+                    ui.t('修复器：', 'Repair Helper: ') + status.shown(ui, state['helper']),
+                    ui.t('网页修复授权：', 'Web Repair Authorization: ')
+                    + status.repair_text(ui, state),
+                    ui.t('授权方式：', 'Mechanism: ') + self.mechanism('repair'),
+                    ui.t('真实访客 IP：', 'Real Client IP: ') + status.real_ip_text(ui, state),
+                ],
+            )
+            if choice == '0':
+                return
+            if t.kind == 'docker' and os.geteuid() != 0:
+                ui.warn(
+                    ui.t(
+                        'Docker 部署的 Nginx 管理需要 root，请用 sudo electerm-captcha 运行。',
+                        'Nginx management of a Docker deployment needs root; run sudo electerm-captcha.',
+                    )
+                )
+            elif t.kind == 'source' and not t.unit:
+                ui.warn(
+                    ui.t(
+                        'Nginx 管理需要由 systemd 管理的服务。',
+                        'Nginx management needs a service managed by systemd.',
+                    )
+                )
+            else:
+                action, zh, en = actions[choice]
+                self.run(t.base(action), ui.t(zh, en))
+            ui.pause()
+
+    # Maintenance -----------------------------------------------------------------
 
     def maintenance(self):
         ui, t = self.ui, self.target
         while True:
             choice = ui.menu(
-                ui.t('维护与诊断', 'Maintenance & diagnostics'),
+                ui.t('服务维护与诊断', 'Service Maintenance and Diagnostics'),
                 [
-                    ('1', ui.t('健康检查', 'Health check')),
-                    ('2', ui.t('查看日志', 'Logs')),
-                    ('3', ui.t('备份与回滚', 'Backups and rollback')),
-                    (
-                        '4',
-                        ui.t(
-                            '高级诊断（含认证安全检查）',
-                            'Advanced diagnostics (with an authentication security check)',
-                        ),
-                    ),
-                    ('5', ui.t('语言 / Language', 'Language / 语言')),
+                    ('1', ui.t('全面健康与安全检查', 'Comprehensive Health and Security Check')),
+                    ('2', ui.t('重启服务', 'Restart Service')),
+                    ('3', ui.t('查看限流与资源保护', 'View Rate Limits and Resource Protection')),
+                    ('4', ui.t('查看日志', 'View Logs')),
                     ('0', ui.t('返回', 'Back')),
                 ],
             )
             if choice == '0':
                 return
             if choice == '1':
-                self.run(t.base('status'), ui.t('健康检查', 'Health check'))
-                ui.pause()
+                health.show(ui, t)
             elif choice == '2':
-                self.logs()
+                self.run(t.base('restart'), ui.t('重启服务', 'Restart Service'))
             elif choice == '3':
-                self.backups()
-            elif choice == '4':
-                self.diagnostics()
-                ui.pause()
+                self.limits()
             else:
-                self.ui.lang = choose_language(self.ui, force=True)
+                self.logs()
+                continue
+            ui.pause()
+
+    def limits(self):
+        ui = self.ui
+        ui.title(ui.t('限流与资源保护', 'Rate Limits and Resource Protection'))
+        show_limits(ui, self.target)
 
     def logs(self):
         ui, t = self.ui, self.target
-        source = ui.menu(
-            ui.t('查看日志', 'Logs'),
-            [
-                ('1', ui.t('安装器操作日志（已脱敏）', 'Installer operation logs (redacted)')),
-                ('2', ui.t('Electerm 服务日志', 'Electerm service logs')),
-                ('3', ui.t('宿主代理日志', 'Host agent logs')),
-                ('0', ui.t('返回', 'Back')),
-            ],
-        )
-        if source == '0':
-            return
-        mode = ui.menu(
-            ui.t('查看方式', 'View'),
-            [
-                ('1', ui.t('最近 50 行', 'Last 50 lines')),
-                ('2', ui.t('最近 200 行', 'Last 200 lines')),
-                ('3', ui.t('持续跟踪（Ctrl+C 结束）', 'Follow (Ctrl+C to stop)')),
-            ],
-        )
-        lines = {'1': '50', '2': '200', '3': '50'}[mode]
-        follow = mode == '3'
-        cmd = log_command(
-            t, {'1': 'installer', '2': 'service', '3': 'agent'}[source], lines, follow
-        )
-        if cmd is None:
-            ui.warn(
-                ui.t('还没有操作日志。', 'No operation logs yet.')
-                if source == '1'
-                else ui.t('没有宿主代理服务。', 'No host agent service.')
+        names = {
+            '1': ('installer', '安装器操作日志', 'Installer Operation Logs'),
+            '2': ('service', 'Electerm Web 服务日志', 'Electerm Web Service Logs'),
+            '3': ('agent', '宿主代理日志', 'Host Agent Logs'),
+            '4': ('update', '在线更新日志', 'Online Update Logs'),
+            '5': ('repair', 'Nginx 修复日志', 'Nginx Repair Logs'),
+            '6': ('tianai', '天爱运行时日志', 'Tianai Runtime Logs'),
+        }
+        while True:
+            choice = ui.menu(
+                ui.t('查看日志', 'View Logs'),
+                [(key, ui.t(zh, en)) for key, (_, zh, en) in names.items()]
+                + [('0', ui.t('返回', 'Back'))],
             )
-            ui.pause()
-            return
-        with contextlib.suppress(KeyboardInterrupt):
-            result = subprocess.run(common.root_command(cmd), capture_output=not follow, text=True)
-            if not follow:
-                ui.write(redact(result.stdout + result.stderr))
-        ui.pause()
+            if choice == '0':
+                return
+            source, zh, en = names[choice]
+            self.log(source, ui.t(zh, en), t)
+
+    def log(self, source, name, target):
+        ui = self.ui
+        while True:
+            choice = ui.menu(
+                ui.t('日志查看方式', 'Log Viewing Mode') + ' · ' + name,
+                [
+                    ('1', ui.t('最近 50 行', 'Last 50 Lines')),
+                    ('2', ui.t('最近 200 行', 'Last 200 Lines')),
+                    ('3', ui.t('最近 500 行', 'Last 500 Lines')),
+                    ('4', ui.t('自定义行数', 'Custom Number of Lines')),
+                    ('5', ui.t('持续跟踪（按 Ctrl+C 返回）', 'Follow Logs (Ctrl+C to Return)')),
+                    ('0', ui.t('返回', 'Back')),
+                ],
+            )
+            if choice == '0':
+                return
+            lines = {'1': 50, '2': 200, '3': 500, '5': 50}.get(choice)
+            if lines is None:
+                text = ui.ask(
+                    ui.t(f'行数（1-{logs.MAX_LINES}）', f'Lines (1-{logs.MAX_LINES})'), ''
+                )
+                if not text.isdecimal() or not 1 <= int(text) <= logs.MAX_LINES:
+                    ui.invalid()
+                    continue
+                lines = int(text)
+            show_log(ui, target, source, lines, choice == '5')
+
+    # Backup and recovery ----------------------------------------------------------
 
     def backups(self):
         ui, t = self.ui, self.target
-        ui.title(ui.t('备份与回滚', 'Backups and rollback'))
-        dest = t.destination
-        found = (
-            sorted(
-                (p for p in dest.parent.glob(dest.name + '-backup-*') if deploy.managed(p)),
-                key=lambda p: p.lstat().st_ctime_ns,
-                reverse=True,
-            )
-            if dest.parent.is_dir()
-            else []
-        )
-        for p in found:
-            with contextlib.suppress(OSError, ValueError, KeyError):
-                ui.write(f'  - v{deploy.version(p)}  {p}')
-        if not found:
-            ui.write('  ' + ui.t('没有已保留的扩展备份。', 'No retained extension backups.'))
-        ui.write(
-            '  '
-            + ui.t(
-                '在线更新前的安全设置备份保存在数据目录的 captcha-plus/update-backups。',
-                'Security settings backed up before online updates are in captcha-plus/update-backups of the data directory.',
-            )
-        )
-        tag = ui.ask(
-            ui.t(
-                '回滚到指定正式版本（v0.9.0 或更新；更早版本请先卸载），回车返回',
-                'Roll back to an exact release (v0.9.0 or later; for earlier ones uninstall first); Enter to go back',
-            ),
-            '',
-        )
-        if re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', tag):
-            self.run(t.base('upgrade') + ['--version', tag], ui.t('回滚', 'Rollback'))
-            ui.pause()
-        elif tag:
-            ui.warn(ui.t('请输入完整版本号。', 'Enter an exact release tag.'))
-
-    def diagnostics(self):
-        ui, t = self.ui, self.target
-        ui.title(ui.t('高级诊断', 'Advanced diagnostics'))
-        for name, cmd in (
-            ('Python', [sys.executable, '--version']),
-            ('Docker', ['docker', '--version']),
-            ('Compose', ['docker', 'compose', 'version']),
-            ('systemd', ['systemctl', '--version']),
-            ('Nginx', ['nginx', '-v']),
-        ):
-            try:
-                result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
-                ui.write(
-                    f'  {name}: '
-                    + ((result.stdout or result.stderr).strip().splitlines() or ['-'])[0]
+        while True:
+            keep = backups.retention(t)
+            header = [
+                ui.t(
+                    f'自动备份保留最近 {keep} 个；',
+                    f'The newest {keep} automatic backups are kept; ',
                 )
-            except (OSError, subprocess.SubprocessError):
-                ui.write(f'  {name}: ' + ui.t('未找到', 'not found'))
-        ui.title(ui.t('认证安全检查', 'Authentication security check'))
-        for level, text in security_check(t, ui):
-            {'ok': ui.ok, 'warn': ui.warn, 'error': ui.error}[level](text)
+                + ui.t('手动备份不会被自动删除。', 'manual ones are never removed automatically.')
+            ]
+            if backups.restoring(t):
+                header.append(
+                    ui.paint(
+                        '33',
+                        ui.t(
+                            '上次恢复没有完成：所有备份均受保护，请选择 2 重新恢复。',
+                            'The last restore did not finish: every backup is protected; choose 2 to restore again.',
+                        ),
+                    )
+                )
+            choice = ui.menu(
+                ui.t('备份与恢复', 'Backup and Recovery'),
+                [
+                    ('1', ui.t('创建备份', 'Create Backup')),
+                    ('2', ui.t('查看与恢复本地备份', 'View and Restore Local Backups')),
+                    ('3', ui.t('回滚到指定正式版本', 'Roll Back to a Specified Official Release')),
+                    ('4', ui.t('备份保留设置', 'Backup Retention Settings')),
+                    ('5', ui.t('清理历史备份', 'Clean Historical Backups')),
+                    ('0', ui.t('返回', 'Back')),
+                ],
+                header,
+            )
+            if choice == '0':
+                return
+            if not t.installed():
+                ui.warn(
+                    ui.t(
+                        '此部署没有安装 CAPTCHA Plus，没有可以管理的备份。',
+                        'CAPTCHA Plus is not installed in this deployment; there are no backups to manage.',
+                    )
+                )
+                ui.pause()
+                continue
+            if choice == '1':
+                self.run(t.base('backup'), ui.t('创建备份', 'Create Backup'))
+                ui.pause()
+            else:
+                {
+                    '2': self.restore,
+                    '3': self.rollback,
+                    '4': self.retention,
+                    '5': self.clean,
+                }[choice]()
 
-    def uninstall(self):
+    def listed(self, title, check):
+        """The backups of this deployment as a numbered list; None (told) if none."""
         ui, t = self.ui, self.target
-        ui.title(ui.t('卸载', 'Uninstall'))
+        problem = backups.unavailable(t)
+        found = backups.entries(t)
+        ui.title(title)
+        if problem:
+            ui.warn(messages.text(problem, ui.lang))
+        if not found:
+            ui.write(ui.t('还没有备份。', 'There are no backups yet.'))
+            ui.pause()
+            return None
+        if check:
+            ui.write(ui.t('正在校验备份……', 'Checking the backups...'))
+        for i, entry in enumerate(found, 1):
+            ok, reason = backups.compatibility(t, entry)
+            text = backups.describe(entry, backups.integrity(entry) if check else None)
+            if check:
+                text += ' · ' + (
+                    ui.t('可恢复到此部署', 'Compatible') if ok else messages.text(reason, ui.lang)
+                )
+            ui.write(f'{ui.paint("36", str(i))}. {text}')
+        ui.write(f'{ui.paint("36", "0")}. ' + ui.t('返回', 'Back'))
+        return found
+
+    def restore(self):
+        ui, t = self.ui, self.target
+        while True:
+            found = self.listed(ui.t('查看与恢复本地备份', 'View and Restore Local Backups'), True)
+            if not found:
+                return
+            choice = ui.ask(ui.t('选择要恢复的备份', 'Backup to restore'))
+            if choice == '0':
+                return
+            if not choice.isdecimal() or not 1 <= int(choice) <= len(found):
+                ui.invalid()
+                continue
+            entry = found[int(choice) - 1]
+            self.run(
+                [*t.base('restore'), '--backup', entry['id']], ui.t('恢复备份', 'Restore Backup')
+            )
+            ui.pause()
+            return
+
+    def rollback(self):
+        """Signed official releases only, installed by the current release's installer."""
+        ui, t = self.ui, self.target
+        installed = 'v' + t.installed()
+        title = ui.t('回滚到指定正式版本', 'Roll Back to a Specified Official Release')
+        ui.title(title)
+        try:
+            tags = [
+                tag
+                for tag in release.tags()
+                if release.newer(installed, tag)
+                and preflight.version_tuple(tag) >= preflight.ROLLBACK_RELEASE
+            ]
+        except common.InstallError as exc:
+            ui.error(messages.text(exc, ui.lang))
+            ui.pause()
+            return
+        oldest = 'v' + '.'.join(map(str, preflight.ROLLBACK_RELEASE))
+        ui.write(ui.t('当前版本：', 'Installed: ') + installed)
+        ui.write(
+            ui.t(
+                f'可回滚到 {oldest} 及以后、带有效发布签名的正式版本；下载后先校验签名。更早的版本自身不校验发布签名，'
+                '不提供网络回滚；如有对应的本地备份，请使用“查看与恢复本地备份”。',
+                f'Targets are official releases from {oldest} on with a valid release signature, which is verified after '
+                'the download. Earlier releases do not verify release signatures themselves and are not offered; if there '
+                'is a local backup of one, use View and Restore Local Backups.',
+            )
+        )
+        if not tags:
+            ui.write(ui.t('没有更早的可用版本。', 'There is no earlier release to roll back to.'))
+            ui.pause()
+            return
+        for i, tag in enumerate(tags, 1):
+            ui.write(f'{ui.paint("36", str(i))}. {tag}')
+        ui.write(f'{ui.paint("36", "0")}. ' + ui.t('返回', 'Back'))
+        while True:
+            choice = ui.ask(ui.t('编号或版本号', 'Number or version'))
+            if choice == '0':
+                return
+            tag = tags[int(choice) - 1] if choice.isdecimal() and 1 <= int(choice) <= len(tags) else choice  # fmt: skip
+            if tag in tags:
+                break
+            ui.warn(ui.t('只能选择列表中的版本。', 'Only the listed releases can be chosen.'))
+        # This release's installer does it: it knows how to keep the present
+        # permissions apart, to back up and to check the result.
+        self.run([*t.base('upgrade'), '--version', tag], title, installed)
+        ui.pause()
+
+    def retention(self):
+        ui, t = self.ui, self.target
+        ui.title(ui.t('备份保留设置', 'Backup Retention Settings'))
+        ui.write(
+            ui.t(
+                '升级、回滚与恢复前自动创建的备份只保留最近的若干个（默认 2）。手动备份不受影响。',
+                'Only the newest backups made automatically before upgrades, rollbacks and restores are kept '
+                '(2 by default). Manual backups are not affected.',
+            )
+        )
+        text = ui.ask(
+            ui.t(
+                '保留的自动备份数量（1-20，0 返回）',
+                'Automatic backups to keep (1-20, 0 to go back)',
+            ),
+            str(backups.retention(t)),
+        )
+        if text == '0':
+            return
+        try:
+            backups.set_retention(t, int(text) if text.isdecimal() else 0)
+            ui.ok(
+                ui.t(
+                    f'已设为 {text} 个，下次升级后生效。',
+                    f'Set to {text}; applied after the next upgrade.',
+                )
+            )
+        except (common.InstallError, OSError) as exc:
+            ui.error(messages.text(exc, ui.lang))
+        ui.pause()
+
+    def clean(self):
+        ui, t = self.ui, self.target
+        while True:
+            found = self.listed(ui.t('清理历史备份', 'Clean Historical Backups'), False)
+            if not found:
+                return
+            for backup_id, reason in backups.protected(t, found).items():
+                index = next(i for i, e in enumerate(found, 1) if e['id'] == backup_id)
+                ui.write(
+                    ui.t(f'第 {index} 个受保护：', f'Number {index} is protected: ')
+                    + messages.text(reason, ui.lang)
+                )
+            choice = ui.ask(
+                ui.t(
+                    '输入要删除的编号，用逗号分隔；a 清理超出保留数量的自动备份与失败副本',
+                    'Numbers to delete, separated by commas; a for automatic backups beyond the retention and failed copies',
+                )
+            )
+            if choice == '0':
+                return
+            args = t.base('clean-backups')
+            if choice.lower() != 'a':
+                parts = [p.strip() for p in choice.replace('，', ',').split(',')]
+                if not all(p.isdecimal() and 1 <= int(p) <= len(found) for p in parts):
+                    ui.invalid()
+                    continue
+                for part in dict.fromkeys(parts):
+                    args += ['--backup', found[int(part) - 1]['id']]
+            self.run(args, ui.t('清理历史备份', 'Clean Historical Backups'))
+            ui.pause()
+            return
+
+    # Uninstallation --------------------------------------------------------------
+
+    def uninstall(self, state):
+        """True when a complete uninstall removed the deployment from the menu."""
+        ui, t = self.ui, self.target
+        while True:
+            choice = ui.menu(
+                ui.t('卸载', 'Uninstallation'),
+                [
+                    (
+                        '1',
+                        ui.t(
+                            '标准卸载（保留扩展数据）',
+                            'Standard Uninstallation (Preserve Extension Data)',
+                        ),
+                    ),
+                    (
+                        '2',
+                        ui.t(
+                            '完全卸载（删除扩展数据）',
+                            'Complete Uninstallation (Remove Extension Data)',
+                        ),
+                    ),
+                    ('0', ui.t('返回', 'Back')),
+                ],
+            )
+            if choice == '0':
+                return False
+            if not t.installed() or (choice == '1' and not t.registered()):
+                ui.warn(
+                    ui.t(
+                        '此部署没有安装 CAPTCHA Plus。'
+                        + ('仍保留的扩展数据可用“完全卸载”删除。' if t.installed() else ''),
+                        'CAPTCHA Plus is not installed in this deployment.'
+                        + (
+                            ' The extension data that was kept can be removed with the complete uninstallation.'
+                            if t.installed()
+                            else ''
+                        ),
+                    )
+                )
+                ui.pause()
+                continue
+            if choice == '1':
+                self.run(t.base('uninstall'), ui.t('标准卸载', 'Standard Uninstallation'))
+                ui.pause()
+                return False
+            self.run([*t.base('uninstall'), '--purge'], ui.t('完全卸载', 'Complete Uninstallation'))
+            ui.pause()
+            # The files this menu runs from may be gone now.
+            return not t.installed()
+
+    # Language ----------------------------------------------------------------------
+
+    def language(self):
+        ui = self.ui
+        choice = ui.menu(
+            ui.t('语言设置', 'Language Settings'),
+            [('1', '简体中文'), ('2', 'English'), ('0', ui.t('返回', 'Back'))],
+        )
+        if choice != '0':
+            set_language(ui, {'1': 'zh', '2': 'en'}[choice])
+            ui.ok(ui.t('语言已设为简体中文。', 'The language is now English.'))
+
+
+def own_version():
+    """The release this menu belongs to."""
+    return 'v' + deploy.version(common.ROOT)
+
+
+def install_steps(kind, base, chosen, current=None):
+    """The install.sh runs for a component selection: always exactly one, with
+    one plan that holds every permission. kind and current are kept for
+    callers; each permission has its own option and implies no other."""
+    return [list(base) + components.flags([c for c in COMPONENTS if chosen[c]])]
+
+
+def show_limits(ui, target):
+    """The protection's own status file, read-only. False when there is none."""
+    try:
+        data = limits_status.read(target)
+    except READ_ERRORS:
+        data = None
+    if not isinstance(data, dict):
         ui.warn(
             ui.t(
-                '将注销 CAPTCHA Plus、移除在线更新服务并撤销反向代理修复；Electerm 数据与扩展安全数据库保留。',
-                'This unregisters CAPTCHA Plus, removes online update and revokes proxy repair; Electerm data and the security database are kept.',
+                '没有状态文件：服务未运行、尚未写入（每 30 秒一次）或未启用管理模式。',
+                'No status file: the service is not running, has not written it yet (every 30 seconds), or is not in managed mode.',
             )
         )
-        if ui.ask(ui.t('输入 UNINSTALL 确认', 'Type UNINSTALL to confirm'), '') != 'UNINSTALL':
-            ui.write(ui.t('已取消。', 'Cancelled.'))
-            return
-        self.run(t.base('uninstall'), ui.t('卸载', 'Uninstall'))
-        ui.pause()
+        return False
+    limits_status.render(ui, data)
+    ui.write(
+        '  '
+        + ui.t(
+            '限制请在安全控制台的“限流与资源保护”页面修改。',
+            'Change the limits on the console page Rate Limiting & Resource Protection.',
+        )
+    )
+    return True
+
+
+MISSING_LOG = {
+    'installer': ('还没有安装器操作日志。', 'There are no installer operation logs yet.'),
+    'service': (
+        '此部署没有可以读取的服务日志。',
+        'This deployment has no service log that can be read.',
+    ),
+    'agent': (
+        '此部署没有宿主代理或任务服务。',
+        'This deployment has no host agent or task service.',
+    ),
+    'update': (
+        '没有在线更新日志：没有宿主代理或任务服务。',
+        'No online update logs: there is no host agent or task service.',
+    ),
+    'repair': ('还没有 Nginx 修复日志。', 'There are no Nginx repair logs yet.'),
+    'tianai': (
+        '此部署没有可以读取的服务日志。',
+        'This deployment has no service log that can be read.',
+    ),
+}
+
+
+def show_log(ui, target, source, lines, follow):
+    """One log, redacted line by line. False when there is nothing to show."""
+    found = None
+    try:
+        found = logs.source(target, source, lines, follow)
+        if found is None:
+            ui.warn(ui.t(*MISSING_LOG[source]))
+            return False
+        cmd, keep = found
+        ui.write(RULE)
+        if follow:
+            ui.write(ui.t('正在跟踪，按 Ctrl+C 返回。', 'Following; press Ctrl+C to go back.'))
+
+        def write(line):
+            ui.tty.write(line if line.endswith('\n') else line + '\n')
+            ui.tty.flush()
+
+        shown, code = logs.view(write, cmd, keep, lines, follow)
+    except READ_ERRORS as exc:
+        ui.error(messages.explain(exc, ui.lang))
+        return False
+    ui.write(RULE)
+    if code and not shown:
+        ui.warn(
+            ui.t('无法读取日志（可能需要 root）。', 'The log could not be read (it may need root).')
+        )
+        return False
+    if not shown and not follow:
+        ui.write(ui.t('没有相关的日志内容。', 'The log has no matching lines.'))
+    return True
 
 
 def deployment_facts(target):
@@ -825,238 +1184,9 @@ def deployment_label(ui, kind, path, unit=None, service=None):
     return overview.label(ui, item) if item else plain
 
 
-def deployment_details(ui, target):
-    """Compose project and service or unit, container, backend and domains."""
-    item = deployment_facts(target)
-    if not item:
-        return []
-    return [
-        line
-        for key, line in overview.rows(ui, item)
-        if key in ('compose', 'container', 'unit', 'backend', 'domains')
-    ]
-
-
 def registered_targets():
     """(kind, path, unit, service) of the deployments the installer recorded."""
     return [(e['kind'], Path(e['path']), e['unit'], e['service']) for e in command.load()]
-
-
-def agent_unit(t):
-    if t.kind == 'docker' and t.service:
-        names = [
-            provision_updater.docker_agent_name(t.path.resolve(), t.service),
-            provision_updater.unit_name('docker', t.path.resolve(), t.service),
-        ]
-    elif t.kind == 'source' and t.unit:
-        names = [provision_updater.unit_name('source', t.path, t.unit)]
-    else:
-        names = []
-    return next((n for n in names if (Path('/etc/systemd/system') / n).exists()), None)
-
-
-def log_command(t, source, lines, follow):
-    """The read-only command that shows a log: installer, service or agent; None if absent."""
-    lines = str(lines)
-    if source == 'installer':
-        logs = sorted((STATE / 'logs').glob('*.log')) if (STATE / 'logs').is_dir() else []
-        if not logs:
-            return None
-        return ['tail', '-n', lines] + (['-f'] if follow else []) + [str(logs[-1])]
-    if source == 'service':
-        if t.kind == 'docker':
-            return t.compose_cmd() + ['logs', '--tail', lines] + (['-f'] if follow else [])
-        return [
-            'journalctl',
-            '-u',
-            t.unit or 'electerm-web.service',
-            '-n',
-            lines,
-            '--no-pager',
-        ] + (['-f'] if follow else [])
-    unit = agent_unit(t)
-    if not unit:
-        return None
-    return ['journalctl', '-u', unit, '-n', lines, '--no-pager'] + (['-f'] if follow else [])
-
-
-def install_steps(kind, base, chosen, current):
-    """The install.sh runs for a component selection: [install or upgrade(, authorize)].
-
-    Source hosts: web proxy repair needs the online update worker, and is left
-    out with --no-web-repair. Docker: online update is the host agent's update
-    capability; Nginx management is authorized in a second run (its own plan).
-    Unchecking never removes anything.
-    """
-    args = list(base)
-    if chosen['tianai']:
-        args.append('--tianai')
-    if chosen['online_update'] or (kind == 'source' and chosen['nginx']):
-        args.append('--online-update')
-    if kind == 'source' and not chosen['nginx']:
-        args.append('--no-web-repair')
-    steps = [args]
-    if kind == 'docker' and chosen['nginx'] and not current['nginx']:
-        steps.append([base[0], 'authorize-repair', *base[2:]])
-    return steps
-
-
-def security_check(t, ui):
-    """Read-only checks of the sign-in protection; never prints secret values."""
-    out = []
-    env = {}
-    if t.kind == 'docker' and t.service:
-        try:
-            ids = common.run(*t.compose_cmd(), 'ps', '-q', t.service, capture=True).split()
-            info = docker_host.inspect(ids[0]) if ids else {}
-            env = docker_host.container_env(info) if info else {}
-            if info:
-                home = t.path.parent / ('.captcha-plus-' + t.service)
-                with contextlib.suppress(OSError, ValueError, common.InstallError):
-                    trust = docker_host.parse_trust((home / 'host' / 'proxy-trust.env').read_text())
-                    env = {**trust, **env}
-                state, _ = compose_registration.status(t.path, home)
-                out.append(
-                    {
-                        'registered': (
-                            'ok',
-                            ui.t(
-                                'CAPTCHA Plus 已写入 Compose 文件：重建后仍会加载。',
-                                'CAPTCHA Plus is in the Compose file: recreations keep it.',
-                            ),
-                        ),
-                        'absent': (
-                            'error',
-                            ui.t(
-                                'Compose 文件中没有 CAPTCHA Plus：按它重建的容器不会加载。',
-                                'CAPTCHA Plus is not in the Compose file: containers recreated from it run without it.',
-                            ),
-                        ),
-                    }.get(
-                        state,
-                        (
-                            'warn',
-                            ui.t(
-                                'Compose 文件中 CAPTCHA Plus 的行被修改过。',
-                                'The CAPTCHA Plus lines in the Compose file were edited.',
-                            ),
-                        ),
-                    )
-                )
-                if docker_host.registration(info, home) == 'extension':
-                    out.append(
-                        (
-                            'ok',
-                            ui.t('容器已加载 CAPTCHA Plus。', 'The container loads CAPTCHA Plus.'),
-                        )
-                    )
-                else:
-                    out.append(
-                        (
-                            'error',
-                            ui.t(
-                                '容器未加载 CAPTCHA Plus：登录只受密码保护。',
-                                'The container does not load CAPTCHA Plus: password-only sign-in.',
-                            ),
-                        )
-                    )
-                with contextlib.suppress(common.InstallError):
-                    docker_host.published_port(info, int(env.get('PORT') or 5577))
-                    out.append(
-                        ('ok', ui.t('只在 127.0.0.1 发布端口。', 'Published on 127.0.0.1 only.'))
-                    )
-                if not any(level == 'ok' and '127.0.0.1' in text for level, text in out):
-                    out.append(
-                        (
-                            'warn',
-                            ui.t(
-                                '端口没有只发布在 127.0.0.1：访客可能绕过 Nginx。',
-                                'The port is not published on 127.0.0.1 only: visitors may bypass Nginx.',
-                            ),
-                        )
-                    )
-        except (common.InstallError, OSError, ValueError, IndexError, subprocess.SubprocessError):
-            out.append(
-                (
-                    'warn',
-                    ui.t(
-                        '无法读取容器（需要 root 或 docker 组）。',
-                        'Cannot inspect the container (needs root or the docker group).',
-                    ),
-                )
-            )
-    elif t.kind == 'source':
-        with contextlib.suppress(OSError, ValueError):
-            from proxy_repair import env_file
-
-            env = env_file.parse_env((t.path / '.env').read_text())
-        if t.unit:
-            with contextlib.suppress(OSError, common.InstallError):
-                guarded = persistence.state(t.unit, t.path, t.destination) == 'current'
-                out.append(
-                    (
-                        'ok' if guarded else 'warn',
-                        ui.t(
-                            '启动检查已安装：每次启动前恢复注册，没有 CAPTCHA Plus 不会启动。',
-                            'Startup guard installed: every start restores the registration and needs CAPTCHA Plus.',
-                        )
-                        if guarded
-                        else ui.t(
-                            '没有启动检查：请在终端运行一次安装 / 升级。',
-                            'No startup guard: run Install / Upgrade once in a terminal.',
-                        ),
-                    )
-                )
-    if env:
-        auth = env.get('ENABLE_AUTH') in ('1', 'true')
-        out.append(
-            (
-                'ok' if auth else 'error',
-                ui.t('ENABLE_AUTH 已开启。', 'ENABLE_AUTH is on.')
-                if auth
-                else ui.t('ENABLE_AUTH 未开启。', 'ENABLE_AUTH is off.'),
-            )
-        )
-        source = env.get('PLUS_LOGIN_IP_SOURCE', 'disabled') or 'disabled'
-        token = bool(env.get('PLUS_TRUSTED_PROXY_TOKEN'))
-        proxies = [p for p in (env.get('PLUS_TRUSTED_PROXY_IPS') or '').split(',') if p]
-        if source == 'trusted-proxy':
-            out.append(
-                (
-                    'ok' if token else 'warn',
-                    ui.t('可信代理带私有令牌。', 'The trusted proxy carries a private token.')
-                    if token
-                    else ui.t(
-                        '可信代理没有私有令牌：本机任何进程都可伪造来源 IP。',
-                        'The trusted proxy has no private token: any local process can forge the client IP.',
-                    ),
-                )
-            )
-            if any('/' in p for p in proxies):
-                out.append(
-                    ('error', ui.t('可信代理不能是网段。', 'Trusted proxies must not be networks.'))
-                )
-        elif source == 'direct':
-            out.append(
-                (
-                    'ok',
-                    ui.t(
-                        '直连模式：本机/网关地址不会被当作访客。',
-                        'Direct mode: loopback or gateway peers are never taken for visitors.',
-                    ),
-                )
-            )
-        else:
-            out.append(
-                (
-                    'ok',
-                    ui.t(
-                        '未启用可信 IP 来源：所有访客都需要验证码。',
-                        'No trusted IP source: every visitor gets the CAPTCHA.',
-                    ),
-                )
-            )
-    return out
 
 
 def load_config():
@@ -1071,13 +1201,20 @@ def save_config(data):
     (CONFIG / 'menu.json').write_text(json.dumps(data))
 
 
+def set_language(ui, lang):
+    """Use a language from now on, here and in everything the menu starts."""
+    save_config({**load_config(), 'lang': lang})
+    ui.lang = lang
+    os.environ['CAPTCHA_PLUS_LANG'] = lang
+
+
 def choose_language(ui, force=False):
     config = load_config()
     if not force and config.get('lang') in ('zh', 'en'):
         return config['lang']
     ui.write('')
-    ui.write('  1. 中文')
-    ui.write('  2. English')
+    ui.write('1. 简体中文')
+    ui.write('2. English')
     ui.tty.write('语言 / Language [1]: ')
     ui.tty.flush()
     answer = ui.tty.readline().strip()
@@ -1097,6 +1234,7 @@ def main(argv=None, target=None):
     parser.add_argument('--debug', action='store_true', help='show full error details')
     options = parser.parse_args(argv)
     options.deployment = target
+    ui = None
     try:
         with open('/dev/tty', encoding='utf-8') as reader, open(
             '/dev/tty', 'w', encoding='utf-8', buffering=1
@@ -1114,23 +1252,34 @@ def main(argv=None, target=None):
                 and writer.isatty()
             )
             ui = UI(Terminal(), 'zh', color)
-            if options.lang:
-                save_config({**load_config(), 'lang': options.lang})
-            ui.lang = options.lang or choose_language(ui)
-            Menu(ui, options).main()
+            set_language(ui, options.lang or choose_language(ui))
+            try:
+                Menu(ui, options).main()
+            except KeyboardInterrupt:
+                ui.write('')
+                ui.write(ui.t('已退出。', 'Exited.'))
+            except EOFError:
+                ui.write('')
+                ui.write(ui.t('输入已关闭，已退出。', 'Input closed; exited.'))
     except (EOFError, KeyboardInterrupt):
         print()
         return 0
     except OSError as exc:
         print(
-            'Installer menu needs a terminal ('
-            + str(exc)
-            + '). For unattended use run install.sh with explicit arguments, e.g. install.sh docker upgrade --compose-file FILE --yes',
+            messages.text(
+                'Installer menu needs a terminal ('
+                + str(exc)
+                + '). For unattended use run install.sh with explicit arguments, e.g. install.sh docker upgrade --compose-file FILE --yes'
+            ),
             file=sys.stderr,
         )
         return 1
-    except (common.InstallError, subprocess.CalledProcessError, ValueError) as exc:
-        print('Installer menu:', exc, file=sys.stderr)
+    except (common.InstallError, subprocess.SubprocessError, ValueError) as exc:
+        print(
+            (ui.t('安装菜单：', 'Installer menu: ') if ui else 'Installer menu: ')
+            + messages.explain(exc),
+            file=sys.stderr,
+        )
         return 1
     return 0
 

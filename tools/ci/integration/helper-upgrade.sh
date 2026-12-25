@@ -52,7 +52,7 @@ pass 'helper and rule unchanged; console asks for re-authorization'
 step 'Terminal upgrade asks once and replaces helper and rule'
 log=$(with_tty y bash "$EXT_SRC/install.sh" source upgrade --host "$HOST_DIR" --systemd electerm-web.service --online-update 2>&1) || { echo "$log"; fail 'terminal upgrade failed'; }
 grep -q 'Web proxy repair: helper upgraded' <<<"$log" || { echo "$log"; fail 'helper not upgraded'; }
-grep -q "replaced with this release's files; still only these fixed operations" <<<"$log" || { echo "$log"; fail 'helper upgrade not in the plan'; }
+grep -qE "replaced with this release's files; still only (these|the) fixed operations" <<<"$log" || { echo "$log"; fail 'helper upgrade not in the plan'; }
 expect_confirmations 1 "$log" 'terminal upgrade from v0.6.7'
 [ "$(digest "$helper")" = "$(digest "$EXT_SRC/scripts/proxy-root.py")" ] || fail 'helper not replaced'
 [ "$(digest "$dir/proxy_config.py")" = "$(digest "$EXT_SRC/scripts/proxy_config.py")" ] || fail 'helper module not replaced'

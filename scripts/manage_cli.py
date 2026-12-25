@@ -4,9 +4,9 @@
 The installer writes a launcher that runs this file from an installed copy of
 the extension (scripts/manager/command.py). Without arguments it opens the
 interactive menu (scripts/tui.py); the subcommands below reuse the menu and
-install.py, so every change keeps install.py's single plan and confirmation.
-Read-only commands (help, version, status, doctor, limits, logs, config
-without arguments) change nothing. Nothing is installed when the command starts.
+install.py, so every change keeps install.py's single plan, confirmation and
+verified result. Read-only commands (help, version, status, doctor, limits,
+logs, config without arguments) change nothing. Nothing is installed when the command starts.
 """
 
 import argparse
@@ -21,8 +21,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import quick_install as detect  # noqa: E402
 import tui  # noqa: E402
-from manager import command, common, limits_status, release  # noqa: E402
-from manager.redaction import redact  # noqa: E402
+from manager import command, common, health, logs, messages, release  # noqa: E402
 
 COMMANDS = (
     'menu',
@@ -47,14 +46,15 @@ HELP = {
   help              显示本帮助
   version           显示命令与已安装扩展的版本
   status            部署、扩展版本、服务状态与组件（只读）
-  doctor            健康检查、环境与认证安全检查（只读）
+  doctor            全面健康与安全检查（只读）
   limits [status]   限流与资源保护状态：限制、用量与拒绝统计（只读）
-  logs [来源]       查看日志：service（默认）、installer、agent；-n 行数，-f 持续跟踪
+  logs [来源]       查看日志（已脱敏）：service（默认）、installer、agent、update、
+                    repair、tianai；-n 行数，-f 持续跟踪
   config            显示配置；config language zh|en 设置语言
   update [版本]     升级到最新（或指定）正式版本（显示计划并确认）
   repair            重新安装当前版本并重新注册（显示计划并确认）
   restart           重启 Electerm Web 服务（确认后执行）
-  uninstall         注销 CAPTCHA Plus（显示计划并确认）
+  uninstall         标准卸载，保留扩展数据（显示计划并输入 UNINSTALL 确认）
 
 选项：
   --deployment N|路径   有多个部署时选择其一（编号见 status）
@@ -71,14 +71,15 @@ update 与 repair 需要访问 GitHub 下载正式版本；其他命令可离线
   help              show this help
   version           versions of the command and of each installed extension
   status            deployments, extension versions, service state, components (read-only)
-  doctor            health check, environment and authentication security check (read-only)
+  doctor            comprehensive health and security check (read-only)
   limits [status]   rate limiting and resource protection: limits, use and rejections (read-only)
-  logs [source]     show logs: service (default), installer, agent; -n lines, -f follow
+  logs [source]     show logs (redacted): service (default), installer, agent, update,
+                    repair, tianai; -n lines, -f follow
   config            show the configuration; config language zh|en sets the language
   update [version]  upgrade to the latest (or the given) release (plan and confirmation)
   repair            reinstall the installed release and register it again (plan and confirmation)
   restart           restart the Electerm Web service (after confirmation)
-  uninstall         unregister CAPTCHA Plus (plan and confirmation)
+  uninstall         standard uninstall, keeps the extension data (plan, confirmed by typing UNINSTALL)
 
 Options:
   --deployment N|PATH   choose one of several deployments (numbers as in status)
@@ -185,39 +186,6 @@ def describe(ui, item):
     )
 
 
-def confirm(ui, question, yes):
-    if yes:
-        return True
-    if not sys.stdin.isatty():
-        ui.error(
-            ui.t(
-                '需要确认；在终端中运行，或加 --yes。',
-                'Confirmation needed: run it in a terminal, or add --yes.',
-            )
-        )
-        return False
-    return ui.ask(question + ' (y/N)', '').strip().lower() == 'y'
-
-
-def stream(ui, cmd):
-    """Run a read-only command; its output is redacted line by line."""
-    try:
-        process = subprocess.Popen(
-            common.root_command(cmd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
-        )
-    except OSError as exc:
-        ui.error(str(exc))
-        return 1
-    try:
-        for line in process.stdout:
-            ui.tty.write(redact(line))
-            ui.tty.flush()
-        return process.wait()
-    except KeyboardInterrupt:
-        process.terminate()
-        return 0
-
-
 def cmd_version(ui, items, options):
     ui.write(f'electerm-captcha (Electerm Web CAPTCHA Plus) v{version_of(common.ROOT) or "?"}')
     for i, item in enumerate(items, 1):
@@ -259,13 +227,9 @@ def cmd_doctor(ui, items, options):
     item = pick(ui, items, options.deployment, False)
     if item is None:
         return 1
-    target = target_of(item)
-    ui.title(ui.t('健康检查', 'Health check'))
-    code = stream(ui, ['bash', str(common.ROOT / 'install.sh'), *target.base('status')])
-    menu = tui.Menu(ui, options)
-    menu.target = target
-    menu.diagnostics()
-    return 0 if code == 0 else 1
+    # As before v0.14.2: 0 when the check was carried out; its findings are the output.
+    health.show(ui, target_of(item))
+    return 0
 
 
 def cmd_limits(ui, items, options):
@@ -276,27 +240,7 @@ def cmd_limits(ui, items, options):
     if item is None:
         return 1
     ui.title(ui.t('限流与资源保护', 'Rate limiting & resource protection'))
-    try:
-        status = limits_status.read(target_of(item))
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        status = None
-    if not isinstance(status, dict):
-        ui.warn(
-            ui.t(
-                '没有状态文件：服务未运行、尚未写入（每 30 秒一次）或未启用管理模式。',
-                'No status file: the service is not running, has not written it yet (every 30 seconds), or is not in managed mode.',
-            )
-        )
-        return 1
-    limits_status.render(ui, status)
-    ui.write(
-        '  '
-        + ui.t(
-            '限制请在后台“限流与资源保护”页面修改。',
-            'Change the limits on the console page Rate Limiting & Resource Protection.',
-        )
-    )
-    return 0
+    return 0 if tui.show_limits(ui, target_of(item)) else 1
 
 
 def cmd_logs(ui, items, options):
@@ -304,23 +248,10 @@ def cmd_logs(ui, items, options):
     if item is None:
         return 1
     source = options.arg or 'service'
-    if source not in ('service', 'installer', 'agent'):
-        ui.error(
-            ui.t(
-                '日志来源：service、installer 或 agent。',
-                'Log source: service, installer or agent.',
-            )
-        )
+    if source not in logs.SOURCES:
+        ui.error(ui.t('日志来源：', 'Log source: ') + ', '.join(logs.SOURCES))
         return 2
-    cmd = tui.log_command(target_of(item), source, options.lines, options.follow)
-    if cmd is None:
-        ui.warn(
-            ui.t('还没有操作日志。', 'No operation logs yet.')
-            if source == 'installer'
-            else ui.t('没有宿主代理服务。', 'No host agent service.')
-        )
-        return 1
-    return 0 if stream(ui, cmd) == 0 else 1
+    return 0 if tui.show_log(ui, target_of(item), source, options.lines, options.follow) else 1
 
 
 def cmd_config(ui, items, options):
@@ -372,9 +303,8 @@ def installer_run(ui, options, target, args, title, tag):
 
 
 def upgrade_args(target, tag):
-    current = target.components()
-    steps = tui.install_steps(target.kind, target.base('upgrade'), current, current)
-    return steps[0] + ['--version', tag]
+    """An upgrade keeps components and permissions by itself: no options needed."""
+    return [*target.base('upgrade'), '--version', tag]
 
 
 def cmd_update(ui, items, options):
@@ -394,7 +324,7 @@ def cmd_update(ui, items, options):
     try:
         tag = options.arg or release.latest_tag()
     except common.InstallError as exc:
-        ui.error(str(exc))
+        ui.error(messages.explain(exc, ui.lang))
         return 1
     if not release.TAG.fullmatch(tag):
         ui.error(
@@ -436,20 +366,15 @@ def cmd_repair(ui, items, options):
 
 
 def cmd_restart(ui, items, options):
+    """install.py's restart: one plan, then CAPTCHA Plus must load again."""
     item = pick(ui, items, options.deployment, True)
     if item is None:
         return 1
     target = target_of(item)
-    if target.kind == 'docker':
-        if not target.service:
-            ui.error(
-                ui.t('无法确定 Electerm Web 服务。', 'Cannot determine the Electerm Web service.')
-            )
-            return 1
-        cmd = target.compose_cmd() + ['restart', target.service]
-    elif target.unit:
-        cmd = ['sudo', 'systemctl', 'restart', target.unit]
-    else:
+    if target.kind == 'docker' and not target.service:
+        ui.error(ui.t('无法确定 Electerm Web 服务。', 'Cannot determine the Electerm Web service.'))
+        return 1
+    if target.kind == 'source' and not target.unit:
         ui.error(
             ui.t(
                 '此部署没有 systemd 服务；请用原来的方式重启。',
@@ -457,25 +382,17 @@ def cmd_restart(ui, items, options):
             )
         )
         return 1
-    ui.title(ui.t('执行计划：重启', 'Execution plan: restart'))
-    ui.write('  - ' + describe(ui, item))
-    ui.write('  - ' + ' '.join(common.root_command(cmd)))
-    ui.write(
-        '  - '
-        + ui.t(
-            '重启期间无法登录；设置与数据不变。',
-            'Sign-in is unavailable during the restart; settings and data are unchanged.',
+    if not options.yes and not sys.stdin.isatty():
+        ui.error(
+            ui.t(
+                '需要确认；在终端中运行，或加 --yes。',
+                'Confirmation needed: run it in a terminal, or add --yes.',
+            )
         )
-    )
-    if not confirm(ui, ui.t('执行？', 'Proceed?'), options.yes):
-        ui.write(ui.t('已取消。', 'Cancelled.'))
         return 1
-    result = subprocess.run(common.root_command(cmd))
-    if result.returncode == 0:
-        ui.ok(ui.t('已重启。', 'Restarted.'))
-        return 0
-    ui.error(ui.t('重启失败，退出码 ', 'Restart failed, exit ') + str(result.returncode))
-    return 1
+    return installer_run(
+        ui, options, target, target.base('restart'), ui.t('重启服务', 'Restart'), None
+    )
 
 
 def cmd_uninstall(ui, items, options):
@@ -519,6 +436,8 @@ def main(argv=None):
     if options.help or options.command in ('-h', '--help'):
         options.command = 'help'
     ui = tui.UI(Console(), language(options.lang), False)
+    # The installer's own texts (manager/lang.py) in the same language.
+    os.environ['CAPTCHA_PLUS_LANG'] = ui.lang
     if options.command not in COMMANDS:
         ui.error(ui.t('未知命令：', 'Unknown command: ') + options.command)
         ui.write(HELP[ui.lang])
@@ -554,7 +473,7 @@ def main(argv=None):
         ui.write('')
         return 1
     except (common.InstallError, OSError, subprocess.SubprocessError, ValueError) as exc:
-        ui.error(str(exc))
+        ui.error(messages.explain(exc, ui.lang))
         return 1
 
 

@@ -32,7 +32,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import common, standalone
+from . import common, lang, standalone
 
 DATA = '/home/electerm/data'
 SETTINGS = DATA + '/captcha-plus'
@@ -470,21 +470,22 @@ def verify_created(info, compose, home):
     identity = compose_identity(info)
     common.require(
         ownership(info, compose) == 'own',
-        '容器不是由 '
-        + str(compose)
-        + ' 创建的 / The container was created from '
-        + (', '.join(identity['configFiles']) or 'an unknown Compose file')
-        + ', not from '
-        + str(compose)
-        + '. Another Compose project or a copy of this deployment manages the same container; '
-        'remove the one that is no longer used.',
+        lang.t(
+            f'容器不是由 {compose} 创建的，而是由 '
+            + ('、'.join(identity['configFiles']) or '未知的 Compose 文件')
+            + ' 创建。另一个 Compose 项目或此部署的副本在管理同一容器；请移除不再使用的那一个。',
+            'The container was created from '
+            + (', '.join(identity['configFiles']) or 'an unknown Compose file')
+            + f', not from {compose}. Another Compose project or a copy of this deployment '
+            'manages the same container; remove the one that is no longer used.',
+        ),
     )
     state = registration(info, home)
     common.require(
         state == 'extension',
-        '容器缺少 CAPTCHA Plus 挂载 / The container lacks CAPTCHA Plus mounts ('
-        + state
-        + '). Docker mounted: '
+        lang.t('容器缺少 CAPTCHA Plus 挂载', 'The container lacks CAPTCHA Plus mounts')
+        + f' ({state}). '
+        + lang.t('Docker 实际挂载：', 'Docker mounted: ')
         + (
             ', '.join(m['source'] + ' -> ' + m['destination'] for m in bind_mounts(info))
             or 'nothing'

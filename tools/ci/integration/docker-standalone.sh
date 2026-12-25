@@ -10,7 +10,8 @@
 #   rerun     the administrator runs the container again (another image and
 #             setting) without CAPTCHA Plus: never served with the password
 #             alone, adopted as it now is
-#   recover   a recreation interrupted halfway is undone
+#   recover   a recreation interrupted halfway is undone; backup, restore
+#             and restart keep the container as it is
 #   remove    revoke and uninstall give the container back as it was
 set -euo pipefail
 . /it/lib.sh
@@ -98,6 +99,7 @@ NGINX
 cp "/www/server/panel/vhost/nginx/$domain.conf" "$WORK/site.before"
 nginx -t >/dev/null 2>&1 && systemctl reload nginx.service
 probe=(-k --resolve "$domain:443:127.0.0.1" --interface 127.0.0.2)
+wait_site "https://$domain/" "${probe[@]}"
 expect_status 404 "https://$domain/captcha-settings/proxy-check" "${probe[@]}"
 install authorize-repair >"$WORK/auth.log" 2>&1 || { cat "$WORK/auth.log"; fail 'authorize failed'; }
 sleep 6
@@ -122,7 +124,7 @@ git -C /src show v0.14.0:scripts/proxy_config.py >"$WORK/config.old" && cat "$WO
 install authorize-repair >"$WORK/again.log" 2>&1 || { cat "$WORK/again.log"; fail 'authorizing a repaired deployment again failed'; }
 cmp -s "$helper" /src/scripts/proxy-root.py && cmp -s "${helper%/*}/proxy_config.py" /src/scripts/proxy_config.py || fail 'the helper was not upgraded'
 install repair-ip >"$WORK/again.log" 2>&1 || { cat "$WORK/again.log"; fail 'terminal repair of a repaired deployment failed'; }
-grep -q "Verified over HTTPS.*$domain" "$WORK/again.log" || { cat "$WORK/again.log"; fail 'no end-to-end result'; }
+grep -q "$domain: .*Verified over HTTPS" "$WORK/again.log" || { cat "$WORK/again.log"; fail 'no end-to-end result'; }
 expect_status 204 "https://$domain/captcha-settings/proxy-check" "${probe[@]}"
 pass 'helper upgraded in place; repaired and verified again from the terminal'
 
@@ -172,6 +174,19 @@ wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
 grep -q CI_SETTING=new <<<"$(docker inspect --format '{{json .Config.Env}}' "$name")" || fail 'recovered the wrong container'
 [ -z "$(docker ps -aq --filter "name=captcha-plus-previous")" ] || fail 'the previous container was left behind'
 pass 'the container that was in use is back, upgraded'
+
+step 'Backup, restore and restart of a standalone container'
+key() { docker exec "$name" sha256sum /home/electerm/data/captcha-plus/settings.key; }
+before=$(key)
+install backup >"$WORK/backup.log" 2>&1 || { cat "$WORK/backup.log"; fail 'backup failed'; }
+saved=$(sed -n 's/.*Backup ID: //p' "$WORK/backup.log")
+install restore --backup "$saved" >"$WORK/restore.log" 2>&1 || { cat "$WORK/restore.log"; fail 'restore failed'; }
+install restart >"$WORK/restart.log" 2>&1 || { cat "$WORK/restart.log"; fail 'restart failed'; }
+wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
+[ "$(key)" = "$before" ] || fail 'the settings key changed'
+grep -q CI_SETTING=new <<<"$(docker inspect --format '{{json .Config.Env}}' "$name")" || fail 'the container lost a setting'
+expect_status 204 "https://$domain/captcha-settings/proxy-check" "${probe[@]}"
+pass 'restored and restarted as it was, proxy trust included'
 
 step 'Revoke and uninstall give the container back'
 install revoke-repair >"$WORK/revoke.log" 2>&1 || { cat "$WORK/revoke.log"; fail 'revoke failed'; }

@@ -7,7 +7,7 @@
 面向自托管 Electerm Web 的部署管理员，
 在保留官方终端与登录界面的同时，按需增加验证码、二次验证和访问防护。
 
-[![Version](https://img.shields.io/badge/version-v0.14.1-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.14.1)
+[![Version](https://img.shields.io/badge/version-v0.14.2-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.14.2)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -77,18 +77,19 @@
 确认信任本项目的 [安装脚本](bootstrap.sh) 后，在服务器终端复制以下一条命令（需要 curl）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.1/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.2/bootstrap.sh | bash
 ```
 
-自动下载固定版本并进入安装菜单：先只读检测常见宿主路径和官方 Compose 项目（唯一匹配时直接选中），显示部署、版本、服务状态与组件。每次更改都先显示一份完整计划，**只确认一次**；确认前不做任何更改：
+自动下载固定版本并进入管理菜单：先只读检测常见宿主路径、官方 Compose 项目与容器（唯一匹配时直接选中），显示部署、版本、服务、组件与授权状态。每次更改都先显示一份完整计划，**只确认一次**；确认前不做任何更改：
 
 | 菜单 | 用途 |
 |:---|:---|
-| 1 安装 / 升级 | 勾选天爱、在线更新、Nginx 反向代理管理（全新安装默认全选），安装或升级 |
-| 2 组件管理 | 单独启用、停用或修复每个组件 |
-| 3 反向代理修复 | 状态、后台一键修复授权（限时、仅一次）、终端修复、撤销 |
-| 4 维护与诊断 | 健康检查、日志、备份与回滚、认证安全检查、语言 |
-| 5 卸载 | 输入 `UNINSTALL` 确认 |
+| 1 安装 / 升级 | 首次安装时一次输入选定组件（直接回车为全部，`13` 为天爱与 Nginx，`5` 为仅核心扩展）；已安装时直接升级，组件与授权保持现状 |
+| 2 组件管理 | 天爱运行时、在线更新、Nginx 反向代理管理（检测与验证、授权网页修复、立即修复、撤销授权、恢复原始配置） |
+| 3 服务维护与诊断 | 全面健康与安全检查、重启、限流状态、日志 |
+| 4 备份与恢复 | 创建与恢复本地备份、回滚到指定正式版本、保留设置、清理 |
+| 5 卸载 | 标准卸载（保留扩展数据）或完全卸载 |
+| 6 语言设置 | 简体中文、English |
 
 安装完成后，随时运行 `electerm-captcha` 打开同一菜单，`electerm-captcha help` 查看 `status`、`doctor`、`logs`、`update`、`repair` 等命令；只读命令可离线使用，不需要 Electerm Web 正在运行，详见 [管理命令](docs/install.zh-CN.md#管理命令-electerm-captcha)。
 
@@ -118,7 +119,7 @@ node scripts/manage-host.js install /opt/electerm-web
 
 登录官方 Electerm Web，打开 **设置 → 登录安全**。独立控制台在新标签页中打开，沿用原宿主会话，不需要第二套账号。旧宿主可直接访问 `/captcha-settings/`；如设定了 `BASE_PATH=/terminal`，访问 `/terminal/captcha-settings/`。
 
-在 **在线更新** 栏目可检查正式发布版本；安装器自动配置独立宿主更新服务；首次缺少停启权限时列入同一份计划，之后可直接网页升级，详见 [安装指南](docs/install.zh-CN.md#在线更新)。本机 Nginx 源码部署（含宝塔/aaPanel 的 init 脚本服务与反向代理文件）时，安装器同时推断 HTTPS 域名与站点，在同一份计划中授权网页端反向代理 IP 修复。v0.6.6 或 v0.6.7 授权过的主机在终端升级一次（确认一次）即可更新特权修复器；`source revoke-repair` 可完整撤销。
+在 **在线更新** 栏目可检查正式发布版本；安装时选择该组件后即可直接网页升级，详见 [安装指南](docs/install.zh-CN.md#在线更新)。网页端反向代理 IP 修复是另一项独立授权：安装器推断 HTTPS 域名与站点，可在同一份安装计划中授权，也可以随时单独授予或撤销，见[反向代理 IP 一键修复](docs/install.zh-CN.md#反向代理-ip-一键修复)。
 
 默认无需先启用验证码即可进入后台。保存配置后立即应用到新登录流程，不必重启宿主；已登录会话保持有效，旧挑战、回执及未完成的二次验证失效。
 
@@ -143,9 +144,9 @@ node scripts/manage-host.js install /opt/electerm-web
 | 配置加密密钥 | `settings.key` |
 | 验证码挑战、回执及限流状态 | 单进程内存 |
 | SSH 书签与终端数据 | 原宿主数据目录，由官方管理 |
-| 旧扩展版本及更新前备份 | 安装目录同级 `*-backup-*` 与 `update-backups`；健康检查通过后默认保留最近 2 个 |
+| 备份 | 宿主私有目录；手动备份只由您删除，自动备份在健康检查通过后默认保留最近 2 个（[说明](docs/install.zh-CN.md#备份与恢复)） |
 
-扩展配置目录默认是 `DB_PATH/captcha-plus`，可通过 `CAPTCHA_SETTINGS_DIR` 指定其他绝对私有路径（宿主进程可写、权限 0700，不得位于静态资源目录）。升级前停机备份整个目录；卸载保留原宿主及扩展数据，但不再提供额外登录保护。配置库与 Plus 独立，不自动迁移。
+扩展配置目录默认是 `DB_PATH/captcha-plus`，可通过 `CAPTCHA_SETTINGS_DIR` 指定其他绝对私有路径（宿主进程可写、权限 0700，不得位于静态资源目录）。升级前会自动备份其中的设置；另请自行备份宿主数据。标准卸载保留原宿主及扩展数据，但不再提供额外登录保护。配置库与 Plus 独立，不自动迁移。
 
 - 常规配置接口不返回密钥原值；查看单个隐藏字段必须重新验证管理员密码，并记录不含原值的审计。30 秒、切换栏目或窗口失焦时自动隐藏，剪贴板不会自动清空。
 - 商业验证码测试在无同源权限的独立沙箱中加载供应商 SDK，后台编辑及保存无需刷新。验证码由服务端核验，不能用测试密钥保护生产服务。
@@ -204,7 +205,7 @@ npm ci --prefix tools/lint && npm run lint
 
 ## 🗺️ 路线图
 
-统一限流与资源保护已在 v0.12.0 发布，见[限流与资源保护](docs/rate-limiting.zh-CN.md)；v0.13.0 是一次质量版本，修复了登录路径上的安全与性能问题并清理了仓库；v0.14.0 加快了验证码加载，并在安装与更新前校验发布签名，见[性能说明](docs/performance.zh-CN.md)与[发布签名](docs/install.zh-CN.md#发布签名)；v0.14.1 修复了反向代理真实 IP 识别、支持 `docker run` 容器，并明确了商业验证码的[登录域名规则](docs/providers.zh-CN.md#登录域名与多域名)。后续计划见[路线图](docs/roadmap.zh-CN.md)。
+统一限流与资源保护已在 v0.12.0 发布，见[限流与资源保护](docs/rate-limiting.zh-CN.md)；v0.13.0 是一次质量版本，修复了登录路径上的安全与性能问题并清理了仓库；v0.14.0 加快了验证码加载，并在安装与更新前校验发布签名，见[性能说明](docs/performance.zh-CN.md)与[发布签名](docs/install.zh-CN.md#发布签名)；v0.14.1 修复了反向代理真实 IP 识别、支持 `docker run` 容器，并明确了商业验证码的[登录域名规则](docs/providers.zh-CN.md#登录域名与多域名)；v0.14.2 重整了管理菜单，使在线更新与 Nginx 修复授权相互独立，并增加了完整的备份、恢复与卸载。后续计划见[路线图](docs/roadmap.zh-CN.md)。
 
 ---
 

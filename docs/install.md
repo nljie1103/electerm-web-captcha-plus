@@ -3,7 +3,7 @@
 For a built Electerm Web with the official login extension API. Linux/macOS with Bash, Python 3, Git and tar are required. Source mode requires Node.js 24+ and npm; Docker mode uses Node inside the official image and requires Docker Engine, a compatible Compose v2+ CLI and Docker permissions. The installer does not install OS packages or elevate the build process. Managing systemd services may request sudo authorization.
 
 ```bash
-git clone --branch v0.14.1 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
+git clone --branch v0.14.2 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
 cd electerm-web-captcha-plus
 ```
 
@@ -14,45 +14,73 @@ Without `--version`, the installer uses its repository's committed HEAD, not unc
 Every install, upgrade, uninstall and repair command runs the same way:
 
 1. **Inspect (read-only).** The installer finds the deployment, the extension version, the systemd service, the Tianai runtime, the online update worker and its permission, the repair helper and its rule, and the Nginx site (standard or BT/aaPanel). Reading root-owned state may ask for your sudo password; that is authentication for inspection, not consent to change anything.
-2. **Show one plan.** One list names what is kept, what existing permissions are reused, what is installed or upgraded, any new permission, any migration, which services restart, and how backup, verification and rollback work. Capabilities that are not available on this host are listed with the reason.
-3. **Confirm once.** `Apply everything above? … (y/N)`: only `y` (or `yes`) applies the plan. Any other answer, closed input or no terminal changes nothing. A plan that changes nothing is shown without a question; `status` never asks.
-4. **Apply, verify, report.** Each step checks that the host still matches the plan it was confirmed for; if anything changed (a different site, helper or service), the run stops before changing more and asks you to run it again. A result list (`== 结果 / Result ==`) ends the run.
+2. **Show one plan.** One list names the target and its versions, what is kept, what existing permissions are reused, what is installed or upgraded, any new permission and its limits, any migration, which services restart, and how backup, verification and rollback work. Capabilities that are not available on this host are listed with the reason.
+3. **Confirm once.** `Apply everything above? … (y/N)`: only `y` (or `yes`) applies the plan. Any other answer, closed input or no terminal changes nothing. A removal asks for the word `UNINSTALL` or `PURGE` instead. A plan that changes nothing is shown without a question; `status` never asks.
+4. **Apply, verify, report.** Each step checks that the host still matches the plan it was confirmed for; if anything changed (a different site, helper or service), the run stops before changing more and asks you to run it again. The run ends by looking at the deployment again and reporting one result: success, partial success (for example the core extension is installed but the Nginx permission failed, with the reason) or failure (the stage, the reason, whether the rollback was verified, the version and the service state found). An installation also reports the sign-in and console addresses, each permission, the management command and the log. Ctrl+C rolls back before it reports, too.
 
 | Command | Confirmations |
 | --- | --- |
-| New source or Docker install, terminal upgrade (including Tianai, online update permission, web repair authorization, helper upgrade, terminal-repair migration) | 1 |
-| `authorize-repair`, `repair-ip`, `revoke-repair`, uninstall | 1 |
-| `status` | 0 |
+| New source or Docker installation, new Docker deployment, terminal upgrade and rollback (including the chosen permissions, a helper upgrade, a terminal-repair migration) | 1 |
+| Granting or withdrawing one permission, repair, restart, restore, cleaning | 1 |
+| Uninstall | 1 (type `UNINSTALL` or `PURGE`) |
+| `status`, `verify-proxy`, `backup` | 0 |
 | Online update from the console | none in the terminal |
 
 Permissions are never granted silently: a new permission appears under *New permissions* in the plan, and existing ones under *Existing permissions reused*. A new stop/start permission is installed just before the installation's own restart, which then proves it, so the host restarts once. If the installation fails, that new permission is removed again.
 
-Advanced options leave a capability out: omit `--online-update` (no online update), add `--no-web-repair` (no web repair), omit `--tianai` (no Tianai on a new install). `--yes` accepts the displayed plan without the question, for administrators scripting the installer; it never applies to online updates, which run without a terminal and change nothing that needs consent.
+### Options for components and permissions
+
+| Option | Does only this |
+| --- | --- |
+| `--tianai` | installs the Tianai runtime |
+| `--online-update` | lets the console update CAPTCHA Plus |
+| `--web-repair` | lets the console repair Nginx with one click; Nginx itself is not changed |
+
+None of them includes another. Since v0.14.2 `--online-update` no longer grants the web repair as well; `--no-web-repair` is still accepted and has no effect. **An upgrade without these options keeps installed components and permissions as they are**: nothing that was not installed is added, nothing that was revoked comes back, and an expired or used repair permission is not renewed.
+
+`--yes` accepts the displayed plan without the question, for administrators scripting the installer; it never applies to online updates, which run without a terminal and change nothing that needs consent.
 
 ## One-command setup
 
 Back up existing host data and keys first. Review and trust [bootstrap.sh](../bootstrap.sh). Run in an interactive terminal with curl, Git, Python 3, Bash and tar:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.1/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.2/bootstrap.sh | bash
 ```
 
-This opens the installer menu. It first detects deployments read-only (one is selected directly; with several you choose; with none you enter a path or create a new Docker deployment), then shows the deployment, the installed version, the service state and the optional components:
+This opens the management menu. It first detects deployments read-only (one is selected directly; with several you choose; with none you enter a path or create a new Docker deployment), then shows the system, the deployment, versions, the state of the service, the extension and the Tianai runtime, both permissions, the real client address and the domains. Opening the menu asks GitHub nothing, wakes no sleeping runtime, restarts nothing and changes nothing.
 
 | Menu | What it does |
 | --- | --- |
-| 1 Install / Upgrade | choose the optional components (Tianai CAPTCHA runtime, online update, Nginx reverse proxy management; all selected on a fresh install, current ones kept on an upgrade; unchecking never removes anything), then the run's single plan and confirmation |
-| 2 Component management | each component on its own: enable, disable or repair |
-| 3 Reverse proxy repair | status, console authorization (expiring, single use), terminal repair, revoke, defense-in-depth advice |
-| 4 Maintenance & diagnostics | health check, logs (installer, Electerm service, host agent; last 50 or 200 lines or follow), backups and rollback to an exact release, advanced diagnostics with an authentication security check, language |
-| 5 Uninstall | type `UNINSTALL`, then the uninstall plan |
+| 1 Install / Upgrade | "Install CAPTCHA Plus" while it is not installed: [choose components](#choosing-components), then install. "Upgrade CAPTCHA Plus" afterwards: straight to the newest stable release, without asking about components |
+| 2 Component Management | the Tianai runtime (install or repair, uninstall), online update (enable or repair, disable and revoke) and [Nginx reverse proxy management](#reverse-proxy-ip-repair) (detect and verify, authorize the console's one-click repair, repair now, revoke the console's permission, restore the original configuration) |
+| 3 Service Maintenance and Diagnostics | comprehensive health and security check, restart, rate limits and resource protection, six kinds of logs |
+| 4 Backup and Recovery | create, view and restore local backups, roll back to an official release, retention, cleaning; see [Backup and recovery](#backup-and-recovery) |
+| 5 Uninstallation | standard (keeps the extension data) or complete (removes it); see [Uninstallation](#uninstallation) |
+| 6 Language Settings | Simplified Chinese, English |
 
-The menu shows one language at a time (chosen on first use and saved; `--lang zh` or `--lang en`), uses colors unless `NO_COLOR` is set or `--no-color` is given, keeps a redacted log of every operation under `~/.local/state/electerm-captcha-plus/logs/`, shows the commands it runs with `--verbose` and full error details with `--debug`, and runs one operation at a time. Every change still goes through the installer's single plan and confirmation. A new deployment binds to localhost by default and stores a generated administrator password in a mode-0600 .env file. Use an HTTPS proxy for remote access. No OS dependency installation is performed.
+`0` goes back in every submenu and exits the main menu. The menu shows one language at a time (chosen on first use and saved; `--lang zh` or `--lang en`), uses colors unless `NO_COLOR` is set or `--no-color` is given, keeps a redacted log of every operation under `~/.local/state/electerm-captcha-plus/logs/`, shows the commands it runs with `--verbose` and full error details with `--debug`, and runs one operation at a time. Security policy (CAPTCHAs, MFA, IP lists, rate limits) is changed in the web security console only.
+
+### Choosing components
+
+A first installation, a new Docker deployment included, takes one answer and goes straight on to its checks and the complete plan:
+
+| Input | Installs |
+| --- | --- |
+| Enter, `4` or `123` | everything (recommended) |
+| `1` | core extension + Tianai runtime |
+| `2` | core extension + online update permission |
+| `3` | core extension + Nginx repair permission |
+| `12`, `13`, `23` | core extension + those two components |
+| `5` | core extension only |
+| `0` | back, nothing is installed |
+
+Installing Tianai does not make it a required sign-in CAPTCHA, and authorizing the Nginx repair does not change Nginx. Without a suitable HTTPS site the plan says why and everything else is still installed. Permissions chosen here are granted with that one confirmation; nothing has to be authorized again afterwards.
 
 Explicit arguments run the same single-plan flow. Without a terminal, add `--yes` to accept the plan, after backup:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.1/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml --yes
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.2/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml --yes
 ```
 
 ## Release signatures
@@ -76,12 +104,12 @@ What this does and does not cover:
 
 - **The first installation trusts `bootstrap.sh`.** It arrives over HTTPS from GitHub. To check it independently, compare the fingerprint in the script with the one above and with the key GitHub lists for the account, from a device you trust.
 - **The update from v0.13.0 or earlier to a later release is not verified by the old version**, which has no verification. Updating with the one-command installer of the new release verifies it; an online update started by v0.13.0 does not. Every update after that is verified by the installed release.
-- **Releases before v0.10.0 are not signed** and are refused by the command, the menu and the online update, also as a rollback target. The code backup kept beside the installation is not affected.
+- **Rollback targets**: the menu offers official releases from v0.14.0 on whose signature is valid, because earlier ones do not verify the signature of later updates themselves. Releases before v0.10.0 are not signed and are refused by the command and the online update, too. Local backups follow [their own rules](#backup-and-recovery) and are not affected.
 - A manual `git clone` verifies nothing. Check the tag before running `install.sh`:
 
 ```bash
 printf 'nljie1103 namespaces="git" ssh-ed25519 %s\n' AAAAC3NzaC1lZDI1NTE5AAAAIKaMTru/13DQskVAnExoZ6Uw7By3E/iB/4H89y1O6Jk4 > /tmp/captcha-plus-signers
-git -c gpg.ssh.allowedSignersFile=/tmp/captcha-plus-signers tag -v v0.14.1
+git -c gpg.ssh.allowedSignersFile=/tmp/captcha-plus-signers tag -v v0.14.2
 ```
 
 This needs Git 2.34 and OpenSSH 8.2 or newer; the installer's own check needs only Python 3.
@@ -108,11 +136,11 @@ The default installation directory is electerm-web-captcha-plus-installed beside
 
 ```bash
 ./install.sh source status --host /opt/electerm-web
-./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.14.1
+./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.14.2
 ./install.sh source uninstall --host /opt/electerm-web --stopped
 ```
 
-Upgrades build a staged candidate first and retain previous code in a sibling backup. Uninstall unregisters the extension without deleting code, security data or SSH data. Code backups are not database backups.
+Upgrades build a staged candidate first and keep the previous code with the security settings of that moment as an [automatic backup](#backup-and-recovery). The standard uninstall unregisters the extension and withdraws its permissions without deleting code, security data or SSH data; see [Uninstallation](#uninstallation).
 
 ### Persistence (source)
 
@@ -158,7 +186,7 @@ The generated `config.js` checks the image before loading CAPTCHA Plus: an Elect
 
 ```bash
 ./install.sh docker status --compose-file /opt/electerm/docker-compose.yml
-./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.14.1
+./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.14.2
 ./install.sh docker uninstall --compose-file /opt/electerm/docker-compose.yml
 ```
 
@@ -170,11 +198,11 @@ When the official image was started directly with `docker run`, without a Compos
 
 ```bash
 ./install.sh docker install --container electerm-web
-./install.sh docker upgrade --container electerm-web --version v0.14.1
+./install.sh docker upgrade --container electerm-web --version v0.14.2
 ./install.sh docker uninstall --container electerm-web
 ```
 
-The other Docker commands (`status`, `authorize-repair`, `repair-ip`, `revoke-repair`, `--online-update`) take `--container` too, and the installation menu lists such containers by itself.
+The other Docker commands take `--container` too, and the installation menu lists such containers by itself.
 
 - Docker cannot add a mount to an existing container, so the installer recreates it from its own `docker inspect` definition, adding only the CAPTCHA Plus mounts and one label. Name, image, environment, command, volumes (anonymous ones included), networks and aliases, ports, limits and restart policy stay as they are. The old container is kept until the new one passes its check and comes back after a failure or an interruption.
 - With no Compose file to register in, the definition is kept in `/opt/electerm-captcha-plus/<container>/container.json` (root, 0600; it contains the container's environment, so protect it like an .env file). Root is required.
@@ -189,7 +217,7 @@ This section applies to every Linux host whose Docker is administered as root; n
 Most Docker hosts, including BT/aaPanel's Docker Compose (`/www/server/panel/data/compose/<name>/docker-compose.yaml`), are administered as root, and the official image runs as root inside the container. Run the installer as root there; it then sets up the optional host components as a root **host agent**:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.1/bootstrap.sh | bash -s -- docker upgrade --compose-file /www/server/panel/data/compose/<project>/docker-compose.yaml --online-update
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.2/bootstrap.sh | bash -s -- docker upgrade --compose-file /www/server/panel/data/compose/<project>/docker-compose.yaml --online-update
 ```
 
 **Persistence guard.** On these hosts the agent always runs, whatever else is enabled, and keeps CAPTCHA Plus registered: when the CAPTCHA Plus lines are missing from the Compose file (for example the panel saved its own copy) it puts them back (verified as above); when the container runs without the CAPTCHA Plus mounts (for example the panel recreated it from another copy of the file) it recreates it from the registered file; and when CAPTCHA Plus does not answer inside a newly started container, it **stops the container** rather than leave sign-in protected by the host password alone. It never touches a container while an installer runs. `docker status` shows its last action; uninstall stops it before removing the registration.
@@ -200,10 +228,10 @@ curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus
 
 | Capability | Granted by | Allows |
 | --- | --- | --- |
-| Online update | `docker install`/`upgrade --online-update` | installing the newest stable release of this extension into the registered service |
-| Console proxy repair | `docker authorize-repair` | one repair of the HTTPS sites that forward to this service, before its grant expires |
+| Online update | `--online-update`, or `docker authorize-update` | installing the newest stable release of this extension into the registered service |
+| Console proxy repair | `--web-repair`, or `docker authorize-repair` | one repair of the HTTPS sites that forward to this service, before its grant expires |
 
-Online update never changes Nginx; a repair grant never installs software; neither is needed for the persistence guard. `docker disable-update` withdraws online update only; `docker revoke-repair` withdraws repair only; the agent keeps guarding the registration until uninstall.
+Online update never changes Nginx; a repair grant never installs software; neither is needed for the persistence guard. `docker disable-update` withdraws online update only and `docker revoke-web-repair` the console repair only; neither touches a repaired Nginx, the proxy trust or the other permission, and the agent keeps guarding the registration until uninstall. An upgrade keeps a grant as it is: an unused one with its original expiry, an expired or used one unrenewed.
 
 **Online update.** The agent rechecks that the requested tag is the newest stable release, backs up `settings.sqlite` and `settings.key` inside the container (`captcha-plus/update-backups`), fetches the exact annotated tag over HTTPS, verifies its [signature](#release-signatures) with the key of the installed release, requires its message and package version to match, refuses a tag that later points to another commit than the one this host recorded, and runs that release's own installer, which recreates only the registered service with `--pull never` (the running image is kept; upstream Electerm Web is never updated implicitly). It then verifies the installed and running versions, the registration and that the management routes still require sign-in; a result that is not what was asked for is rolled back with the same installer. Interrupted jobs are not replayed.
 
@@ -214,11 +242,13 @@ Online update never changes Nginx; a repair grant never installs software; neith
 bash -s -- docker authorize-repair --compose-file /www/server/panel/data/compose/<project>/docker-compose.yaml
 # Or repair now from the terminal:
 bash -s -- docker repair-ip --compose-file …
-# Undo: restores the Nginx site and removes the proxy trust:
+# Withdraw only the console's permission; repaired sites keep working:
+bash -s -- docker revoke-web-repair --compose-file …
+# Restore the original proxy configuration: the Nginx sites, the trust and the grant:
 bash -s -- docker revoke-repair --compose-file …
 ```
 
-(Prefix each with `curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.1/bootstrap.sh |`.) A repair adds the private proof to the site through the fixed root helper (Nginx tested before reload), writes the matching trust to `host/proxy-trust.env` (root-owned, mounted read-only and read by the generated `config.js`; a value set in the Compose file always wins), restarts the container, and requires the real HTTPS route to prove the client address end to end; any failure rolls everything back. The console prints the exact `docker authorize-repair` command for its own deployment.
+(A terminal repair neither needs nor uses the console's grant. Prefix each with `curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.2/bootstrap.sh |`.) A repair adds the private proof to the site through the fixed root helper (Nginx tested before reload), writes the matching trust to `host/proxy-trust.env` (root-owned, mounted read-only and read by the generated `config.js`; a value set in the Compose file always wins), restarts the container, and requires the real HTTPS route to prove the client address end to end; any failure rolls everything back. The console prints the exact `docker authorize-repair` command for its own deployment.
 
 **Console states.** Access protection shows one of: *Not configured* (no trusted IP source and nothing needs one), *Configuration required* (a local proxy or Docker gateway is in front, or the whitelist needs a source), *Configured, not verified for this connection* (for example the request bypassed Nginx), *Degraded* (the proxy no longer sends its proof, for example after the site was regenerated), *Verified*, *Repair failed (rolled back)*.
 
@@ -226,7 +256,13 @@ bash -s -- docker revoke-repair --compose-file …
 
 ## New Docker deployment
 
-Copy the [Compose example](../examples/docker-compose.yml) and [environment example](../examples/docker.env.example) to a dedicated directory. Rename the latter .env, set mode 600, and configure a strong password, the login domain (one is recommended) and the official image tag. The example binds to 127.0.0.1 for local testing or an HTTPS reverse proxy. Leave PUBLIC_ORIGIN empty for local HTTP access; set an exact HTTPS origin without a path or trailing slash behind an HTTPS proxy.
+Choose the new Docker deployment on the menu's detection screen, give the directory, the port and the login domain and choose the components: one plan does it all (the password is random and kept in a mode-600 `.env`). The same as a command:
+
+```bash
+./install.sh docker create --directory /opt/electerm --port 8082 --origin https://login.example.com --online-update --web-repair
+```
+
+If it fails, the directory, container and volume it created are removed. To prepare the files yourself, copy the [Compose example](../examples/docker-compose.yml) and [environment example](../examples/docker.env.example) to a dedicated directory. Rename the latter .env, set mode 600, and configure a strong password, the login domain (one is recommended) and the official image tag. The example binds to 127.0.0.1 for local testing or an HTTPS reverse proxy. Leave PUBLIC_ORIGIN empty for local HTTP access; set an exact HTTPS origin without a path or trailing slash behind an HTTPS proxy.
 
 ```bash
 mkdir -p /opt/electerm
@@ -247,7 +283,7 @@ Run `npm run test:installer` for installer regression tests (Docker subprocesses
 
 ## Online updates
 
-The Online update section checks GitHub stable releases only (no drafts or pre-releases). Interactive install and upgrade attempt to register an independent systemd updater at boot, reusing the identical active service. Explicit installation commands can add --online-update. If a standard source systemd service lacks noninteractive stop/start authorization, the run's plan lists exactly those two commands under New permissions; after your one confirmation the installer validates the sudoers rule with visudo and proves it with the installation's own stop/start, using fresh noninteractive sudo without cached credentials (sudo-rs or classic sudo); it reuses existing installer-owned authorization and requires a fresh updater heartbeat. No other privileges are granted. Existing grants are recognized from the sudoers listing on both sudo.ws and sudo-rs (Ubuntu 26.04), so later installs and upgrades do not ask again. On a Docker host administered as root, the root host agent provides online update (see [Docker hosts administered as root](#docker-hosts-administered-as-root-btaapanel)); a non-root administrator with Docker access whose UID matches the container's settings owner can still use the per-user worker described below. No Docker rights are granted to anyone. If requirements are missing, the extension installation still succeeds and terminal upgrades remain available. Without a connected host updater, copy the pinned host installation command. Direct updates are opt-in and use a separate host-side process; the web application cannot supply arbitrary commands, host paths or Docker arguments.
+The Online update section checks GitHub stable releases only (no drafts or pre-releases). Choose the online update component on installation, use `--online-update`, or enable it under Component Management → Online Update; the installer then registers an independent systemd host task service that starts at boot. Upgrades keep its present state. **This permission covers updates of CAPTCHA Plus only, not the Nginx repair.** If a standard source systemd service lacks noninteractive stop/start authorization, the run's plan lists exactly those two commands under New permissions; after your one confirmation the installer validates the sudoers rule with visudo and proves it with the installation's own stop/start, using fresh noninteractive sudo without cached credentials (sudo-rs or classic sudo); it reuses existing installer-owned authorization and requires a fresh updater heartbeat. No other privileges are granted. Existing grants are recognized from the sudoers listing on both sudo.ws and sudo-rs (Ubuntu 26.04), so later installs and upgrades do not ask again. On a Docker host administered as root, the root host agent provides online update (see [Docker hosts administered as root](#docker-hosts-administered-as-root-btaapanel)); a non-root administrator with Docker access whose UID matches the container's settings owner can still use the per-user worker described below. No Docker rights are granted to anyone. If requirements are missing, the extension installation still succeeds and terminal upgrades remain available. Without a connected host updater, copy the pinned host installation command. Direct updates are opt-in and use a separate host-side process; the web application cannot supply arbitrary commands, host paths or Docker arguments.
 
 Use a separate trusted release checkout that will not be replaced during upgrades. Back up all host data. For a source deployment, adapt the following to the actual host:
 
@@ -263,9 +299,39 @@ Supply the actual project name when necessary using --project-name. The host-sid
 
 Updates require the active administrator session, password and explicit backup/restart confirmation. The worker independently rechecks the latest stable tag, verifies its [signature](#release-signatures), backs up settings.sqlite and settings.key into the private update-backups directory, then invokes the installer. Back up all host data separately. A restart may interrupt the browser connection. Check host logs after a failed/interrupted job; interrupted jobs are not replayed automatically. A failed job shows a fixed reason in the console (for example download failed, release signature not verified, health check failed, helper check failed) without paths, command output or secrets. The independent updater itself requires administrator maintenance and is not installed or elevated by the web application.
 
-**Backup retention:** each upgrade keeps the previous extension directory as a sibling `*-backup-*`. Older known-good copies are removed only after the new version passes the local HTTP health check; by default the newest 2 are kept. update-backups and the .env copies made by IP repair also keep the newest 2. Terminal installs accept `--keep-backups N` or `CAPTCHA_PLUS_KEEP_BACKUPS=N` (1–20). Failed candidates, unrelated files and backups needed by an unfinished recovery are never removed automatically; `--stopped` installs have no health check and therefore prune nothing.
+On a source host the host task service serves both online updates and the console repair, but each capability is authorized on its own and written into its root-owned unit (`--no-update`, `--no-repair` for one that is not); the console repair also needs the helper's own sudo rule. Withdrawing one leaves the other; when both are withdrawn, the service and the passwordless stop/start permission go too. Backups made before an update: [Backup and recovery](#backup-and-recovery).
 
 Commercial CAPTCHA tests run in an opaque-origin sandbox, with only a fixed test-action message bridge; saved settings remain editable after testing. Real provider compatibility depends on provider policies. Web upgrades display stages and source upgrades verify local HTTP health before accepting the new installation; failed activation attempts restore the previous code.
+
+## Backup and recovery
+
+Menu 4, or `install.sh source|docker backup`, `restore --backup ID` and `clean-backups [--backup ID]`. Backups belong to one deployment and are kept in a private directory of the host (directories 0700, files 0600; `.captcha-plus-<service>/backups/saved` for Docker, `~/.local/state/electerm-captcha-plus/backups` for source hosts). They contain the encryption key and CAPTCHA credentials: protect them like a password.
+
+- **Content**: the extension's files, the security database with its key (CAPTCHA and MFA settings are in it), the proxy trust, version and registration, and a digest of every file. Electerm Web's own data is not included; back it up separately.
+- **Manual backups** are complete copies and are deleted only when you choose them. **Automatic backups** are made before an upgrade, a rollback, an online update and a restore; once the new version passes its health check, the newest 2 are kept. Change that under Backup Retention Settings, with `--keep-backups N` or `CAPTCHA_PLUS_KEEP_BACKUPS=N` (1–20). `--stopped` installs have no health check and therefore prune nothing.
+- **A restore** first checks integrity, that the backup is this deployment's, the version, and that database and key belong together, and shows one plan. It backs up the present state, checks the service and its sign-in protection afterwards, and puts everything back if that fails. The proxy trust is restored only if it was lost and still matches the installed repair.
+- **A rollback to an official release** uses only a download with a valid signature. **A local backup** never touches the network and is checked against its own digests. `*-backup-*` directories left by earlier releases are listed too, as having no recorded checksums.
+- **Cleaning** lists exactly what it deletes. Electerm data, other deployments' backups, the latest recovery point and whatever an unfinished restore needs are never deleted.
+
+## Uninstallation
+
+| | Standard | Complete |
+| --- | --- | --- |
+| Command | `uninstall` | `uninstall --purge` |
+| Confirmation | type `UNINSTALL` | type `PURGE` |
+| Registration, both permissions, host services, Nginx changes made by CAPTCHA Plus, proxy trust | removed | removed |
+| Extension files, Tianai runtime, security settings and key, extension backups | kept and used again by a new installation | deleted |
+| Electerm Web, its data, volumes and administrator password, system Java, unrelated sites, other deployments | kept | kept |
+
+Both show one plan, ask once and check at the end that the official service is back. The `electerm-captcha` command stays while another deployment needs it. Afterwards sign-in is protected by Electerm Web's own password only. Scripts can use `--yes` instead of typing the word.
+
+## Migrating from v0.14.1
+
+- A normal upgrade is enough. Components, permissions, security settings and backups stay as they are, an existing Nginx repair keeps working, and an installed helper is updated along with a terminal upgrade.
+- **Scripts**: `--online-update` no longer grants the web repair as well. Add `--web-repair` where a script needs both; deployments that are already authorized are not affected. The interactive confirmation of `uninstall` is now `UNINSTALL` instead of `y`; `--yes` works as before.
+- `revoke-repair` means what it did (restore the original proxy configuration). To withdraw only the console's permission use the new `revoke-web-repair`.
+- The menu no longer has "install a specified version", "reinstall the current version" and "switch deployment". Rollback is under Backup and Recovery; to work on another deployment, open the menu again or use `--deployment`; `electerm-captcha repair` reinstalls the current version.
+- **Rolling back to v0.14.1**: that release does not know separate permissions. A source host with only the console Nginx repair granted, without online update, has its host task service switched off until it is upgraded and authorized again; otherwise the service keeps working. Sign-in protection is not affected.
 
 ## Reverse proxy IP repair
 
@@ -273,15 +339,27 @@ Behind a reverse proxy every connection the extension sees comes from Nginx (wit
 
 It works on ordinary Linux, BaoTa and aaPanel, for source installations, Docker Compose and containers started with `docker run`; no panel is needed. Docker has its own commands, see [Docker hosts administered as root](#docker-hosts-administered-as-root-btaapanel). The commands below are for source installations; both use the same Nginx analysis, helper and verification.
 
+### Five operations
+
+Component Management → Nginx Reverse Proxy Management, or the matching command:
+
+| Operation | Command | Does |
+| --- | --- | --- |
+| Detect and Verify | `verify-proxy` | inspects the running Nginx, sites and listening addresses, HTTPS, the backend, CDN settings, the helper, the permission and the proxy trust, and verifies each domain end to end; changes nothing |
+| Authorize Web Console One-click Repair | `authorize-repair` | installs or upgrades the helper and authorizes the console; Nginx is not changed |
+| Repair Now | `repair-ip` | every step from the terminal; neither needs nor uses the console's permission |
+| Revoke Web Repair Authorization | `revoke-web-repair` | the console can no longer start a repair; the repaired configuration, token and trust stay in force |
+| Restore Original Proxy Configuration | `revoke-repair` (or `restore-proxy`) | restores the Nginx sites and removes the proxy trust, the helper and the console's permission |
+
 ### Authorizing and repairing are two steps
 
-1. **Authorize**: install the fixed root helper in the host terminal and let the console use it. This changes nothing in Nginx. An interactive install or upgrade offers it in its one plan; after an online update, or if you skipped it, run once:
+1. **Authorize**: install the fixed root helper in the host terminal and let the console use it. This changes nothing in Nginx. **Choosing the Nginx component on installation already did this; it does not have to be repeated.** If it was not chosen, authorize it in the menu, or run:
 
-        curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.1/bootstrap.sh | bash -s -- source authorize-repair
+        curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.2/bootstrap.sh | bash -s -- source authorize-repair
 
 2. **Repair**: press Repair now under Access protection → Reverse proxy IP repair and enter the administrator password, or run it in the host terminal:
 
-        curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.1/bootstrap.sh | bash -s -- source repair-ip
+        curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.2/bootstrap.sh | bash -s -- source repair-ip
 
    Both run the same job through the same helper. The terminal shows its plan, asks once and uses your own sudo; on a host without a helper it installs one first but grants no passwordless rule.
 
@@ -322,11 +400,11 @@ All domains that point to one service are one deployment: one authorization, one
 
 ### Upgrading the helper
 
-Online updates never replace the root helper on the host. The console shows its condition with the exact command for that host:
+A terminal upgrade updates an installed helper in the same plan, with no new privilege and no separate authorization command. Online updates have no root permission and never replace it; the console shows its condition with the exact command for that host:
 
 | Condition | Meaning |
 | --- | --- |
-| From an earlier release | It keeps working, without this release's fixes. Run the authorization command once; the authorization stays valid |
+| From an earlier release | It keeps working, without this release's fixes. A terminal upgrade, an authorization and Repair Now each update it, with the same scope |
 | Must be upgraded | Incompatible protocol (v0.6.x). Repairs already made keep working; run the authorization command again |
 | Matches no release | Changed or damaged, and not used. Run `revoke-repair`, then authorize again |
 | Missing | Authorize again to install it |
@@ -339,13 +417,13 @@ The console keeps checking the current connection. When a panel regenerates the 
 
 Afterwards refresh the console, compare the current trusted IP with your own public address, and only then add allowlist entries. A repair never turns the allowlist on and never adds an address. Never allowlist the address of a CDN or a shared proxy.
 
-### Removing it
+### Restoring the original proxy configuration
 
-Uninstalling with the designated systemd service, or running
+Unlike withdrawing the console's permission, this undoes the repair. Uninstalling with the designated systemd service, or running
 
-    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.1/bootstrap.sh | bash -s -- source revoke-repair
+    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.2/bootstrap.sh | bash -s -- source revoke-repair
 
-removes the passwordless rule first and then, with your own sudo, restores the Nginx site, deletes the private include, helper, plan and backups, and removes the proxy keys from .env if they still hold the authorized values. A site edited since the repair is left unchanged for manual recovery.
+removes the passwordless rule first and then, with your own sudo, restores the Nginx site, deletes the private include, helper, plan and backups, and removes the proxy keys from .env if they still hold the authorized values. If an administrator changed the same place since the repair, it stops before changing anything and explains the conflict.
 
 ### Limits and manual setup
 
@@ -365,15 +443,15 @@ Installed as root it is `/usr/local/bin/electerm-captcha`, otherwise `~/.local/b
 |:---|:---|
 | `electerm-captcha` | opens the management menu (the installer menu) |
 | `help` / `version` | help; versions of the command and of each deployment's extension |
-| `status` | deployments, extension versions, service state, components, registration warnings (read-only) |
-| `doctor` | health check, environment and authentication security check (read-only) |
+| `status` | the state and warnings of the main menu (read-only) |
+| `doctor` | comprehensive health and security check: core services, components and permissions, network security, every CAPTCHA and MFA method (read-only; wakes nothing; a healthy probe is not reported as a real verification) |
 | `limits [status]` | rate limiting and resource protection: limits, current use and rejections from the status file (read-only) |
-| `logs [service\|installer\|agent] [-n lines] [-f]` | service, installer (redacted) or host agent logs (read-only) |
+| `logs [source] [-n lines] [-f]` | logs: `service`, `installer`, `agent`, `update`, `repair`, `tianai`; all redacted, also while following (read-only) |
 | `config` / `config language zh\|en` | deployment records and paths; the language |
-| `update [vX.Y.Z]` | upgrade to the latest (or the given) release with the components already enabled |
+| `update [vX.Y.Z]` | upgrade to the latest (or the given) release; components and permissions stay as they are |
 | `repair` | reinstall the installed release and register it again (settings and data kept) |
 | `restart` | restart the Electerm Web service (one confirmation) |
-| `uninstall` | unregister CAPTCHA Plus (the installer's plan and one confirmation) |
+| `uninstall` | the standard uninstall (the installer's plan, confirmed once by typing `UNINSTALL`) |
 
 With several deployments, choose one with `--deployment NUMBER|PATH` (numbers as in `status`); read-only commands list all of them. `update` and `repair` need GitHub: they download that exact release into a private temporary directory and run its installer, with the same plan and confirmation as a terminal install; `--yes` accepts the shown plan. Security settings are still changed in the web console. Uninstalling the last deployment removes the command; a file of that name the installer did not write is never replaced or removed. The online-update worker never installs or changes the command.
 
@@ -460,7 +538,7 @@ What helps until then:
 
 ## Privileges of the deployment user
 
-Electerm Web, its local terminal when enabled and the online-update worker run as the deployment user. The installer adds only passwordless stop and start of the one service unit and the root helper's fixed operations.
+Electerm Web, its local terminal when enabled and the host task service run as the deployment user. Only after you authorize it does the installer add passwordless stop and start of the one service unit (needed by online updates and by the console repair) and the root helper's fixed operations (the console repair only); both are removed again with the capability that needs them.
 
 When that user can already run every command as root without a password (cloud images often create `/etc/sudoers.d/90-cloud-init-users` with `NOPASSWD:ALL`), the plan says so under **Caution**: anything running as that user is then equivalent to root, and the narrow grants add no isolation. The installer never edits or removes such a rule.
 

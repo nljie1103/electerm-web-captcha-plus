@@ -10,7 +10,7 @@ import json
 import os
 from pathlib import Path
 
-from . import common, deploy, host_env, persistence, systemd
+from . import common, deploy, host_env, lang, persistence, systemd
 
 SAFETY = (
     '先暂存并构建新版本，切换前备份当前扩展与宿主注册；服务未通过健康检查则自动回滚 / '
@@ -36,6 +36,27 @@ def predates_persistence(version):
         return tuple(int(x) for x in version.lstrip('v').split('.')) < PERSISTENT_RELEASE
     except ValueError:
         return False
+
+
+# The first release whose host task service has separate permissions.
+CAPABILITIES_RELEASE = (0, 14, 2)
+# The oldest release offered as a rollback target: from here on every release
+# also verifies the signature of the next one. Earlier signed releases can
+# still be named explicitly on the command line (--version).
+ROLLBACK_RELEASE = (0, 14, 0)
+
+
+def version_tuple(version):
+    return tuple(int(x) for x in version.lstrip('v').split('.'))
+
+
+def predates_capabilities(version):
+    return version_tuple(version) < CAPABILITIES_RELEASE
+
+
+def downgrade(args, installed):
+    """Whether this run replaces the installed release with an earlier one."""
+    return bool(installed) and version_tuple(target_version(args)) < version_tuple(installed)
 
 
 DOWNGRADE = (
@@ -102,25 +123,27 @@ def source(args, plan):
     unit = args.systemd
     plan.note(
         'detected',
-        f'源码部署 / Source deployment: {host}'
-        + (f' · systemd {unit}' if unit else ' · 已停止 / stopped (--stopped)'),
+        lang.t('源码部署：', 'Source deployment: ')
+        + str(host)
+        + (f' · systemd {unit}' if unit else lang.t(' · 已停止', ' · stopped') + ' (--stopped)'),
     )
     if args.action == 'uninstall':
         common.require(installed, 'No installer-managed extension to unregister.')
-        plan.note('detected', f'扩展 / Extension: v{installed} · {destination}')
+        plan.note('detected', lang.t('扩展：', 'Extension: ') + f'v{installed} · {destination}')
         if unit and persistence.state(unit, host, destination) != 'absent':
-            plan.note('remove', f'启动保护 / startup guard {persistence.path(unit)}')
+            plan.note('remove', lang.t('启动保护 ', 'startup guard ') + str(persistence.path(unit)))
         plan.need(
             'extension',
             {'host': str(host), 'destination': str(destination), 'unit': unit, 'version': None},
             'remove',
-            '从宿主注销 CAPTCHA Plus；扩展代码与安全配置数据库保留 / '
-            'unregister CAPTCHA Plus from the host; its code and security database are kept',
+            '从宿主注销 CAPTCHA Plus / unregister CAPTCHA Plus from the host',
         )
         if unit:
             plan.note(
                 'restart',
-                f'{unit}: 停止一次，注销后启动 / stopped once, started after unregistering',
+                unit
+                + ' · '
+                + lang.t('停止一次，注销后启动', 'stopped once, started after unregistering'),
             )
         return host, destination, installed
     common.require(args.action != 'upgrade' or installed, 'Install first.')
@@ -138,8 +161,8 @@ def source(args, plan):
     )
     plan.note(
         'detected',
-        '扩展 / Extension: '
-        + (f'v{installed}' if installed else '未安装 / not installed')
+        lang.t('扩展：', 'Extension: ')
+        + (f'v{installed}' if installed else lang.t('未安装', 'not installed'))
         + f' → {version}',
     )
     plan.need(
@@ -152,6 +175,7 @@ def source(args, plan):
         'preserve',
         "宿主程序、.env、数据目录与扩展的安全配置 / the host, its .env and data, and the extension's security settings",
     )
+    describe_scope(plan, args, installed, source_version(host))
     describe_tianai(plan, tianai_state(destination, args.tianai), destination)
     if unit and not predates_persistence(version):
         plan.note(
@@ -170,15 +194,63 @@ def source(args, plan):
         )
     if unit:
         plan.note(
-            'restart', f'{unit}: 停止一次，切换后启动 / stopped once, started after the switch'
+            'restart',
+            unit + ' · ' + lang.t('停止一次，切换后启动', 'stopped once, started after the switch'),
         )
     plan.note('safety', SAFETY)
-    plan.note(
-        'safety',
-        f'保留 {deploy.keep_backups(getattr(args, "keep_backups", None))} 个已验证的扩展备份 / '
-        f'keeps {deploy.keep_backups(getattr(args, "keep_backups", None))} verified extension backups',
-    )
     return host, destination, installed
+
+
+def source_version(host):
+    try:
+        return json.loads((Path(host) / 'package.json').read_text())['version']
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def describe_scope(plan, args, installed, host_version):
+    """What every install, upgrade and rollback plan states: the host's version
+    and that it stays, whose data is kept, how the release is verified."""
+    plan.note(
+        'detected',
+        lang.t('Electerm Web 版本：', 'Electerm Web version: ')
+        + (host_version or lang.t('未知', 'unknown')),
+    )
+    plan.note(
+        'preserve',
+        'Electerm Web 官方版本、管理员密码，以及无关的 Nginx 站点 / '
+        'the official Electerm Web version, its administrator password and unrelated Nginx sites',
+    )
+    if installed and not (args.tianai or args.online_update or getattr(args, 'web_repair', False)):
+        plan.note(
+            'preserve',
+            '已有组件与宿主授权的现状：未安装的不会安装，已撤销、已过期或已使用的授权不会恢复 / '
+            'the components and host permissions as they are: nothing uninstalled is installed, and '
+            'no revoked, expired or used permission is renewed',
+        )
+    if args.version:
+        plan.note(
+            'safety',
+            f'{args.version} 下载后先校验发布签名，通过后才构建 / '
+            f'the release signature of {args.version} is verified after the download, before anything is built',
+        )
+        if version_tuple(args.version) < ROLLBACK_RELEASE:
+            plan.note(
+                'caution',
+                f'{args.version} 自身不校验后续版本的发布签名 / '
+                f'{args.version} does not itself verify the signature of later releases',
+            )
+    else:
+        from . import release
+
+        tag = release.verified_checkout()
+        plan.note(
+            'safety' if tag else 'detected',
+            f'{tag} 的发布签名已校验 / the release signature of {tag} is verified'
+            if tag
+            else '从本地源码目录安装，不是经签名校验的发布版本 / '
+            'installing from a local checkout, not from a signature-verified release',
+        )
 
 
 def _existing(path):
@@ -213,20 +285,33 @@ def describe_tianai(plan, state, destination=None):
                 ),
             )
             return
-    if state == 'preserve':
+    if state == 'none':
+        plan.note(
+            'preserve',
+            '天爱 Java 运行时：未选择，不安装 / Tianai Java runtime: not selected, not installed',
+        )
+    elif state == 'preserve':
         plan.note('preserve', '天爱 Java 运行时 / the existing Tianai Java runtime')
     elif state == 'install':
         plan.note(
             'install',
-            '天爱 Java 运行时（扩展私有，经校验的内置 Java 21） / Tianai Java runtime (private to the extension: the verified bundled Java 21)',
+            '天爱 Java 运行时（扩展私有，经校验的内置 Java 21）；不会因此成为必需的登录验证码 / '
+            'Tianai Java runtime (private to the extension, the verified bundled Java 21); this does not '
+            'make it a required sign-in CAPTCHA',
         )
+
+
+def image_version(service):
+    """The Electerm Web version an official image tag names, or None (latest)."""
+    tag = (service.get('image') or '').split('@')[0].rpartition(':')[2]
+    return tag if tag[:1].isdigit() else None
 
 
 def docker(args, plan):
     """Plan the extension part of a Docker Compose run; returns (compose file, service, installed)."""
     from . import compose_registration, docker_install, standalone
 
-    path, _, name, _ = docker_install.compose_base(args)
+    path, _, name, service = docker_install.compose_base(args)
     home = path.parent / ('.captcha-plus-' + name)
     destination = home / 'extension'
     installed = installed_version(destination)
@@ -234,9 +319,9 @@ def docker(args, plan):
     alone = path.parent.name if standalone.is_record(path) else None
     plan.note(
         'detected',
-        f'独立容器 / Standalone container: {alone}'
+        lang.t('独立容器：', 'Standalone container: ') + alone
         if alone
-        else f'Docker Compose: {path} · service {name}',
+        else f'Docker Compose: {path} · ' + lang.t('服务 ', 'service ') + name,
     )
     if args.action == 'uninstall':
         common.require(installed, 'No installer-managed extension to remove.')
@@ -244,13 +329,16 @@ def docker(args, plan):
             'extension',
             {'compose': str(path), 'service': name, 'version': None},
             'remove',
-            f'从容器 {alone} 移除 CAPTCHA Plus 挂载，其余配置不变；扩展数据保留 / '
-            f'remove the CAPTCHA Plus mounts from container {alone}, keeping everything else; its data is kept'
+            f'从容器 {alone} 移除 CAPTCHA Plus 挂载，其余配置不变 / '
+            f'remove the CAPTCHA Plus mounts from container {alone}, keeping everything else'
             if alone
-            else f'从 {path} 删除 CAPTCHA Plus 挂载（文件未被改动时恢复为安装前的备份）；扩展数据保留 / '
-            f'remove the CAPTCHA Plus mounts from {path} (restoring the pre-install backup when the file is unchanged); its data is kept',
+            else f'从 {path} 删除 CAPTCHA Plus 挂载（文件未被改动时恢复为安装前的备份） / '
+            f'remove the CAPTCHA Plus mounts from {path} (restoring the pre-install backup when the file is unchanged)',
         )
-        plan.note('restart', f'{name}: 重建容器一次 / container recreated once')
+        plan.note(
+            'restart',
+            name + ': ' + lang.t('重建容器一次', 'container recreated once'),
+        )
         return path, name, installed
     common.require(args.action != 'upgrade' or installed, 'Install first.')
     version = target_version(args)
@@ -260,8 +348,8 @@ def docker(args, plan):
     )
     plan.note(
         'detected',
-        '扩展 / Extension: '
-        + (f'v{installed}' if installed else '未安装 / not installed')
+        lang.t('扩展：', 'Extension: ')
+        + (f'v{installed}' if installed else lang.t('未安装', 'not installed'))
         + f' → {version}',
     )
     plan.need(
@@ -274,7 +362,7 @@ def docker(args, plan):
         plan.note(
             'install' if registered == 'absent' else 'preserve',
             f'容器 {alone} 按原有配置重建并加入 CAPTCHA Plus 挂载：名称、镜像、环境变量、数据卷、网络、端口和重启策略均不变，'
-            f'新容器正常运行后才删除旧容器 / container {alone} is recreated as it is, with the CAPTCHA Plus mounts: '
+            f'新容器正常运行后才删除旧容器（记录：{path}） / container {alone} is recreated as it is, with the CAPTCHA Plus mounts: '
             'same name, image, environment, volumes, networks, ports and restart policy; the old container is '
             f'removed only once the new one runs (record: {path})',
         )
@@ -299,7 +387,8 @@ def docker(args, plan):
         if not alone
         else "容器的数据卷 / the container's volumes",
     )
+    describe_scope(plan, args, installed, image_version(service))
     describe_tianai(plan, tianai_state(destination, args.tianai), destination)
-    plan.note('restart', f'{name}: 重建容器一次 / container recreated once')
+    plan.note('restart', name + ': ' + lang.t('重建容器一次', 'container recreated once'))
     plan.note('safety', SAFETY)
     return path, name, installed

@@ -33,7 +33,8 @@ python3 tools/check-release.py --branches
 Simplified Chinese is checked without guessing a language: the text must
 contain Chinese, and outside code (fenced blocks, `inline code`, URLs) no
 run of three or more Latin words with two lowercase words in it may appear
-(English prose). Product names, identifiers, commands, paths and variables
+(English prose). Release notes may end with a complete English version under
+the line `## English`; it comes last and never replaces the Chinese notes. Product names, identifiers, commands, paths and variables
 stay as they are; put commands in backticks.
 """
 
@@ -79,6 +80,10 @@ NOTES_POINTER = '完整说明见 .github/releases/{tag}.md。'
 BODY_LINES_MAX = 8
 # Headings every release notes file has, as whole lines.
 NOTES_HEADINGS = ('## 新增与修复', '## 迁移', '## 验收与限制')
+# The notes may end with a complete English version under this line, with the
+# same parts; everything before it is Simplified Chinese as before.
+ENGLISH_NOTES = '## English'
+ENGLISH_HEADINGS = ('### Changes and fixes', '### Migration', '### Verification and limits')
 # Historical exceptions, kept as published (no history is rewritten): the
 # commit messages of these releases do not follow the convention.
 HISTORICAL_SUBJECTS = {
@@ -232,17 +237,40 @@ def notes_problems(tag, text):
         errors.append(f'release notes must start with "# {tag} · 中文摘要"')
     else:
         errors += chinese_problems('release title', lines[0][len('# ' + tag + ' · ') :])
-    body = '\n'.join(lines[1:])
-    headings = [line for line in lines[1:] if line.startswith('#')]
+    body, english = split_english('\n'.join(lines[1:]))
+    if english is not None:
+        errors += english_problems(english)
+    headings = [line for line in body.splitlines() if line.startswith('#')]
     for heading in NOTES_HEADINGS:
         if heading not in headings:
             errors.append(f'release notes lack the heading line "{heading}"')
     for heading in headings:
         errors += chinese_problems(f'release notes heading {heading!r}', heading)
     errors += chinese_problems('release notes', body)
-    if re.search(r'\bTODO\b|\{\{', body):
+    if re.search(r'\bTODO\b|\{\{', body + (english or '')):
         errors.append('release notes contain placeholders')
     return errors
+
+
+def split_english(body):
+    """(Chinese notes, English version or None): split at the line `## English`."""
+    chinese, mark, english = ('\n' + body).partition('\n' + ENGLISH_NOTES + '\n')
+    return chinese[1:], english if mark else None
+
+
+def english_problems(text):
+    """The English version has every part, and nothing after it is another section."""
+    headings = [line for line in text.splitlines() if line.startswith('#')]
+    errors = [
+        f'the English release notes lack the heading line "{heading}"'
+        for heading in ENGLISH_HEADINGS
+        if heading not in headings
+    ]
+    return errors + [
+        f'nothing may follow the English release notes: {heading!r}'
+        for heading in headings
+        if not heading.startswith('### ')
+    ]
 
 
 def notes_title_body(text):
@@ -488,7 +516,10 @@ def release_problems(tag, release, notes=None):
         errors.append(f'release title {title!r} must be "{tag} · 中文摘要"')
     else:
         errors += chinese_problems('release title', title[len(tag + ' · ') :])
-    errors += chinese_problems('release description', body)
+    chinese, english = split_english(body.replace('\r\n', '\n'))
+    errors += chinese_problems('release description', chinese)
+    if english is not None:
+        errors += english_problems(english)
     if release.get('tag_name') != tag:
         errors.append(f'release is for {release.get("tag_name")!r}, expected {tag!r}')
     if release.get('draft') or release.get('prerelease'):

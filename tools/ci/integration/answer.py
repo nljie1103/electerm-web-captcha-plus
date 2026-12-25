@@ -3,7 +3,8 @@
 
   answer.py y -- command [args...]
 
-Confirmations are interactive by design. Each answer is sent only after its
+Confirmations are interactive by design: (y/N), or the exact word a removal
+asks for ("type UNINSTALL", "type PURGE"). Each answer is sent only after its
 prompt is printed, so no other process on the terminal can consume it. The
 number of answers is the number of confirmations the run must ask: a prompt
 beyond them gets the empty answer (which cancels) and makes this exit 5,
@@ -12,8 +13,7 @@ prompts are not under test). The count is printed as
 "answer.py: confirmations asked: N". A sudo
 password prompt (sudo.ws or sudo-rs) gets $CI_ADMIN_PASSWORD, as an
 administrator would type it; sudo caches it for this terminal only. The
-installer menu's own prompts (language, Select, Press Enter, Type UNINSTALL)
-get the comma-separated inputs of $ANSWER_MENU in order, and end of input
+installer menu's own prompts (language, Select, Press Enter) get the comma-separated inputs of $ANSWER_MENU in order, and end of input
 (which leaves the menu) once those are used up. The session is echoed to
 stdout. Exits with the command's status, or 124 after ANSWER_TIMEOUT seconds
 (default 900) without output.
@@ -26,13 +26,13 @@ import select
 import signal
 import sys
 
-PROMPT = b'(y/N)'
+PROMPT = re.compile(rb'\(y/N\)|type (?:UNINSTALL|PURGE); anything else cancels: ')
 # '[sudo] password for deployer: ' (sudo.ws), '[sudo: authenticate] Password: ' (sudo-rs)
 PASSWORD = re.compile(rb'\[sudo(?:\] password for [^:\n]*|: authenticate\] Password): ?\Z')
 # The menu's prompts (scripts/tui.py), colors removed.
 MENU = re.compile(
-    '(?:语言 / Language \\[1\\]|Select|选择|Press Enter to go back|按回车返回'
-    '|Type UNINSTALL to confirm|输入 UNINSTALL 确认)(?: \\[[^\\]\\n]*\\])?: \\Z'.encode()
+    '(?:语言 / Language \\[1\\]|Select|请选择|Number or version|编号或版本号|Press Enter to go back|按回车键返回)'
+    '(?: \\[[^\\]\\n]*\\])?(?:: |：)\\Z'.encode()
 )
 ANSI = re.compile(rb'\x1b\[[0-9;]*m')
 
@@ -64,8 +64,8 @@ def main():
         sys.stdout.buffer.write(data)
         sys.stdout.flush()
         pending += data
-        while PROMPT in pending:
-            pending = pending[pending.index(PROMPT) + len(PROMPT) :]
+        while found := PROMPT.search(pending):
+            pending = pending[found.end() :]
             asked += 1
             # An unexpected extra prompt gets the default (empty) answer.
             extra += not answers

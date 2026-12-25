@@ -7,7 +7,7 @@
 Add CAPTCHA, multi-factor authentication and access controls
 to a self-hosted Electerm Web without replacing its terminal or patching its authentication source.
 
-[![Version](https://img.shields.io/badge/version-v0.14.1-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.14.1)
+[![Version](https://img.shields.io/badge/version-v0.14.2-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.14.2)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -32,7 +32,7 @@ to a self-hosted Electerm Web without replacing its terminal or patching its aut
 | Persistence | Encrypted credentials, audit, configuration rollback and TOTP replay protection |
 | Online updates | Stable release checks, optional host updater (a restricted root host agent on Docker hosts) and terminal fallback |
 | Lasting protection | Stays registered by default: in the deployment's own Compose file for Docker (survives panel rebuilds and image updates), checked before every start on source hosts; a host that would not enforce it does not start, never password-only |
-| Installer | Interactive menu: install, upgrade, components, reverse proxy repair, maintenance and uninstall for source hosts and standard official Docker Compose; afterwards the `electerm-captcha` management command |
+| Installer | Interactive menu for source hosts, official Docker Compose and `docker run` containers: install and upgrade, components and their separate permissions, diagnostics, backup and recovery, uninstallation; afterwards the `electerm-captcha` management command |
 
 The extension uses the official login extension API. It does not implement multi-user accounts or replace the terminal.
 
@@ -74,18 +74,19 @@ Stable versions are published through GitHub Releases. Before every release, Git
 After reviewing and trusting the [bootstrap script](bootstrap.sh), paste this single command in your server terminal (curl required):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.1/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.14.2/bootstrap.sh | bash
 ```
 
-The script fetches a pinned version and opens the installer menu. It first detects compatible source hosts and official Compose projects read-only (a unique match is selected directly) and shows the deployment, version, service state and components. Every change first shows one complete plan and asks **once**; nothing changes before you confirm.
+The script fetches a pinned version and opens the management menu. It first detects compatible source hosts, official Compose projects and containers read-only (a unique match is selected directly) and shows the deployment, versions, service, components and permissions. Every change first shows one complete plan and asks **once**; nothing changes before you confirm.
 
 | Menu | Purpose |
 |:---|:---|
-| 1 Install / Upgrade | choose Tianai, online update and Nginx reverse proxy management (all selected on a fresh install), then install or upgrade |
-| 2 Component management | enable, disable or repair each component on its own |
-| 3 Reverse proxy repair | status, console repair authorization (expiring, single use), terminal repair, revoke |
-| 4 Maintenance & diagnostics | health check, logs, backups and rollback, authentication security check, language |
-| 5 Uninstall | type `UNINSTALL` to confirm |
+| 1 Install / Upgrade | a first installation takes one answer for its components (Enter for all, `13` for Tianai and Nginx, `5` for the core extension only); an installed deployment is upgraded with components and permissions as they are |
+| 2 Component Management | the Tianai runtime, online update, Nginx reverse proxy management (detect and verify, authorize the console's repair, repair now, revoke, restore the original configuration) |
+| 3 Service Maintenance and Diagnostics | health and security check, restart, rate limit status, logs |
+| 4 Backup and Recovery | create and restore local backups, roll back to an official release, retention, cleaning |
+| 5 Uninstallation | standard (keeps the extension data) or complete |
+| 6 Language Settings | Simplified Chinese, English |
 
 After installation, run `electerm-captcha` at any time to open the same menu, and `electerm-captcha help` for `status`, `doctor`, `logs`, `update`, `repair` and more; read-only commands work offline and without Electerm Web running. See [the management command](docs/install.md#the-electerm-captcha-management-command).
 
@@ -115,7 +116,7 @@ The installer preserves custom config.js. Register the actual extension entry in
 
 Sign in to the official host and choose **Settings → Login Security**. The independent console opens in a new tab using the existing host session, without a second account. Older hosts use `/captcha-settings/` directly, prefixed by BASE_PATH when set.
 
-The **Online update** section checks stable releases. The installer configures an independent host updater, listing source service stop/start authorization in the same plan when it is needed; compatible data access is required for direct upgrades; see the [installation guide](docs/install.md#online-updates). On local Nginx source hosts (including BT/aaPanel init-script services and reverse-proxy files) the installer also infers the HTTPS hostname and site and authorizes web-based reverse-proxy IP repair in the same plan. Hosts authorized by v0.6.6 or v0.6.7 upgrade the privileged helper with one terminal upgrade (one confirmation); `source revoke-repair` removes it completely.
+The **Online update** section checks stable releases. Choose that component on installation to upgrade from the console; see the [installation guide](docs/install.md#online-updates). The console's reverse-proxy IP repair is a separate permission: the installer infers the HTTPS hostname and site and can authorize it in the same installation plan, and it can be granted or withdrawn on its own at any time; see [Reverse proxy IP repair](docs/install.md#reverse-proxy-ip-repair).
 
 The console is available even before CAPTCHA is enabled. Saved policy changes apply to new logins immediately without restarting; existing sessions remain valid, while old challenges, receipts and pending MFA are invalidated.
 
@@ -140,9 +141,9 @@ See [.env.example](.env.example). Saved settings take precedence over environmen
 | Encryption key | `settings.key` |
 | CAPTCHA challenges, receipts and rate limits | Process-local memory |
 | SSH bookmarks and terminal data | Original host data directory |
-| Previous extension versions and pre-update backups | Sibling `*-backup-*` and `update-backups`; newest 2 kept after a passing health check |
+| Backups | A private host directory; manual ones are deleted only by you, the newest 2 automatic ones are kept after a passing health check ([details](docs/install.md#backup-and-recovery)) |
 
-The default settings directory is `DB_PATH/captcha-plus`. A custom `CAPTCHA_SETTINGS_DIR` must be absolute, private, writable by the host (mode 0700) and outside web-served static directories. Back up the complete directory while stopped before upgrading. Uninstall retains data but removes additional login protection. The store is independent of Plus and is not automatically migrated.
+The default settings directory is `DB_PATH/captcha-plus`. A custom `CAPTCHA_SETTINGS_DIR` must be absolute, private, writable by the host (mode 0700) and outside web-served static directories. Its settings are backed up automatically before an upgrade; back up the host's own data yourself. The standard uninstall retains data but removes additional login protection. The store is independent of Plus and is not automatically migrated.
 
 - Ordinary configuration responses omit secret values. Reauthenticated individual viewing is audited without values; display expires after 30 seconds, section changes or window blur. The clipboard is not automatically cleared.
 - Commercial CAPTCHA tests load vendor SDKs in an isolated sandbox without same-origin access; editing and saving continue without a reload. Verification is server-side; never use test keys for production protection.
@@ -201,7 +202,7 @@ Browser tests require Chromium and OpenSSL; commercial APIs use synthetic respon
 
 ## 🗺️ Roadmap
 
-Unified rate limiting and resource protection shipped in v0.12.0; see [rate limiting](docs/rate-limiting.md). v0.13.0 is a quality release that fixes security and performance issues on the sign-in path and cleans up the repository. v0.14.0 loads CAPTCHAs faster and verifies the release signature before every installation and update; see [performance](docs/performance.md) and [release signatures](docs/install.md#release-signatures). v0.14.1 repairs the reverse proxy's visitor address in more arrangements, supports containers started with `docker run` and states the [hostname rules](docs/providers.md#login-hostnames-and-several-domains) of commercial CAPTCHAs. Further plans are on the [roadmap](docs/roadmap.md).
+Unified rate limiting and resource protection shipped in v0.12.0; see [rate limiting](docs/rate-limiting.md). v0.13.0 is a quality release that fixes security and performance issues on the sign-in path and cleans up the repository. v0.14.0 loads CAPTCHAs faster and verifies the release signature before every installation and update; see [performance](docs/performance.md) and [release signatures](docs/install.md#release-signatures). v0.14.1 repairs the reverse proxy's visitor address in more arrangements, supports containers started with `docker run` and states the [hostname rules](docs/providers.md#login-hostnames-and-several-domains) of commercial CAPTCHAs. v0.14.2 reorganizes the management menu, separates the online update and Nginx repair permissions and adds complete backup, recovery and uninstallation. Further plans are on the [roadmap](docs/roadmap.md).
 
 ---
 

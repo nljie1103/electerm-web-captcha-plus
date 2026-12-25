@@ -242,7 +242,11 @@ limits:
   Chinese, taken unchanged from `.github/releases/vX.Y.Z.md`: first line
   `# vX.Y.Z · 中文摘要`, then the heading lines `## 新增与修复`, `## 迁移`
   (say `无需操作。` when nothing is needed) and `## 验收与限制`, plus `## 安全`
-  when the release changes security boundaries. Headings are Chinese only
+  when the release changes security boundaries. When the owner asks for
+  bilingual notes (v0.14.2), a complete English version follows as the last
+  section, under the line `## English`, with `### Changes and fixes`,
+  `### Migration` and `### Verification and limits`; the title and everything
+  before that line stay Chinese. Headings are Chinese only
   (no English in parentheses), and every feature, fix, migration step, test
   result, limitation and security explanation is written in Chinese;
   translating only the headings is not enough. Identifiers, commands, paths,
@@ -438,8 +442,10 @@ Never bypass a failed or missing check to publish.
   questions only for genuine ambiguity (several deployments, sites or
   services). Confirmation counts are part of the integration tests
   (`answer.py` fails on any extra or missing confirmation): new install 1,
-  terminal upgrade 1, standalone repair or authorization command 1,
-  uninstall 1, status 0, online update none.
+  terminal upgrade or rollback 1, any other changing command 1, uninstall 1
+  (the typed word UNINSTALL or PURGE instead of y), status, verify-proxy
+  and backup 0,
+  online update none.
 - A new permission installed for a run is proven by that run's own restart
   when possible (one restart, not two) and removed again if the run fails.
 - Every privileged change gets real integration coverage in the disposable
@@ -488,16 +494,32 @@ Never bypass a failed or missing check to publish.
   `host-guard.js` checks, update `host-compat.js`, `host_compat.py` and the
   guard together; `test/host-compat.test.js` runs it against every pinned
   host.
-- The interactive menu (`scripts/tui.py`) only chooses what install.py
-  runs; install.py keeps its single plan and confirmation. The menu's own
-  typed `UNINSTALL` before an uninstall is the owner's explicit requirement.
+- The management menu (`scripts/tui.py`) only chooses what install.py runs;
+  install.py keeps its single plan and confirmation, also for the typed
+  UNINSTALL and PURGE. Its structure is the owner's specification (v0.14.2):
+  six categories and exit, `0` back everywhere, no duplicate entries, no
+  security policy settings. `test/test_menu.py` pins it. Opening it must not
+  ask GitHub, wake Tianai, restart or write anything.
+- Online update and console proxy repair are separate permissions on every
+  deployment type (Docker: `agent/capabilities.json`; source: options of the
+  root-owned unit plus the helper's sudo rule). No flag, upgrade, repair or
+  helper update may grant, renew or widen one of them on the side; only a
+  terminal run that asks for exactly that does (`manager/access.py`,
+  `test/test_permissions.py`).
+- Results are what an inspection finds afterwards (`manager/results.py`),
+  never an exit status or an intention: a partial failure is reported as one,
+  and a rollback is "verified" only when the earlier version, registration
+  and behaviour were found again.
+- Text shown to an administrator is Chinese or English, never both: write
+  `lang.t('中文', 'English')` or a `中文 / English` pair, and give every fixed
+  English message an entry in `manager/messages.py`
+  (`test/test_localization.py` fails otherwise).
 - The `electerm-captcha` command (`scripts/manage_cli.py`, launcher and
   records in `manager/command.py`) is part of the install plan
   (`management-command`) and of the uninstall plan when recorded; the
   update worker never installs or changes it. It reuses the menu and
   install.py and implements no installer logic of its own; read-only
-  commands must stay read-only, and changes go through install.py's plan
-  (`restart`, outside install.py, asks once). Never overwrite or remove a
+  commands must stay read-only, and changes go through install.py's plan. Never overwrite or remove a
   file of that name the installer did not write, and never run, as root,
   an installed copy that others can modify. Tests redirect its state and
   bin directories; no test may write to the real ones.

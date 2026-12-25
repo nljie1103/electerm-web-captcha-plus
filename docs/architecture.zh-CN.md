@@ -31,7 +31,7 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 | 控制台界面 | `settings/native-security.jsx`、`settings/console/`、`settings/*.jsx`、`settings/*.css` | React 与 Ant Design 安全控制台，由 esbuild 构建为 `settings/native.js`。`native-security.jsx` 持有草稿、共用密码与全部接口请求；各栏目（`console/sections/`）通过 `ConsoleContext` 渲染，`console/save-rules.js` 判断草稿能否保存。厂商 SDK 测试在独立沙箱页面（`isolated-test`）中运行。 |
 | 登录界面 | `form.jsx`、`ui/`、`scripts/build.js` | 登录表单组件。`form.js` 只是一个加载器（`ui/entry.js`），由宿主通过 `clientFile` 提供；它在从 `client/` 加载表单的同时请求挑战。`ui/sdk-loader.js` 是厂商 SDK 唯一的加载器，`ui/request.js` 是唯一发送请求的位置（见[登录页的文件与请求](#登录页的文件与请求)）。 |
 | 天爱运行 | `runtime/`、`services/tianai/`、`assets/tianai/` | 在回环地址、随机端口上以独立令牌启动经过校验的内置 JAR，空闲时退出；SDK 构建为沙箱框架使用的一个自包含文档。 |
-| 安装器 | `bootstrap.sh`、`scripts/quick_install.py`、`scripts/install.py`、`scripts/manager/`、`scripts/manage-host.js` | 源码宿主与官方 Docker Compose 部署的一键安装、升级、查询与卸载，带暂存、备份与回滚。`install.py` 是命令行入口，每个操作都按同一顺序执行：只读检测（`manager/preflight.py` 以及 `provision_updater` 与 `proxy_repair/terminal_setup` 的 `assess` 函数）、一份执行计划与一次确认（`manager/consent.py`）、执行、结果清单（`manager/report.py`）。`manager/signature.py` 在执行下载版本的任何内容之前校验其发布签名，供 `bootstrap.sh`、管理命令与更新服务使用。执行已计划操作的代码以将要操作的事实调用 `consent.approved()`：不在已确认计划中的操作不会执行，事实与计划不符则停止运行。`quick_install.py` 只负责识别部署并交给 `install.py`。`manager/` 还包含供置备、更新代理与代理修复共用的宿主管理模块（`common`、`host_env`、`host_compat`、`deploy`、`systemd`、`source_install`、`docker_install`）。 |
+| 安装器 | `bootstrap.sh`、`scripts/quick_install.py`、`scripts/install.py`、`scripts/manager/`、`scripts/manage-host.js` | 源码宿主与官方 Docker Compose 部署的一键安装、升级、查询与卸载，带暂存、备份与回滚。`install.py` 是命令行入口，每个操作都按同一顺序执行：只读检测（`manager/preflight.py` 以及 `provision_updater` 与 `proxy_repair/terminal_setup` 的 `assess` 函数）、一份执行计划与一次确认（`manager/consent.py`）、执行，最后给出一份结果（`manager/report.py`），内容来自事后重新检查（`manager/results.py`）：成功、部分成功或失败；只有重新确认版本、注册与行为都恢复后，才把回滚记为已核实。`host_actions.py` 包含安装、升级、卸载之外的操作（授权、重启、备份、恢复、清理、新建 Docker 部署）。`manager/signature.py` 在执行下载版本的任何内容之前校验其发布签名，供 `bootstrap.sh`、管理命令与更新服务使用。执行已计划操作的代码以将要操作的事实调用 `consent.approved()`：不在已确认计划中的操作不会执行，事实与计划不符则停止运行。`quick_install.py` 负责识别部署、询问组件并交给 `install.py`。`manager/target.py` 描述一个部署，`components.py` 负责一次输入的组件选择与天爱运行时，`access.py` 负责各部署方式的两项宿主授权，`status.py` 提供菜单状态，`health.py` 是全面检查，`logs.py` 与 `redaction.py` 负责日志，`backups.py` 与 `restore.py` 负责本地备份，`removal.py` 负责完全卸载，`messages.py` 是所有固定消息的中文。`manager/` 还包含供置备、更新代理与代理修复共用的宿主管理模块（`common`、`host_env`、`host_compat`、`deploy`、`systemd`、`source_install`、`docker_install`）。 |
 | 宿主任务 | `scripts/update-agent.py`、`scripts/provision_updater.py`、`scripts/job_errors.py` | 可选的更新服务（以部署用户运行的 systemd 服务）处理控制台发起的在线更新与反向代理修复。 |
 | 反向代理修复 | `scripts/proxy_repair/`、`scripts/proxy-root.py`、`scripts/proxy_config.py`、`scripts/proxy_web.py` | 识别宿主前的 Nginx 站点，授权并调用 root 修复器，修改宿主 `.env`。`proxy_repair/` 是部署用户一侧：`root_helper`（已安装修复器的文件、摘要与调用）、`repair_plan`、`nginx_route`（HTTPS 站点与运行中的 Nginx master）、`sudo_rule`、`terminal_setup`（评估并执行授权、修复与迁移）、`web_job`（网页修复任务、日志、恢复与撤销）与 `env_file`。`proxy-root.py` 与 `proxy_config.py` 是 root 修复器本身；两侧以同一方式识别 Nginx master（`proxy_config.select_master`：服务的主进程，没有主进程的服务则取其控制组中唯一的 root master；宝塔/aaPanel 面板在服务之外重启 Nginx 时，由 `proxy_config.panel_master` 依据程序文件身份、命名空间、编译时配置与属主识别该 master）。`proxy_web.py` 只保留 v0.7.5 及更早版本的更新代理在线更新后会导入的名称。 |
 | 工具 | `tools/`、`.github/` | 代码检查工具（`tools/lint/`）与仅测试使用的依赖（`tools/test/`）各有独立锁文件，不进入主机安装。版本一致性、许可证与必需检查校验，CI、CodeQL、发布流程及一次性集成测试环境。历史 Electerm Web Plus 同步工具已在 v0.13.0 删除，仅保留在 Git 历史中。 |
@@ -77,6 +77,8 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 
 `scripts/manage_cli.py` 是持久的 `electerm-captcha` 命令，启动器与部署记录由 `manager/command.py` 管理。它复用菜单（`tui.py`）与 `install.py`；从已安装副本运行时，安装与升级通过 `manager/release.py` 下载的精确正式版本执行。只读命令不做任何更改，变更沿用安装器的计划与一次确认。`electerm-captcha limits` 读取保护引擎写入的状态文件（设置目录中的 `limits-status.json`，权限 0600，不含客户端地址）。
 
+菜单只显示状态，并为每个操作启动一次 `install.py`；其中没有安装逻辑、安全策略或第二次确认。状态（`manager/status.py`）来自文件、systemd、Docker 与本机监听端口：不访问 GitHub，不启动天爱，也不写入任何内容。安装器通过私有文件把结果交给菜单，因此从不只凭退出状态判断操作结果。
+
 ## 数据
 
 | 数据 | 位置 | 保护方式 |
@@ -86,6 +88,7 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 | 限流状态（`limits-status.json`） | 设置目录 | 0600；只含计数与限制，不含任何地址 |
 | 服务端失败日志（`failure-log.js`） | 宿主进程的标准错误输出（systemd 日志或容器日志） | 每行只含模块、固定代码以及错误类型和系统代码（如 `EACCES`、`ECONNREFUSED`），不含错误消息或任何值；一分钟内的重复只计数、不逐条输出 |
 | 更新与修复请求及状态 | 配置目录中的 `online-update/` | 与更新服务交换的私有文件；更新服务不执行其中的任何路径或命令 |
+| 备份 | Compose 文件旁的 `backups/saved/`，源码部署为 `~/.local/state/electerm-captcha-plus/backups/` | 目录 0700、文件 0600；清单记录每个文件的摘要与部署身份；使用前核对数据库与密钥是否匹配 |
 | 修复计划 | 经管理员同意一次性写入的 root 所有计划文件 | 只由 root 修复器读取 |
 
 ## 配置字段
@@ -96,9 +99,9 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 
 网页进程以部署用户运行，永远不获得通用 sudo 权限。
 
-- **更新服务**：仅在安装器征得同意后安装，作为同一用户的 systemd 服务。只接受私有队列中的固定请求类型，只下载本仓库的正式版本标签，用已安装版本中的密钥校验其签名（`manager/signature.py`），再运行该版本中的安装器。源码宿主的停启只通过精确授权这两条 `systemctl` 命令的 sudoers 规则完成。
-- **root 修复器**：`proxy-root.py` 与 `proxy_config.py` 经管理员在终端明确同意后安装为 root 所有文件，只在终端安装或升级的同一份计划中更新，网页更新永远不会替换它们。只接受针对固定 root 所有计划的 `check`、`status`、`apply`、`rollback` 与 `commit`；`revoke` 需要管理员本人的 sudo。Nginx 以 root 解析任何配置前，修复器先校验整个 include 树；每次变更都有事务日志、备份与回滚。
-- **Docker 宿主代理**：在以 root 管理的 Docker 主机上，同一更新服务以 root 运行（`docker_agent.py`，由 `update-agent.py --docker-home` 启动），只服务一个已注册的 Compose 服务。它始终守护注册（见下文“持久化”）。其他能力（`agent/capabilities.json`：在线更新，以及限时、仅可使用一次的后台修复授权）在终端分别授予。容器唯一可写的宿主路径是请求目录（`queue/`，挂载在设置目录的 `online-update/` 上）；宿主代理从 root 所有的上级目录打开它一次，并通过不跟随链接的 `O_PATH` 描述符读取其中条目。更新只以 `--pull never` 重建该服务；修复复用 root 修复器，把代理信任写入 `host/proxy-trust.env`（root 所有，只读挂载），重启容器并端到端验证 HTTPS 链路。
+- **更新服务**：仅在安装器征得同意后安装，作为同一用户的 systemd 服务。只接受私有队列中的固定请求类型，只下载本仓库的正式版本标签，用已安装版本中的密钥校验其签名（`manager/signature.py`），再运行该版本中的安装器。源码宿主的停启只通过精确授权这两条 `systemctl` 命令的 sudoers 规则完成。在线更新与网页修复分别授权：服务单元的参数写明可以执行哪一项（另一项即使被请求也会拒绝），网页修复还需要修复器自己的 sudoers 规则，最后一项撤销时共用的服务权限一并移除。
+- **root 修复器**：`proxy-root.py` 与 `proxy_config.py` 经管理员在终端明确同意后安装为 root 所有文件，只在终端安装或升级的同一份计划中更新，网页更新永远不会替换它们。只接受针对固定 root 所有计划的 `check`、`status`、`inspect`、`apply`、`rollback` 与 `commit`；`revoke` 需要管理员本人的 sudo。Nginx 以 root 解析任何配置前，修复器先校验整个 include 树；每次变更都有事务日志、备份与回滚。
+- **Docker 宿主代理**：在以 root 管理的 Docker 主机上，同一更新服务以 root 运行（`docker_agent.py`，由 `update-agent.py --docker-home` 启动），只服务一个已注册的 Compose 服务。它始终守护注册（见下文“持久化”）。其他能力（`agent/capabilities.json`：在线更新，以及限时、仅可使用一次的后台修复授权）在终端分别授予和撤销；终端修复不需要也不消耗后台授权。容器唯一可写的宿主路径是请求目录（`queue/`，挂载在设置目录的 `online-update/` 上）；宿主代理从 root 所有的上级目录打开它一次，并通过不跟随链接的 `O_PATH` 描述符读取其中条目。更新只以 `--pull never` 重建该服务；修复复用 root 修复器，把代理信任写入 `host/proxy-trust.env`（root 所有，只读挂载），重启容器并端到端验证 HTTPS 链路。
 - **协议版本**：两个修复器文件中的 `PROTOCOL` 标识接口版本。兼容改动保持不变；安全修复或接口变化会递增，每台主机需要在终端重新授权一次。每个已发布修复器的摘要记录在 `RELEASED_HELPERS` 中，由 `tools/check-release.py` 校验。
 - **已有的宽泛 sudo**：部署用户本已可免密码以 root 运行任意命令时，安装器在计划中说明有限授权不会增加隔离，并且从不修改该用户的 sudoers 规则（见 docs/install.zh-CN.md 的“部署用户的权限”）。
 

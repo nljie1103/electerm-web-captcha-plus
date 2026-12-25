@@ -25,8 +25,28 @@ def checkout_available():
     return (common.ROOT / '.git').exists()
 
 
-def latest_tag(timeout=60):
-    """The highest vX.Y.Z tag of the official repository (no network: InstallError)."""
+def verified_checkout():
+    """The release tag this checkout is, when its signature verifies and HEAD is
+    exactly the signed commit; None for an installed copy or a working copy."""
+    if not checkout_available():
+        return None
+    try:
+        tag = 'v' + deploy.version(common.ROOT)
+        commit = signature.verify_release(common.ROOT, tag)
+        head = subprocess.run(
+            ['git', '-C', str(common.ROOT), 'rev-parse', 'HEAD'],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+        ).stdout.strip()
+        return tag if head == commit else None
+    except (signature.SignatureError, OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return None
+
+
+def tags(timeout=60):
+    """Every vX.Y.Z tag of the official repository, newest first (needs the network)."""
     try:
         result = subprocess.run(
             ['git', 'ls-remote', '--tags', '--refs', deploy.REPO],
@@ -47,7 +67,12 @@ def latest_tag(timeout=60):
         if match:
             versions.append(tuple(int(x) for x in match.groups()))
     common.require(versions, 'No release tags found in ' + deploy.REPO)
-    return 'v' + '.'.join(str(x) for x in max(versions))
+    return ['v' + '.'.join(str(x) for x in v) for v in sorted(set(versions), reverse=True)]
+
+
+def latest_tag(timeout=60):
+    """The highest vX.Y.Z tag of the official repository (no network: InstallError)."""
+    return tags(timeout)[0]
 
 
 def newer(a, b):

@@ -75,7 +75,7 @@ backups=$(find "$work/.captcha-plus-electerm-web" -maxdepth 1 -name 'extension-b
 pass 'three upgrades, two backups kept'
 
 step 'Uninstall restores the official service'
-with_tty y bash "$repo/install.sh" docker uninstall --compose-file "$compose" >"$work/uninstall.log" 2>&1 || { cat "$work/uninstall.log"; fail 'uninstall failed'; }
+with_tty UNINSTALL bash "$repo/install.sh" docker uninstall --compose-file "$compose" >"$work/uninstall.log" 2>&1 || { cat "$work/uninstall.log"; fail 'uninstall failed'; }
 expect_confirmations 1 "$(cat "$work/uninstall.log")" 'docker uninstall'
 wait_status 200 "http://127.0.0.1:$port/" 180
 expect_status 404 "http://127.0.0.1:$port/captcha-settings/"

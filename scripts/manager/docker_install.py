@@ -14,7 +14,17 @@ import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import common, compose_registration, deploy, docker_host, host_compat, standalone
+from . import (
+    common,
+    compose_registration,
+    deploy,
+    docker_host,
+    host_compat,
+    lang,
+    messages,
+    report,
+    standalone,
+)
 
 MOUNT = compose_registration.MOUNT
 DOCKER_HOST = host_compat.CONTAINER_HOST
@@ -214,20 +224,22 @@ def docker_preflight(cmd, name, service, path, home):
         )
         common.require(
             files == [str(path)] or (override.is_file() and files == [str(path), str(override)]),
-            '容器由其他 Compose 文件创建 / The container of service '
-            + name
-            + ' was created from '
-            + (', '.join(f for f in files if f) or 'an unknown Compose file')
-            + ', not from '
-            + str(path)
-            + '. Docker keeps one container per Compose project and service. If this deployment '
-            'moved here, stop the host agent of the old one (systemctl disable --now '
-            'captcha-plus-agent-<id>.service), create the container from this file '
-            '(docker compose -f '
-            + str(path)
-            + ' up --no-start --force-recreate '
-            + name
-            + ') and run this again. Otherwise keep the other Compose files and integrate manually.',
+            lang.t(
+                f'服务 {name} 的容器由其他 Compose 文件创建：'
+                + ('、'.join(f for f in files if f) or '未知文件')
+                + f'，而不是 {path}。Docker 对每个 Compose 项目的每个服务只保留一个容器。'
+                '如果部署已移到这里，请停用旧位置的宿主任务服务（systemctl disable --now '
+                'captcha-plus-agent-<id>.service），用此文件创建容器（docker compose -f '
+                f'{path} up --no-start --force-recreate {name}）后重新运行。'
+                '否则请保留其他 Compose 文件并手动集成。',
+                f'The container of service {name} was created from '
+                + (', '.join(f for f in files if f) or 'an unknown Compose file')
+                + f', not from {path}. Docker keeps one container per Compose project and service. '
+                'If this deployment moved here, stop the host agent of the old one (systemctl '
+                'disable --now captcha-plus-agent-<id>.service), create the container from this '
+                f'file (docker compose -f {path} up --no-start --force-recreate {name}) and run '
+                'this again. Otherwise keep the other Compose files and integrate manually.',
+            ),
         )
         prior = 'override' if len(files) == 2 else 'compose'
         prior_cmd = cmd + (['-f', str(override)] if prior == 'override' else [])
@@ -328,7 +340,7 @@ const expected=process.argv[1]==='1';
  if(settings.status===401||settings.status===403)process.exit(0);}
  }catch{}await new Promise(r=>setTimeout(r,1000));}process.exit(1)})()"""
     common.run(*cmd, 'exec', '-T', name, 'node', '-e', probe, '1' if extension else '0')
-    print('HTTP startup probe passed.')
+    print(lang.t('HTTP 启动检查通过。', 'HTTP startup probe passed.'))
 
 
 def recreate(cmd, name, wait=True):
@@ -352,7 +364,13 @@ def retire_override(home):
         (home / 'backups').mkdir(mode=0o700, exist_ok=True)
         target = deploy.reserve_backup(home / 'backups' / LEGACY_OVERRIDE)
         override.rename(target)
-        print('Retired the pre-0.9.0 Compose override; kept at:', target)
+        print(
+            lang.t(
+                '旧版 Compose 覆盖文件已停用，保留在：',
+                'Retired the pre-0.9.0 Compose override; kept at: ',
+            )
+            + str(target)
+        )
 
 
 def docker(args):
@@ -383,17 +401,19 @@ def docker_locked(args, path, cmd, name, service, home):
     if args.action == 'status':
         if deploy.managed(destination):
             state, _ = compose_registration.status(path, home)
-            print('Extension version:', deploy.version(destination))
-            print('Compose registration:', state, '·', path)
+            messages.say('Extension version:', deploy.version(destination))
+            messages.say('Compose registration:', state, '·', path)
             common.run(*cmd, 'ps', name)
         else:
-            print('No installer-managed Docker extension.')
+            messages.say('No installer-managed Docker extension.')
         return
     project = args.project_name
     if args.action == 'uninstall':
         common.require(deploy.managed(destination), 'No installer-managed Docker extension.')
         image, prior, _ = docker_preflight(cmd, name, service, path, home)
         before = path.read_bytes()
+        report.stage('remove')
+        report.touched()
         changed = compose_registration.unregister(path, name, home, project)
         try:
             recreate(cmd, name)
@@ -405,7 +425,9 @@ def docker_locked(args, path, cmd, name, service, home):
             recreate(rollback, name, wait=False)
             raise
         retire_override(home)
-        print('Extension unregistered; code, official data volume and security database retained.')
+        print(
+            lang.t('已从 Compose 文件注销扩展。', 'Extension unregistered from the Compose file.')
+        )
         return
     common.require(args.action != 'upgrade' or deploy.managed(destination), 'Install first.')
     common.require(
@@ -433,6 +455,7 @@ def docker_locked(args, path, cmd, name, service, home):
             raise common.InstallError(
                 str(exc) + '. ' + manual_registration(path, name, home, queue)
             ) from None
+    report.stage('prepare')
     stage = deploy.stage_release(
         destination,
         deploy.ref_for(args.version),
@@ -447,6 +470,8 @@ def docker_locked(args, path, cmd, name, service, home):
     state_before = state_file.read_bytes() if state_file.exists() else None
     backup = None
     swapped = False
+    report.stage('switch')
+    report.touched()
     try:
         backup = deploy.activate(stage, destination)
         swapped = True
@@ -457,6 +482,7 @@ def docker_locked(args, path, cmd, name, service, home):
         compose_registration.register(path, name, home, project, queue)
         common.run(*cmd, 'config', '--quiet')
         recreate(cmd, name)
+        report.stage('verify')
         check_http(cmd, name, True)
         # What Docker actually created: from this Compose file, with every
         # CAPTCHA Plus mount (a stale or second Compose file is a failure).
@@ -492,18 +518,26 @@ def docker_locked(args, path, cmd, name, service, home):
         if stage.exists():
             shutil.rmtree(stage)
     retire_override(home)
+    # For the automatic backup made before this run (manager/backups.py).
+    args.retired = backup
+    args.healthy = True
     if backup:
-        print('Previous extension retained at:', backup)
+        print(lang.t('旧版本保留在：', 'Previous extension retained at: ') + str(backup))
     deploy.prune_extension_backups(destination, keep)
     if standalone.is_record(path):
         print(
-            'CAPTCHA Plus is part of container',
-            path.parent.name + '; to change its options or image, run it again with docker run:',
-            'the host agent adds CAPTCHA Plus to the new container.',
+            lang.t(
+                f'CAPTCHA Plus 已成为容器 {path.parent.name} 的一部分；需要修改容器选项或镜像时，用 docker run 重新创建，'
+                '宿主代理会把 CAPTCHA Plus 加入新容器。',
+                f'CAPTCHA Plus is part of container {path.parent.name}; to change its options or image, run it '
+                'again with docker run: the host agent adds CAPTCHA Plus to the new container.',
+            )
         )
         return
     print(
-        'CAPTCHA Plus is registered in',
-        path,
-        '(between its BEGIN/END Electerm Web CAPTCHA Plus comments): keep those lines when editing the file.',
+        lang.t(
+            f'CAPTCHA Plus 已注册在 {path}（BEGIN/END Electerm Web CAPTCHA Plus 注释之间）：编辑该文件时请保留这些行。',
+            f'CAPTCHA Plus is registered in {path} (between its BEGIN/END Electerm Web CAPTCHA Plus comments): '
+            'keep those lines when editing the file.',
+        )
     )

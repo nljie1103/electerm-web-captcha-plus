@@ -10,7 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import install as m
 import provision_updater as p
-from manager import common, deploy, source_install
+from manager import common, deploy, report, source_install
 
 
 class ProvisionTests(unittest.TestCase):
@@ -108,7 +108,7 @@ class ProvisionTests(unittest.TestCase):
             shutil.rmtree(result)
             # A failed Tianai setup or self-test never fails the installation.
             result, tianai, run, out = stage(1)
-            self.assertIn(deploy.TIANAI_FAILED, out)
+            self.assertIn(('failed', deploy.TIANAI, deploy.TIANAI_FAILED), report._entries)
             self.assertTrue(
                 any('npm prune' in c.args[2] for c in run.call_args_list if c.args[0] == 'sh')
             )
@@ -121,16 +121,19 @@ class ProvisionTests(unittest.TestCase):
             }
             result, tianai, run, out = stage(0, protected)
             self.assertEqual(tianai, [])
-            self.assertIn('Tianai is not supported there', out)
+            outcome, name, reason = report._entries[-1]
+            self.assertEqual((outcome, name), ('skipped', deploy.TIANAI))
+            self.assertIn('Tianai is not supported there', reason)
             self.assertTrue((result / '.runtime/tianai-enabled').is_file())
 
     def test_missing_updater_permissions_do_not_fail_extension_install(self):
         import io
-        from contextlib import redirect_stderr
+        from contextlib import redirect_stdout
 
-        with patch.object(
-            sys, 'argv', ['install.py', 'source', 'upgrade', '--stopped', '--online-update']
-        ), patch.object(source_install, 'source') as install, patch.object(
+        args = ['install.py', 'source', 'upgrade', '--systemd', 'h.service', '--online-update']
+        with patch.object(sys, 'argv', args), patch.object(
+            source_install, 'source'
+        ) as install, patch.object(
             m.preflight, 'source', return_value=(Path('/srv/h'), Path('/srv/d'), '0.7.9')
         ), patch.object(
             p, 'assess', return_value={'state': None, 'ctl': None, 'user': 'u', 'settings': None}
@@ -138,10 +141,16 @@ class ProvisionTests(unittest.TestCase):
             p, 'provision', side_effect=common.InstallError('Noninteractive authorization required')
         ):
             output = io.StringIO()
-            with redirect_stderr(output):
+            with redirect_stdout(output):
                 self.assertEqual(m.main(), 0)
             install.assert_called_once()
-            self.assertIn('Extension installation succeeded', output.getvalue())
+            text = output.getvalue()
+            # The extension is installed; the permission is not, and says why.
+            self.assertIn('[Partial Success]', text)
+            self.assertRegex(text, r'\[完成 / Done\] CAPTCHA Plus 核心扩展')
+            self.assertRegex(
+                text, r'\[失败 / Failed\] .*Online update.*Noninteractive authorization required'
+            )
 
     def test_authorization_rule_is_exact_and_validates_inputs(self):
         rule = p.permission_rule('ubuntu', '/usr/bin/systemctl', 'electerm-web.service')
