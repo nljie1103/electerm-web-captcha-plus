@@ -184,6 +184,22 @@
             "integration_id": 15368
           },
           {
+            "context": "Integration proxy-login (amd64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration proxy-login (arm64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration proxy-login-panel (amd64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration proxy-login-panel (arm64)",
+            "integration_id": 15368
+          },
+          {
             "context": "Integration login-limiter (amd64)",
             "integration_id": 15368
           },
@@ -213,6 +229,22 @@
           },
           {
             "context": "Integration docker-standalone (arm64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration docker-proxy-login (amd64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration docker-proxy-login (arm64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration docker-proxy-login-panel (amd64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Integration docker-proxy-login-panel (arm64)",
             "integration_id": 15368
           },
           {

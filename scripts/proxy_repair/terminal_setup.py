@@ -15,7 +15,7 @@ import provision_updater
 import proxy_config
 from manager import common, consent, deploy, host_env, lang, messages, report
 
-from . import env_file, nginx_route, repair_plan, root_helper, sudo_rule, web_job
+from . import env_file, nginx_route, repair_plan, root_helper, site_files, sudo_rule, web_job
 
 
 def assess(args, settings, domain=None, web=True):
@@ -308,6 +308,7 @@ def describe(found, plan):
         'authorize': [('install', helper + ' · ' + route)] + ([('grant', rule)] if web else []),
     }[kind]
     first, *rest = texts
+    repair_plan.name_site_files(plan, found.get('sites'))
     plan.need('repair', facts(found), first[0], first[1])
     for section, text in rest:
         plan.note(section, text)
@@ -455,20 +456,14 @@ def legacy_terminal_repair(host, env, port, domain=None):
     domain = names[0]
     repair_plan.verify_domain(domain, env)
     route, _ = proxy_config.locate_route(sanitized, domain, port)
+    layout, config = site_files.layout(sanitized, route)
     common.require(
-        Path(route).resolve() == Path(name).resolve(),
+        config == site_files.layout(sanitized, name)[1],
         'Terminal repair is not in the site that serves this domain',
     )
-    layout, config = proxy_config.config_layout(sanitized, route)
+    # The proof's content in the private directories is compared through sudo below.
     private = {str(directory) for directory in proxy_config.LEGACY_PRIVATE_DIRS}
-    for file in files:
-        # Includes in the root-only private directories cannot even be
-        # inspected by this user; the proof's content is compared through
-        # sudo below instead.
-        if str(Path(file).parent) in private:
-            continue
-        proxy_config.root_owned(Path(file).parent.resolve())
-        proxy_config.root_owned(Path(file).resolve())
+    site_files.trusted(name for name in files if str(Path(name).parent) not in private)
     include = Path(match.group(1))
     common.require(
         common.run('sudo', 'cat', '--', include, capture=True)
@@ -508,8 +503,8 @@ def migrate_terminal_repair(helper, legacy, port):
         old.rstrip('\n') == legacy['text'].rstrip('\n') and old.count(legacy['line']) == 1,
         'Nginx site changed during migration; retry',
     )
-    st = config.stat()
-    mode, gid = format(stat.S_IMODE(st.st_mode), '04o'), st.st_gid
+    _, gid, mode = site_files.status([config])[str(config)]
+    mode = format(stat.S_IMODE(mode), '04o')
     changed = False
     with tempfile.TemporaryDirectory(prefix='captcha-plus-migrate-') as work:
         work = Path(work)
@@ -697,7 +692,7 @@ def record_restored(update, present):
     )
 
 
-def terminal_repair(args, domain=None):
+def terminal_repair(args):
     """`source repair-ip`: the console's repair job, run now from the host terminal.
 
     Same root helper, same job, same rollback. A host without a helper gets
@@ -719,7 +714,7 @@ def terminal_repair(args, domain=None):
         'Upgrade the installed extension to v0.6.6 or later first',
     )
     settings = private_settings_dir(host)
-    if not configure(args, settings, domain or args.domain, web=False):
+    if not configure(args, settings, args.domain, web=False):
         raise common.InstallError('Repair not configured')
     command = [
         'source',

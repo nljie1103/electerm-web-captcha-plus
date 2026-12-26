@@ -342,7 +342,7 @@ def repair_details(grant):
 
 
 def status_payload(
-    state, tag, phase, error, operation, code, grant, caps, notice, failed_domain=None
+    state, tag, phase, error, operation, code, grant, caps, notice, failed_domain=None, refused=()
 ):
     return {
         'state': state,
@@ -361,13 +361,15 @@ def status_payload(
             'guard': True,
         },
         'failedDomain': failed_domain,
+        'notRepaired': list(refused),
         **repair_details(grant),
     }
 
 
 def process(queue, dep, release, progress_status, caps):
-    """Run one queued request; return (state, tag, operation, phase, error, code, domain)
-    or None. domain is the one whose end-to-end check failed, if one did."""
+    """Run one queued request; return (state, tag, operation, phase, error, code, domain,
+    refused) or None. domain is the one whose end-to-end check failed, if one did;
+    refused are [domain, code] a finished repair left as they were."""
     s = queue.lstat('request.json')
     if s is None:
         return None
@@ -375,7 +377,7 @@ def process(queue, dep, release, progress_status, caps):
         if time.time() - s.st_mtime < STALE_REQUEST_SECONDS:
             return None
         queue.discard_stale()
-        return 'failed', None, None, 'checking', 'failed-checking', 'invalid-request', None
+        return 'failed', None, None, 'checking', 'failed-checking', 'invalid-request', None, []
     queue.unlink('active.json')
     marker = os.open(
         'active.json', os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=queue.fd
@@ -385,7 +387,7 @@ def process(queue, dep, release, progress_status, caps):
         f.write('running\n')
     state = load_state(dep.home)
     tag = operation = None
-    phase, error, code, failed_domain = 'checking', None, None, None
+    phase, error, code, failed_domain, refused = 'checking', None, None, None, []
     stop = threading.Event()
     thread = None
     try:
@@ -441,7 +443,9 @@ def process(queue, dep, release, progress_status, caps):
         else:
             from proxy_repair import docker_job
 
-            docker_job.repair(dep, caps['repair'], progress, web=True)
+            refused = update_agent.not_repaired(
+                docker_job.repair(dep, caps['repair'], progress, web=True)
+            )
             caps['repair']['consumedAt'] = int(time.time())
             docker_host.save_capabilities(dep.home, caps)
             state['history'].append(
@@ -469,7 +473,7 @@ def process(queue, dep, release, progress_status, caps):
         queue.unlink('request.json')
     if operation:
         update_agent.job_log(operation, 'end', result)
-    return result, tag, operation, phase, error, code, failed_domain
+    return result, tag, operation, phase, error, code, failed_domain, refused
 
 
 GUARD_SECONDS = 5
@@ -929,6 +933,7 @@ def main(argv=None):
         'code': None,
         'notice': None,
         'domain': None,
+        'refused': [],
     }
     with contextlib.suppress(OSError, ValueError, TypeError):
         previous = queue.read('status.json')
@@ -941,6 +946,7 @@ def main(argv=None):
                 operation=previous.get('operation'),
                 code=previous.get('errorCode'),
                 domain=previous.get('failedDomain'),
+                refused=previous.get('notRepaired') or [],
             )
     from proxy_repair import docker_job
 
@@ -962,18 +968,32 @@ def main(argv=None):
             error='interrupted',
             operation=operation,
             code=code,
+            domain=None,
+            refused=[],
         )
         queue.unlink('request.json')
         queue.unlink('active.json')
     guard = Guard(dep)
     watcher = StartWatcher(dep.filters())
 
-    def publish(state, tag, phase, operation, error=None, code=None, notice=None, domain=None):
+    def publish(
+        state, tag, phase, operation, error=None, code=None, notice=None, domain=None, refused=()
+    ):
         caps = docker_host.capabilities(dep.home)
         queue.write(
             'status.json',
             status_payload(
-                state, tag, phase, error, operation, code, caps.get('repair'), caps, notice, domain
+                state,
+                tag,
+                phase,
+                error,
+                operation,
+                code,
+                caps.get('repair'),
+                caps,
+                notice,
+                domain,
+                refused,
             ),
         )
 
@@ -989,10 +1009,11 @@ def main(argv=None):
             last['code'],
             last['notice'],
             last['domain'],
+            last['refused'],
         )
         result = process(queue, dep, release, publish, caps)
         if result:
-            state, tag, operation, phase, error, code, domain = result
+            state, tag, operation, phase, error, code, domain, refused = result
             last.update(
                 state=state,
                 tag=tag,
@@ -1002,8 +1023,9 @@ def main(argv=None):
                 code=code,
                 notice=None,
                 domain=domain,
+                refused=refused,
             )
-            publish(state, tag, phase, operation, error, code, None, domain)
+            publish(state, tag, phase, operation, error, code, None, domain, refused)
             queue.unlink('active.json')
             if state == 'succeeded' and operation == 'update':
                 # Load the agent shipped with the newly installed release.

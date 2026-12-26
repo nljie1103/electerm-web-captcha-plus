@@ -46,8 +46,10 @@ export function within(path, root) {
 function baota({ marker = paths.marker, roots = paths.roots, read = readFileSync, stat = statSync } = {}) {
   try {
     if (!stat(marker).isFile()) return { present: false, source: 'builtin', roots: [...roots] }
-  } catch {
-    return { present: false, source: 'builtin', roots: [...roots] }
+  } catch (error) {
+    // The panel's directory is closed to ordinary users (mode 600): being
+    // refused means that the panel is there.
+    if (error?.code !== 'EACCES') return { present: false, source: 'builtin', roots: [...roots] }
   }
   try {
     const extra = jobsRoots(read(marker).subarray(0, JOBS_LIMIT).toString('utf8'))

@@ -76,6 +76,29 @@ class ProtectedTrees(unittest.TestCase):
         self.assertEqual(record['state'], 'supported')
         self.assertFalse(record['baota']['present'])
 
+    def test_a_panel_that_lets_only_root_look_is_a_panel(self):
+        # As on a real host: class/ and class/jobs.py have mode 600, and the
+        # deployment user installs a source deployment beside the panel.
+        def refusing(real):
+            def call(path, *args, **kwargs):
+                if str(path) == str(self.marker):
+                    raise PermissionError(13, 'Permission denied', str(path))
+                return real(path, *args, **kwargs)
+
+            return call
+
+        outside = self.root / 'srv'
+        outside.mkdir()
+        with patch.object(environment.os, 'stat', refusing(os.stat)), patch.object(
+            Path, 'open', refusing(Path.open)
+        ):
+            inside = self.assess(self.protected)
+            beside = self.assess(outside)
+        self.assertEqual(inside['state'], 'protected_environment')
+        self.assertEqual(inside['baota']['source'], 'builtin')
+        self.assertEqual(beside['state'], 'supported')
+        self.assertTrue(beside['baota']['present'])
+
     def test_an_unresolvable_path_is_unknown(self):
         record = self.assess(self.root / 'gone')
         self.assertEqual(record['state'], 'unknown')

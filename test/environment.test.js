@@ -60,6 +60,15 @@ test('without BaoTa nothing is protected; an unresolvable path is unknown', () =
   assert.deepEqual(missing, { state: 'unknown', reason: 'path-unresolved', path: '/nowhere' })
 })
 
+test('a panel that lets only root look is a panel', () => {
+  const refused = fail(Object.assign(new Error('EACCES'), { code: 'EACCES' }))
+  const closed = { marker, realpath: p => p, stat: refused, read: refused }
+  assert.equal(assessDirectory('/www/server/panel/x', closed).state, 'protected_environment')
+  const beside = assessDirectory('/srv/electerm', closed)
+  assert.equal(beside.state, 'supported')
+  assert.deepEqual(beside.baota, { present: true, source: 'builtin', root: null })
+})
+
 test('roots from jobs.py are added to the built-in list', () => {
   const read = () => Buffer.from('["/opt/custom","","root",600,True]')
   const result = assessDirectory('/opt/custom/app', { marker, realpath: p => p, stat: present.stat, read })

@@ -218,7 +218,8 @@ jobs:
         arch: [amd64, arm64]
         scenario: [source-lifecycle, nginx-repair, helper-upgrade, terminal-migration, authorization-reuse,
                    nginx-repair-sudo-rs, authorization-reuse-sudo-rs, nginx-repair-panel, nginx-repair-panel-sudo-rs,
-                   proxy-topologies, proxy-topologies-panel, login-limiter, docker-compose, docker-host, docker-standalone]
+                   proxy-topologies, proxy-topologies-panel, proxy-login, proxy-login-panel, login-limiter,
+                   docker-compose, docker-host, docker-standalone, docker-proxy-login, docker-proxy-login-panel]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -234,7 +235,12 @@ jobs:
         run: tools/ci/prepare-host.sh "$HOST_SHA" "$RUNNER_TEMP/host" --build
         env:
           # The newest host in these scenarios, the long-term baseline in the others.
-          HOST_SHA: ${{ contains(fromJSON('["source-lifecycle", "proxy-topologies", "proxy-topologies-panel"]'), matrix.scenario) && env.HOST_006A58B || env.HOST_F9BCA38 }}
+          HOST_SHA: ${{ contains(fromJSON('["source-lifecycle", "proxy-topologies", "proxy-topologies-panel", "proxy-login", "proxy-login-panel"]'), matrix.scenario) && env.HOST_006A58B || env.HOST_F9BCA38 }}
+      - name: Browser for the scenarios that use the site as a visitor does
+        if: ${{ contains(matrix.scenario, 'proxy-login') }}
+        run: |
+          npm ci --prefix tools/test
+          tools/test/node_modules/.bin/playwright install --with-deps chromium
       - name: Run scenario in a disposable environment
         run: tools/ci/integration/run.sh "$SCENARIO"
         env:

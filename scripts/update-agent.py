@@ -103,6 +103,13 @@ def write_status(
             os.unlink(name)
 
 
+def not_repaired(result):
+    """[[domain, code]] a finished repair left as they were, for the status file,
+    which the console reads up to a fixed size."""
+    refused = result.get('refused', ()) if isinstance(result, dict) else ()
+    return [list(item) for item in refused][:8]
+
+
 def latest_stable():
     request = urllib.request.Request(
         RELEASE,
@@ -489,6 +496,7 @@ def process_request(
     error = None
     code = None
     failed_domain = None
+    refused = []
     details = {**repair_details(settings, command), **capabilities(allow_update, repair_domain)}
     try:
         with failing_as('invalid-request'):
@@ -549,7 +557,7 @@ def process_request(
                 from proxy_repair import web_job
 
                 repair = web_job.repair_job
-            repair(settings, destination, command, progress)
+            refused = not_repaired(repair(settings, destination, command, progress))
         elif perform is upgrade:
             perform(tag, settings, destination, command, progress)
         else:
@@ -582,7 +590,7 @@ def process_request(
         operation,
         repair_domain,
         code,
-        extra={**details, 'failedDomain': failed_domain},
+        extra={**details, 'failedDomain': failed_domain, 'notRepaired': refused},
     )
     if operation:
         job_log(operation, 'end', state)
@@ -624,11 +632,12 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         state, tag = 'idle', None
         phase, error, operation, code = None, None, None, None
-        failed_domain = None
+        failed_domain, refused = None, []
         try:
             last = read_private(queue / 'status.json')
             if last.get('state') in ('succeeded', 'failed'):
                 state, tag = last['state'], last.get('tag')
+                failed_domain, refused = last.get('failedDomain'), last.get('notRepaired') or []
                 phase, error, operation, code = (
                     last.get('phase'),
                     last.get('error'),
@@ -658,6 +667,7 @@ def main():
             else:
                 state, error, code = 'failed', 'interrupted', 'interrupted'
             operation = interrupted
+            failed_domain, refused = None, []
             tag = None
             phase = None
             (queue / 'request.json').unlink(missing_ok=True)
@@ -678,6 +688,7 @@ def main():
                     **repair_details(settings, command),
                     **capabilities(not args.no_update, domain),
                     'failedDomain': failed_domain,
+                    'notRepaired': refused,
                 },
             )
             result = process_request(
@@ -698,6 +709,7 @@ def main():
                     last.get('errorCode'),
                 )
                 failed_domain = last.get('failedDomain')
+                refused = last.get('notRepaired') or []
                 notice = None
                 _repair_probe_cache.clear()
                 if state == 'succeeded' and operation == 'update':

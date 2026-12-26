@@ -33,7 +33,7 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 | 天爱运行 | `runtime/`、`services/tianai/`、`assets/tianai/` | 在回环地址、随机端口上以独立令牌启动经过校验的内置 JAR，空闲时退出；SDK 构建为沙箱框架使用的一个自包含文档。 |
 | 安装器 | `bootstrap.sh`、`scripts/quick_install.py`、`scripts/install.py`、`scripts/manager/`、`scripts/manage-host.js` | 源码宿主与官方 Docker Compose 部署的一键安装、升级、查询与卸载，带暂存、备份与回滚。`install.py` 是命令行入口，每个操作都按同一顺序执行：只读检测（`manager/preflight.py` 以及 `provision_updater` 与 `proxy_repair/terminal_setup` 的 `assess` 函数）、一份执行计划与一次确认（`manager/consent.py`）、执行，最后给出一份结果（`manager/report.py`），内容来自事后重新检查（`manager/results.py`）：成功、部分成功或失败；只有重新确认版本、注册与行为都恢复后，才把回滚记为已核实。`host_actions.py` 包含安装、升级、卸载之外的操作（授权、重启、备份、恢复、清理、新建 Docker 部署）。`manager/signature.py` 在执行下载版本的任何内容之前校验其发布签名，供 `bootstrap.sh`、管理命令与更新服务使用。执行已计划操作的代码以将要操作的事实调用 `consent.approved()`：不在已确认计划中的操作不会执行，事实与计划不符则停止运行。`quick_install.py` 负责识别部署、询问组件并交给 `install.py`。`manager/target.py` 描述一个部署，`components.py` 负责一次输入的组件选择与天爱运行时，`access.py` 负责各部署方式的两项宿主授权，`status.py` 提供菜单状态，`health.py` 是全面检查，`logs.py` 与 `redaction.py` 负责日志，`backups.py` 与 `restore.py` 负责本地备份，`removal.py` 负责完全卸载，`messages.py` 是所有固定消息的中文。`manager/` 还包含供置备、更新代理与代理修复共用的宿主管理模块（`common`、`host_env`、`host_compat`、`deploy`、`systemd`、`source_install`、`docker_install`）。 |
 | 宿主任务 | `scripts/update-agent.py`、`scripts/provision_updater.py`、`scripts/job_errors.py` | 可选的更新服务（以部署用户运行的 systemd 服务）处理控制台发起的在线更新与反向代理修复。 |
-| 反向代理修复 | `scripts/proxy_repair/`、`scripts/proxy-root.py`、`scripts/proxy_config.py`、`scripts/proxy_web.py` | 识别宿主前的 Nginx 站点，授权并调用 root 修复器，修改宿主 `.env`。`proxy_repair/` 是部署用户一侧：`root_helper`（已安装修复器的文件、摘要与调用）、`repair_plan`、`nginx_route`（HTTPS 站点与运行中的 Nginx master）、`sudo_rule`、`terminal_setup`（评估并执行授权、修复与迁移）、`web_job`（网页修复任务、日志、恢复与撤销）与 `env_file`。`proxy-root.py` 与 `proxy_config.py` 是 root 修复器本身；两侧以同一方式识别 Nginx master（`proxy_config.select_master`：服务的主进程，没有主进程的服务则取其控制组中唯一的 root master；宝塔/aaPanel 面板在服务之外重启 Nginx 时，由 `proxy_config.panel_master` 依据程序文件身份、命名空间、编译时配置与属主识别该 master）。`proxy_web.py` 只保留 v0.7.5 及更早版本的更新代理在线更新后会导入的名称。 |
+| 反向代理修复 | `scripts/proxy_repair/`、`scripts/proxy-root.py`、`scripts/proxy_config.py`、`scripts/proxy_web.py` | 识别宿主前的 Nginx 站点，授权并调用 root 修复器，修改宿主 `.env`。`proxy_repair/` 是部署用户一侧：`root_helper`（已安装修复器的文件、摘要与调用）、`repair_plan`、`nginx_route`（HTTPS 站点与运行中的 Nginx master）、`site_files`（核对每个已加载文件的归属；宝塔/aaPanel 的站点目录等只有 root 可以查看的位置，通过管理员的 sudo 核对）、`sudo_rule`、`terminal_setup`（评估并执行授权、修复与迁移）、`web_job`（网页修复任务、日志、恢复与撤销）与 `env_file`。`proxy-root.py` 与 `proxy_config.py` 是 root 修复器本身；两侧以同一方式识别 Nginx master（`proxy_config.select_master`：服务的主进程，没有主进程的服务则取其控制组中唯一的 root master；宝塔/aaPanel 面板在服务之外重启 Nginx 时，由 `proxy_config.panel_master` 依据程序文件身份、命名空间、编译时配置与属主识别该 master）。`proxy_web.py` 只保留 v0.7.5 及更早版本的更新代理在线更新后会导入的名称。 |
 | 工具 | `tools/`、`.github/` | 代码检查工具（`tools/lint/`）与仅测试使用的依赖（`tools/test/`）各有独立锁文件，不进入主机安装。版本一致性、许可证与必需检查校验，CI、CodeQL、发布流程及一次性集成测试环境。历史 Electerm Web Plus 同步工具已在 v0.13.0 删除，仅保留在 Git 历史中。 |
 
 ## 登录流程
@@ -137,7 +137,7 @@ CAPTCHA Plus 默认保持注册：宿主自身的更新、重新构建、容器�
 | 运行环境 | Node.js 24；内置天爱服务需要 Java 21 |
 | 架构 | amd64 与 arm64（GitHub 托管运行器） |
 | 权限与反向代理 | Debian 12 + sudo.ws；Ubuntu 26.04 + sudo-rs 0.2.13；宝塔/aaPanel 目录布局 + Nginx 1.26 |
-| CI 未覆盖 | 宝塔面板程序本身、真实商业验证码账号、真实部署环境 |
+| CI 未覆盖 | 宝塔/aaPanel 面板程序本身（v0.15.1 曾[手动运行](compatibility.zh-CN.md#部署方式与反向代理)）、真实商业验证码账号、真实部署环境 |
 
 定时工作流（`upstream.yml`）每周针对上游 Electerm Web 最新提交运行单元测试。它只用于提前发现上游变化，不是发布门禁。
 

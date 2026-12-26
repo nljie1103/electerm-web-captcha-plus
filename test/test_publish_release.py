@@ -124,10 +124,15 @@ class Publisher(unittest.TestCase):
         self.assertEqual(github.written, [])
 
     def test_it_runs_only_in_the_workflow_of_the_verified_tag(self):
-        inside = {'GITHUB_ACTIONS': 'true', 'GITHUB_REF': 'refs/tags/' + TAG, 'VERIFIED_TAG': 'a'}
+        inside = {
+            'GITHUB_ACTIONS': 'true',
+            'GITHUB_REF': 'refs/tags/candidate/' + TAG,
+            'VERIFIED_TAG': 'a',
+        }
         for environment in (
             {**inside, 'GITHUB_ACTIONS': ''},
             {**inside, 'GITHUB_REF': 'refs/heads/main'},
+            {**inside, 'GITHUB_REF': 'refs/tags/' + TAG},
             {**inside, 'VERIFIED_TAG': 'b'},
         ):
             with patch.dict(os.environ, environment), patch.object(
@@ -162,11 +167,18 @@ for ((i = 1; i <= $#; i++)); do [ "${!i}" != --jq ] || { n=$((i + 1)); query=${!
 case "$*" in
   'api user '*) echo "$LOGIN" ;;
   api*/commits/*) echo "${VERIFIED:-true}" ;;
-  *'/releases?per_page'*) jq -r "$query" "$STATE/releases.json" ;;
+  *'/releases?per_page'*) if [ -e "$STATE/lag" ]; then rm "$STATE/lag"; else jq -r "$query" "$STATE/releases.json"; fi ;;
   'release create '*)
-    git ls-remote --exit-code origin "refs/tags/$3" >/dev/null && echo late >>"$STATE/gh.log"
+    [ -z "${LAG:-}" ] || touch "$STATE/lag"
+    git ls-remote --exit-code origin "refs/tags/candidate/$3" >/dev/null && echo late >>"$STATE/gh.log"
     jq --arg tag "$3" --arg login "$LOGIN" '. + [{tag_name:$tag,draft:true,author:{login:$login}}]' \\
       "$STATE/releases.json" >"$STATE/new" && mv "$STATE/new" "$STATE/releases.json" ;;
+  # What GitHub does with a ref: main moves only forward and as its ruleset allows.
+  'api -X PATCH '*/git/refs/heads/main*)
+    [ -z "${REFUSED:-}" ] && [ "$7 $8" = '-F force=false' ] || { echo refused >&2; exit 1; }
+    git -C "$REMOTE" merge-base --is-ancestor main "${6#sha=}"
+    git -C "$REMOTE" update-ref refs/heads/main "${6#sha=}" ;;
+  'api -X POST '*/git/refs*) git -C "$REMOTE" update-ref "${6#ref=}" "${8#sha=}" '' ;;
   'run list '*) echo "https://example.test/run" ;;
   *) echo "unexpected gh $*" >&2; exit 9 ;;
 esac
@@ -203,7 +215,8 @@ class Trigger(unittest.TestCase):
         self.commit('v1.2.2')
         self.run_git('push', '-q', 'origin', 'main')
         (self.repo / 'tools').mkdir()
-        shutil.copy2(ROOT / 'tools/start-release.sh', self.repo / 'tools')
+        for name in ('start-release.sh', 'promote-release.sh'):
+            shutil.copy2(ROOT / 'tools' / name, self.repo / 'tools')
         self.write('tools/check-release.py', 'import os, sys\nsys.exit(int(os.environ["CHECK"]))\n')
         self.write(f'.github/releases/{TAG}.md', NOTES)
         self.commit(TAG)
@@ -248,18 +261,51 @@ class Trigger(unittest.TestCase):
     def releases(self):
         return json.loads((self.state / 'releases.json').read_text())
 
-    def test_it_pushes_main_and_the_signed_tag_after_the_owners_draft_and_ends(self):
+    def promote(self, **environment):
+        """tools/promote-release.sh as the workflow runs it, in a fresh clone."""
+        clone = self.root / 'runner'
+        shutil.rmtree(clone, ignore_errors=True)
+        self.run_git('clone', '-q', '--no-tags', str(self.remote), str(clone), cwd=self.root)
+        candidate = f'refs/tags/candidate/{TAG}'
+        self.run_git(
+            'fetch', '-q', '--no-tags', 'origin', f'{candidate}:refs/tags/{TAG}', cwd=clone
+        )
+        self.run_git('checkout', '-q', TAG, cwd=clone)
+        return subprocess.run(
+            ['bash', 'tools/promote-release.sh', TAG],
+            cwd=clone,
+            env={
+                **os.environ,
+                'PATH': f'{self.root / "bin"}:{os.environ["PATH"]}',
+                'STATE': str(self.state),
+                'REMOTE': str(self.remote),
+                'GITHUB_ACTIONS': 'true',
+                'GITHUB_REF': candidate,
+                'VERIFIED_TAG': self.on_github()[candidate],
+                **environment,
+            },
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def test_it_pushes_the_signed_candidate_after_the_owners_draft_and_ends(self):
+        before = self.on_github()
         result = self.start()
         self.assertEqual(result.returncode, 0, result.stderr)
         remote = self.on_github()
-        self.assertEqual(remote['refs/heads/main'], self.sha)
-        self.assertEqual(remote[f'refs/tags/{TAG}^{{}}'], self.sha)
+        self.assertEqual(remote[f'refs/heads/release/{TAG}'], self.sha)
+        self.assertEqual(remote[f'refs/tags/candidate/{TAG}^{{}}'], self.sha)
         self.assertIn('BEGIN SSH SIGNATURE', self.run_git('cat-file', 'tag', TAG))
+        # main and the version tag wait for the checks: they are the workflow's.
+        self.assertEqual(remote['refs/heads/main'], before['refs/heads/main'])
+        self.assertNotIn(f'refs/tags/{TAG}', remote)
         # Only a draft: publishing is the workflow's.
         self.assertEqual([r['draft'] for r in self.releases()], [True])
         log = (self.state / 'gh.log').read_text()
         self.assertNotIn('late', log)
         self.assertNotIn('run watch', log)
+        self.assertNotIn('check-runs', log)
         self.assertIn('https://example.test/run', result.stdout)
 
     def test_run_again_it_repeats_nothing(self):
@@ -270,18 +316,77 @@ class Trigger(unittest.TestCase):
         self.assertEqual(self.on_github(), before)
         self.assertEqual(len(self.releases()), 1)
 
-    def test_an_interruption_before_the_tag_is_continued(self):
-        self.run_git('push', '-q', 'origin', 'HEAD:main')
+    def test_a_draft_that_github_lists_late_is_found_and_not_created_twice(self):
+        result = self.start(LAG='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.releases()), 1)
+        self.assertIn(f'refs/tags/candidate/{TAG}', self.on_github())
+
+    def test_an_interruption_before_the_candidate_is_continued(self):
+        self.run_git('push', '-q', 'origin', f'HEAD:refs/heads/release/{TAG}')
         result = self.start()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f'refs/tags/{TAG}', self.on_github())
+        self.assertIn(f'refs/tags/candidate/{TAG}', self.on_github())
+
+    def test_a_corrected_commit_replaces_a_candidate_that_was_not_released(self):
+        self.start()
+        first = self.on_github()[f'refs/tags/candidate/{TAG}']
+        self.write('README', 'corrected')
+        self.run_git('add', '-A')
+        self.run_git('commit', '-q', '--amend', '--no-edit')
+        self.assertIn('is another commit', self.start().stderr)
+        self.assertEqual(self.on_github()[f'refs/tags/candidate/{TAG}'], first)
+        self.run_git('push', '-q', '--force', 'origin', f'HEAD:refs/heads/release/{TAG}')
+        result = self.start()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.on_github()[f'refs/tags/candidate/{TAG}^{{}}'], self.run_git('rev-parse', 'HEAD')
+        )
+        self.assertEqual(len(self.releases()), 1)
+
+    def test_the_workflow_moves_main_and_puts_the_owners_own_tag_in_place(self):
+        self.start()
+        candidate = self.on_github()[f'refs/tags/candidate/{TAG}']
+        for _ in range(2):  # and a second run changes nothing
+            result = self.promote()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            remote = self.on_github()
+            self.assertEqual(remote['refs/heads/main'], self.sha)
+            self.assertEqual(remote[f'refs/tags/{TAG}'], candidate)
+        self.assertIn('already public', self.start().stderr)
+
+    def test_nothing_moves_unless_it_is_the_verified_next_release(self):
+        self.start()
+        before = self.on_github()
+        for environment in (
+            {'VERIFIED_TAG': '0' * 40},
+            {'GITHUB_REF': f'refs/tags/{TAG}'},
+            {'GITHUB_ACTIONS': ''},
+        ):
+            self.assertEqual(self.promote(**environment).returncode, 1, environment)
+        self.assertEqual(self.on_github(), before)
+        # The ruleset's refusal ends it: the tag never comes before main.
+        self.assertIn('was not updated', self.promote(REFUSED='1').stderr)
+        self.assertEqual(self.on_github(), before)
+        # main moved on meanwhile.
+        self.run_git('checkout', '-q', '-b', 'other', 'HEAD~1')
+        self.write('README', 'other')
+        self.commit('other')
+        self.run_git('push', '-q', 'origin', 'HEAD:main')
+        self.assertIn('not the next commit', self.promote().stderr)
+        self.assertNotIn(f'refs/tags/{TAG}', self.on_github())
+
+    def test_a_public_version_tag_is_never_moved(self):
+        self.start()
+        self.run_git('push', '-q', 'origin', f'HEAD~1:refs/tags/{TAG}')
+        self.assertIn('already public as another tag', self.promote().stderr)
+        self.assertEqual(self.on_github()[f'refs/tags/{TAG}'], self.run_git('rev-parse', 'HEAD~1'))
 
     def test_a_failed_condition_changes_nothing_on_github(self):
         before = self.on_github()
         for environment, reason in (
             ({'LOGIN': 'someone'}, 'not logged in as'),
             ({'CHECK': '1'}, 'nothing was pushed'),
-            ({'VERIFIED': 'false'}, 'signature of the release commit'),
         ):
             result = self.start(**environment)
             self.assertEqual(result.returncode, 1, reason)
@@ -295,12 +400,21 @@ class Trigger(unittest.TestCase):
         self.assertIn('exactly one commit', self.start().stderr)
         self.assertEqual(self.on_github(), before)
 
+    def test_an_unverified_signature_stops_before_the_draft_and_the_candidate(self):
+        # GitHub can only judge a commit it has: the release branch is there.
+        result = self.start(VERIFIED='false')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('signature of the release commit', result.stderr)
+        self.assertEqual(self.releases(), [])
+        self.assertFalse([ref for ref in self.on_github() if ref.startswith('refs/tags/')])
+
     def test_a_draft_of_someone_else_stops_before_the_tag(self):
         (self.state / 'releases.json').write_text(
             json.dumps([{'tag_name': TAG, 'draft': True, 'author': {'login': 'other'}}])
         )
         result = self.start()
         self.assertIn('unexpected Release', result.stderr)
+        self.assertNotIn(f'refs/tags/candidate/{TAG}', self.on_github())
         self.assertNotIn(f'refs/tags/{TAG}', self.on_github())
 
 

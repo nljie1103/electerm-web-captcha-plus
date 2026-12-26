@@ -236,6 +236,8 @@ ZH = {
     'Only a regular expression server_name could match this domain': '只有正则表达式 server_name 可能匹配该域名',
     'Nginx configuration must be root-owned and not writable by other users': 'Nginx 配置必须归 root 所有，且他人不可写',
     'Untrusted configuration link': 'Nginx 配置中有不受信任的符号链接',
+    'Unexpected answer about the Nginx files': '无法核对 Nginx 配置文件的归属与权限',
+    'An Nginx configuration file changed while it was looked at; run this again': '检查过程中 Nginx 配置文件发生了变化，请重新执行',
     'Unsupported Nginx syntax': 'Nginx 配置包含不支持的语法',
     'Embedded Perl requires manual review': 'Nginx 使用了嵌入式 Perl，需要人工检查',
     'Web proxy repair: the running Nginx master could not be verified as the authorized one (its binary, configuration or namespace differ); nothing was changed. If you installed another Nginx on purpose, run revoke-repair and then authorize-repair': '正在运行的 Nginx 与授权时的不一致（程序、配置或命名空间不同），未做任何更改。若是有意更换 Nginx，请先恢复原始代理配置，再重新授权',

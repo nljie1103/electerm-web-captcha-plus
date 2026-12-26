@@ -642,6 +642,86 @@ class AgentJobs(unittest.TestCase):
             self.assertEqual((result[0], result[5]), ('failed', code))
         self.assertRaises(ValueError, JobError, 'not-a-code')
 
+    def test_a_terminal_repair_of_a_source_host_covers_every_domain_of_its_plan(self):
+        # Passing on the first domain made the second look like "the host
+        # changed": repair-ip stopped on every source host with two domains.
+        def assess(args, settings, domain=None, web=True):
+            domains = [domain] if domain else ['a.example', 'b.example']
+            return {
+                'kind': 'authorize', 'domain': domains[0], 'domains': domains, 'config': '/c',
+                'sites': [[d, f'/etc/nginx/{d}.conf'] for d in domains], 'nginx': '/n',
+                'layout': 'system', 'port': 5577, 'unit': 'e.service', 'helper': Path('/x/helper'),
+                'web': web, 'explicit': True, 'real_ip': None, 'source': 'Nginx',
+            }  # fmt: skip
+
+        applied, target = [], SimpleNamespace(path=Path('/srv/e'), unit='e.service')
+        args = SimpleNamespace(host='/srv/e', systemd='e.service', domain=None, yes=True, extension_dir=None)  # fmt: skip
+        for module in (report, consent):
+            module.reset()
+            self.addCleanup(module.reset)
+        with contextlib.ExitStack() as stack:
+            for obj, name, value in (
+                (host_actions, 'standalone_target', lambda args: target),
+                (host_actions, 'describe_target', lambda plan, target: None),
+                (host_actions.results, 'snapshot', lambda target: None),
+                (host_actions.results, 'watched', lambda *a: contextlib.nullcontext()),
+                (terminal_setup, 'private_settings_dir', lambda host: Path('/s')),
+                (terminal_setup, 'assess', assess),
+                (terminal_setup, 'apply', lambda found: applied.append(found['domains']) or True),
+                (terminal_setup, 'record_result', lambda result: None),
+                (terminal_setup.host_env, 'detect_host', Path),
+                (terminal_setup.deploy, 'managed', lambda path: True),
+                (terminal_setup.deploy, 'version', lambda path: '1.0.0'),
+                (terminal_setup.os, 'geteuid', lambda: 1000),
+                (web_job, 'repair_job', lambda *a, **k: {}),
+            ):  # fmt: skip
+                stack.enter_context(patch.object(obj, name, value))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            self.assertTrue(host_actions.run_repair_ip(args))
+        self.assertEqual(applied, [['a.example', 'b.example']])
+
+    def test_a_docker_repair_names_the_domains_it_left_as_they_were(self):
+        from proxy_repair import docker_job
+
+        jobs = {'id': '0' * 8 + '-0000-0000-0000-' + '0' * 12, 'action': 'repair-ip'}
+        queue = SimpleNamespace(
+            fd=None, uid=0, gid=0, unlink=lambda name: None, read=lambda name: jobs,
+            lstat=lambda name: SimpleNamespace(st_nlink=1),
+        )  # fmt: skip
+        caps = {'update': False, 'repair': {'domain': 'a.example'}}
+        outcome = {'verified': ['b.example'], 'refused': [('a.example', 'nginx-route-unsupported')]}
+        with patch.object(
+            docker_agent, 'load_state', return_value={'seen': [], 'releases': {}, 'history': []}
+        ), patch.object(docker_agent, 'save_state'), patch.object(
+            docker_agent.os, 'open', lambda *a, **k: REAL_OPEN(os.devnull, os.O_WRONLY)
+        ), patch.object(docker_agent.os, 'fchown'), patch.object(
+            docker_host, 'grant_state', return_value='usable'
+        ), patch.object(docker_host, 'save_capabilities'), patch.object(
+            docker_job, 'repair', return_value=outcome
+        ), contextlib.redirect_stdout(io.StringIO()):
+            result = docker_agent.process(
+                queue, SimpleNamespace(home=Path('/x')), None, lambda *a: None, caps
+            )
+        self.assertEqual((result[0], result[5], result[6]), ('succeeded', None, None))
+        self.assertEqual(result[7], [['a.example', 'nginx-route-unsupported']])
+        with patch.object(docker_agent, 'repair_details', return_value={}), patch.object(
+            docker_host, 'grant_state', return_value='consumed'
+        ):
+            shown = docker_agent.status_payload(
+                'succeeded',
+                None,
+                'health',
+                None,
+                'repair-ip',
+                None,
+                {},
+                caps,
+                None,
+                None,
+                result[7],
+            )
+        self.assertEqual(shown['notRepaired'], result[7])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Deletes a published version's temporary branches and verifies that only
+# Deletes a published version's temporary branches and its candidate ref
+# (refs/tags/candidate/vX.Y.Z), and verifies that only
 # main and branches of newer versions remain (AGENTS.md, "Branches").
 #
 # usage: tools/clean-release-branches.sh vX.Y.Z
@@ -9,7 +10,7 @@
 # can run it again. A branch is deleted only when its
 # tree equals the tag's tree, so all of its content is in the release; a
 # branch that still differs is kept and reported, and the script fails.
-# It never touches main or tags.
+# It never touches main or a version tag.
 set -euo pipefail
 
 TAG=${1:-}
@@ -40,6 +41,10 @@ while read -r ref; do
   fi
 done < <(git for-each-ref --format='%(refname)' refs/remotes/origin/)
 git fetch -q --prune origin
+if [ -n "$(git ls-remote origin "refs/tags/candidate/$TAG")" ]; then
+  gh api -X DELETE "repos/$REPO/git/refs/tags/candidate/$TAG" --silent
+  say "deleted candidate/$TAG"
+fi
 [ "$kept" = 0 ] || die 'temporary branches with other content remain'
 export GH_TOKEN=${GH_TOKEN:-$(gh auth token)} GITHUB_REPOSITORY=$REPO
 for n in 1 2 3; do

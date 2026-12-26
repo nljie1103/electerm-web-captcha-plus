@@ -8,7 +8,7 @@ from pathlib import Path
 import proxy_config
 from manager import common, lang, messages
 
-from . import repair_plan, root_helper
+from . import repair_plan, root_helper, site_files
 
 # Chinese wording of proxy_config's refusals (the English is the exception text).
 REFUSALS = {
@@ -322,8 +322,8 @@ def detect_sites(env, port, domain=None, helper=None):
         try:
             repair_plan.verify_domain(name, env)
             found = route(files, name, port)
-            configs = [proxy_config.config_layout(files, name)[1] for name, _ in found['routes']]
-            site_layout = proxy_config.config_layout(files, found['name'])[0]
+            configs = [site_files.layout(files, name)[1] for name, _ in found['routes']]
+            site_layout = site_files.layout(files, found['name'])[0]
         except (common.InstallError, ValueError) as exc:
             # One explicit or PUBLIC_ORIGIN site: its refusal is the answer.
             if len(names) == 1:
@@ -342,11 +342,7 @@ def detect_sites(env, port, domain=None, helper=None):
         )
     if not sites:
         raise first_error
-    for name in files:
-        file = Path(name)
-        proxy_config.root_owned(file.parent.resolve())
-        proxy_config.root_owned(file.resolve())
-        common.require(file.lstat().st_uid == 0, 'Untrusted configuration link')
+    site_files.trusted(files)
     return {
         'sites': sites,
         'source': source,

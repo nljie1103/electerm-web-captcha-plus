@@ -68,7 +68,9 @@ class LegacyDetectionTests(unittest.TestCase):
             nginx_route, 'loaded_files', return_value=pc.split_dump(dump(site))
         ), patch.object(common, 'run', side_effect=run), patch.object(
             proxy_config, 'root_owned', side_effect=owned
-        ), patch('proxy_config.root_owned'):
+        ), patch('proxy_config.root_owned'), patch.object(
+            Path, 'lstat', return_value=type('S', (), {'st_uid': 0})()
+        ):
             return terminal_setup.legacy_terminal_repair(HOST, env, 5577, domain)
 
     def test_recognizes_the_terminal_repair_of_this_host(self):

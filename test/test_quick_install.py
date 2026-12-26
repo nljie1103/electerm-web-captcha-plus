@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
@@ -322,6 +323,29 @@ class NewDeployment(unittest.TestCase):
             # The removal is looked up again before it is called verified.
             self.assertIn('ps', self.calls[-1])
             self.assertEqual(report._state['rollback'], 'verified')
+
+    def test_the_plan_names_the_sites_a_console_repair_may_change(self):
+        # Before the deployment exists: its Nginx sites are found by its port.
+        import docker_cli
+        import host_actions
+        from manager import consent
+        from proxy_repair import docker_job, nginx_route
+
+        def site(name):
+            file = Path(f'/etc/nginx/{name}.conf')
+            return {'domain': name, 'config': file, 'configs': [file], 'real_ip': None, 'ignored': []}  # fmt: skip
+
+        found = {'sites': [site('a.example'), site('b.example')], 'source': 'Nginx', 'skipped': []}
+        args = SimpleNamespace(domain=None, online_update=False, web_repair=True, grant_hours=None)
+        dep = SimpleNamespace(compose=Path('/srv/n/compose.yml'), service='electerm-web')
+        plan = consent.Plan('test')
+        with patch.object(nginx_route, 'detect_sites', lambda *a, **k: found), patch.object(
+            docker_cli, 'plan_update', lambda *a, **k: None
+        ), patch.object(docker_job, 'helper_for', lambda *a: Path('/x/helper')):
+            host_actions.FreshAccess(args, dep, 8090, None).plan(plan)
+        self.assertEqual(plan.items['docker-repair-grant']['domains'], ['a.example', 'b.example'])
+        for name in ('a.example', 'b.example'):
+            self.assertIn(f'{name} → /etc/nginx/{name}.conf', plan.render())
 
     def test_refuses_overwrite_and_bad_values(self):
         with tempfile.TemporaryDirectory() as root:

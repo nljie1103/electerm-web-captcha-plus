@@ -10,7 +10,7 @@ needs nothing outside GitHub: no other machine, session or credential.
 
 The Release belongs to the owner's account, never to github-actions[bot]:
 tools/start-release.sh created it as a draft with the owner's GitHub CLI
-before the tag was pushed. Here the draft gets the title and description of
+before it pushed the candidate. Here the draft gets the title and description of
 the tagged notes and is published. Without such a draft nothing is published.
 
 Run again (re-run the workflow, never move the tag) it finishes what is
@@ -152,9 +152,11 @@ def main(argv):
     try:
         if (os.environ.get('GITHUB_ACTIONS'), os.environ.get('GITHUB_REF')) != (
             'true',
-            'refs/tags/' + tag,
+            'refs/tags/candidate/' + tag,
         ):
-            raise Stop('only the Release workflow of this tag publishes it; re-run that workflow')
+            raise Stop(
+                'only the Release workflow of this candidate publishes it; re-run that workflow'
+            )
         # The very tag object the first job verified.
         if check_release.git('rev-parse', 'refs/tags/' + tag) != os.environ.get('VERIFIED_TAG'):
             raise Stop(f'{tag} is not the tag object that was verified')

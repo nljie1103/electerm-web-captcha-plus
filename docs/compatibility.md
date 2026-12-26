@@ -31,7 +31,8 @@ them needs an execute bit.
 The decision is made from the deployment directory's **real path**, after resolving symbolic
 links, compared by path components (so `/www/server/panel2` is not inside `/www/server/panel`):
 
-- BaoTa is considered present when `/www/server/panel/class/jobs.py` exists.
+- BaoTa is considered present when `/www/server/panel/class/jobs.py` exists. The panel closes
+  that directory to ordinary users; being refused there also means that it is present.
 - The protected trees are the list shipped in `runtime/protected-paths.json`
   (`/www/server/panel`, `/www/backup`, `/www/enterprise_backup`, `/www/panel-static`,
   `/www/server/total`, `/www/server/speed/total`, `/www/server/cron`, `/www/server/stop`,
@@ -142,4 +143,4 @@ Between 6.6.6 and 6.8.9 upstream did not change its login sessions (`browser-aut
 | aaPanel | Supported | Supported | Supported |
 | Reverse proxy IP repair (console and terminal) | Supported | Supported (administered as root) | Supported (administered as root) |
 
-These are tested in disposable environments with real systemd, sudo, Nginx and Docker, on AMD64 and ARM64. BaoTa and aaPanel are represented by their directory layout, Nginx build and init script; **the panel application itself is not run**, and no physical ARM64 device was used. Requirements and limits are in [Reverse proxy IP repair](install.md#reverse-proxy-ip-repair).
+These are tested in disposable environments with real systemd, sudo, Nginx and Docker, on AMD64 and ARM64. For the reverse proxy repair, a real browser goes through the same flow in all four combinations of source or Docker with distribution Nginx or the BaoTa/aaPanel layout: Repair now in the console, then a CAPTCHA, sign-in, a terminal over its WebSocket, the visitor's own address and sign-out, on two domains beside a second deployment. In these automated tests BaoTa and aaPanel are represented by their directory layout and modes, site formats, Nginx build and init script; the panel application itself is not run. For v0.15.1 the source and the Docker flow were also run once on a **genuine aaPanel 8.0.9** installation in a disposable container (Debian 12, AMD64, Nginx 1.26.3 built by the panel, one site with the panel's reverse proxy and the others as its Proxy Projects). The Chinese BaoTa edition itself was not run, and no physical ARM64 device was used. Requirements and limits are in [Reverse proxy IP repair](install.md#reverse-proxy-ip-repair).

@@ -26,7 +26,7 @@ CAPTCHA Plus 的其他功能在这些目录内照常工作：其文件只需可�
 
 判定依据部署目录解析符号链接后的**真实路径**，按路径分段比较（因此 `/www/server/panel2` 不在 `/www/server/panel` 内）：
 
-- 存在 `/www/server/panel/class/jobs.py` 时视为已安装宝塔。
+- 存在 `/www/server/panel/class/jobs.py` 时视为已安装宝塔。面板不允许普通用户查看该目录，因此被拒绝访问同样视为已安装。
 - 受管目录为 `runtime/protected-paths.json` 中的列表（`/www/server/panel`、`/www/backup`、`/www/enterprise_backup`、
   `/www/panel-static`、`/www/server/total`、`/www/server/speed/total`、`/www/server/cron`、`/www/server/stop`、
   `/www/server/redis`、`/www/server/phpmyadmin`、`/www/server/coll`、回收站与宝塔会话目录），以及已安装的 `jobs.py`
@@ -118,4 +118,4 @@ Docker 对每个 Compose 项目与服务只保留一个容器，而旧位置的�
 | aaPanel | 支持 | 支持 | 支持 |
 | 反向代理 IP 一键修复（控制台与终端） | 支持 | 支持（以 root 管理） | 支持（以 root 管理） |
 
-这些组合在一次性环境中用真实的 systemd、sudo、Nginx 与 Docker 测试，架构为 AMD64 与 ARM64。宝塔和 aaPanel 使用与其相同的目录布局、Nginx 构建方式和 init 脚本模拟，**并未运行面板程序本身**；也没有在实体 ARM64 设备上测试。要求与限制见[反向代理 IP 一键修复](install.zh-CN.md#反向代理-ip-一键修复)。
+这些组合在一次性环境中用真实的 systemd、sudo、Nginx 与 Docker 测试，架构为 AMD64 与 ARM64。反向代理修复由真实浏览器在四种组合（源码或 Docker，分别配合发行版 Nginx 或宝塔/aaPanel 目录布局）中走完同一流程：在控制台点击“立即修复”，再完成验证码、登录、WebSocket 终端操作、访客 IP 识别与退出登录；同时使用两个域名，并与另一个独立部署共用同一 Nginx。自动测试中的宝塔和 aaPanel 使用与其相同的目录布局与权限、站点格式、Nginx 构建方式和 init 脚本模拟，不运行面板程序本身。v0.15.1 另外在一次性容器中的**真实 aaPanel 8.0.9** 上，将源码与 Docker 两种部署的完整流程各运行了一次（Debian 12，AMD64，由面板编译的 Nginx 1.26.3；一个站点使用面板的“反向代理”，其余使用“代理项目”）。没有运行中文版宝塔面板本身，也没有在实体 ARM64 设备上测试。要求与限制见[反向代理 IP 一键修复](install.zh-CN.md#反向代理-ip-一键修复)。

@@ -28,8 +28,8 @@ They apply unless the owner explicitly overrides them.
    Chinese prompt or document does not change this.
 2. **Repository deliverables for users are Simplified Chinese**: release
    commit titles and bodies (`vX.Y.Z 中文变更摘要`, see "Commits, versions and
-   releases"), GitHub Release titles and descriptions, the release notes in
-   `.github/releases/`, user-facing documentation (the Chinese primary
+   releases"), GitHub Release titles and descriptions and the release notes in
+   `.github/releases/` (Simplified Chinese only, never bilingual), user-facing documentation (the Chinese primary
    documents; `README_en.md` and `docs/*.md` keep their complete English
    equivalents) and the Chinese interface text. `tools/check-release.py`
    enforces the release parts.
@@ -155,14 +155,79 @@ limits:
 The owner's permanent rules of 2026-12-25 for every development task and
 release. They are not recommendations.
 
+### Every reported item gets its own answer
+
+Applies to every bug, feature request, question, improvement and security
+concern the owner submits, however many there are.
+
+- Track every item individually from the moment it is submitted, including
+  items added later in the same task and relevant defects found while working.
+  Keep the owner's numbering and wording where possible. Never reduce the
+  number of items, merge unrelated ones or leave one out.
+- Every substantive development response, requested status update and final
+  delivery says for each item: what was requested, what was actually modified,
+  what is fixed, implemented or improved, what was verified and how, what still
+  needs adjustment or real-world verification, what is unresolved, and why.
+- It contains a concise table, one row per item:
+
+  | No. | Original Issue or Requirement | Actual Modification or Improvement | Current Status | Remaining Work or Verification |
+  | --- | --- | --- | --- | --- |
+
+  The status is exactly one of: FIXED AND VERIFIED; IMPLEMENTED — AUTOMATED
+  TESTS PASSED; IMPLEMENTED — REAL-WORLD VERIFICATION PENDING; IMPROVED;
+  PARTIALLY FIXED; NOT FIXED; NOT REPRODUCED; BLOCKED; NOT TESTED; IN PROGRESS.
+- It ends with accurate totals: items submitted, completed, partially
+  completed, unresolved and awaiting verification. Every item counts once.
+- "All bugs have been fixed", "all tests passed", "development is complete",
+  "the improvements have been implemented" or "the release has been published"
+  is never an answer by itself, and passing tests, however many, do not replace
+  answering an item. Describe the modification, not that it was completed.
+- A widget that loads or a simulated test is never reported as a successful
+  commercial CAPTCHA verification, and external SMTP connectivity or real mail
+  delivery is never claimed without having been tested.
+- This does not call for unsolicited progress reports, repeated summaries or
+  separate documents.
+
+### Tests: what is needed, once, without waiting for them
+
+- Tell apart: local tests of the change itself; targeted regression tests of
+  modified code; earlier results that are still valid; GitHub CI; CodeQL and
+  security scans; release verification and publication; and real-world
+  verification that needs a person.
+- When executable code changes, test the affected behavior and its security
+  boundaries. After fixing a defect, run its targeted regression tests. Never
+  repeat a complete suite without a technical reason. Documentation, release
+  notes, translations and this file need no further integration run unless they
+  change executable behavior or a mandatory release check.
+- Reuse an earlier result only while it still applies, and name the commit it
+  belongs to. Never present the result of an older commit as verification of
+  behavior changed since.
+- Never spend a session waiting for automated tests, on Instabox or on GitHub:
+  no long sleeps, no blocking polling scripts, no repeated MCP or Actions status
+  checks, no extended run time and no monitoring of background tests. Long local
+  tests go to an independent background service, everything else to GitHub.
+- The waiting is not moved to an earlier stage either. The required checks run
+  after the task has ended; the release workflow waits for them and enforces
+  them. When a tool makes a session wait, change the tool.
+- A failed required check stops the publication and is never bypassed. The aim
+  is less repetition and waiting, not less quality or security.
+
 ### Publishing is GitHub's job
 
 - The whole publishing process runs in GitHub Actions and never depends on
   Instabox staying online. GitHub Actions alone verifies the release, prepares
   its contents, verifies the signatures and publishes the Release.
+- The normal order: investigate the reported items; implement them; run the
+  necessary local and targeted regression tests; review security and
+  compatibility; create and push the final signed commit; start the official
+  release automation (`tools/start-release.sh`); answer every item; end the
+  task.
 - Once development, tests, signed commits, the signed tag and the pushes are
   complete, the release workflow has been triggered: finish the task at once.
   Do not poll GitHub Actions or wait for the publication.
+- A background service started on Instabox is not the release workflow. When
+  something prevents the workflow from being triggered, report exactly that
+  pending state.
 - **The task ends when the release workflow has been triggered.** Once the
   implementation, the required pre-release tests, the security review, the
   signed commits and the pushes are done and the official release workflow was
@@ -193,7 +258,8 @@ release. They are not recommendations.
 - Before retrying anything that changes files, commits, releases or system
   state, verify whether the previous attempt succeeded.
 - When the connection is still unavailable after those retries, stop the
-  affected operation at once and notify the owner.
+  affected operation at once and notify the owner. Never stay blocked silently
+  for hours.
 - Never wait indefinitely for an MCP server, machine, command or service, and
   never repeat a failing command without a recovery strategy.
 - Long-running commands use bounded execution, a background process or a limited
@@ -231,9 +297,9 @@ while a required tool is unavailable.
   workflow are completed autonomously.
 - A genuine blocker is the explicit exception: report it immediately. Never
   leave a session silently blocked.
-- The final report has the implementation results, the test results, the
-  remaining limitations, the commit URL, the Release URL and the release
-  workflow URL.
+- The final report has the answer to every reported item with its table and
+  totals, the implementation results, the test results, the remaining
+  limitations, the commit URL, the Release URL and the release workflow URL.
 
 ## Code style and structure
 
@@ -328,19 +394,29 @@ while a required tool is unavailable.
   Chinese, taken unchanged from `.github/releases/vX.Y.Z.md`: first line
   `# vX.Y.Z · 中文摘要`, then the heading lines `## 新增与修复`, `## 迁移`
   (say `无需操作。` when nothing is needed) and `## 验收与限制`, plus `## 安全`
-  when the release changes security boundaries. When the owner asks for
-  bilingual notes (v0.14.2), a complete English version follows as the last
-  section, under the line `## English`, with `### Changes and fixes`,
-  `### Migration` and `### Verification and limits`; the title and everything
-  before that line stay Chinese. Headings are Chinese only
+  when the release changes security boundaries. **Simplified Chinese only**
+  (the owner's permanent rule of 2026-12-25): no English version, section,
+  translation or summary, for features, fixes, improvements, security updates,
+  installation and upgrade instructions, compatibility, known issues, breaking
+  changes and migration alike. It replaced the bilingual notes of v0.14.2 and
+  v0.15.0, whose published descriptions were corrected at the owner's request
+  (tags and commits untouched); a line in a task description that still asks for both languages does
+  not change it, only the owner's explicit decision to change this rule does. It
+  concerns GitHub Release titles and notes only, not
+  source code, `README_en.md`, the English documentation or the interface
+  languages. Headings are Chinese only
   (no English in parentheses), and every feature, fix, migration step, test
   result, limitation and security explanation is written in Chinese;
   translating only the headings is not enough. Identifiers, commands, paths,
   variables and product names stay as they are; commands and code go in
   backticks or code blocks. `tools/check-release.py` rejects English prose
   (outside code, a run of three or more Latin words with two lowercase ones)
-  in the notes and in the published Release, and a published Release whose
-  title or description differs from the notes. Stable releases only: no
+  in the notes and in the published Release, any heading without Chinese in
+  either, and a published Release whose title or description differs from the
+  notes. New notes start from `.github/releases/TEMPLATE.md`. Every CI run checks
+  the template and all notes files; `check-release.py --releases` checks every
+  published Release, in the Branches workflow, whenever one is published or
+  edited and every six hours. Stable releases only: no
   prerelease and no draft left behind unless the owner asks.
 - Never rewrite published history, move a published tag or edit an earlier
   release without the owner's explicit approval.
@@ -395,6 +471,11 @@ while a required tool is unavailable.
 ## Testing: two mandatory stages
 
 Every release passes both stages. Stage A never substitutes for Stage B.
+Stage A is what the change needs ("Tests: what is needed, once, without waiting
+for them"): the static, privacy, unit and installer suites always, and the
+browser, runtime and integration suites the change can affect. Stage B always
+runs everything on the exact release commit, and nothing is published without
+it.
 
 ### Stage A: local, on Instabox
 
@@ -475,40 +556,49 @@ only by the owner, never by a development session.
    it already exists.
 2. Implement the change with regression tests, written before the fix where
    practical.
-3. Pass Stage A on Instabox.
-4. Squash into the release commit on `release/vX.Y.Z` and push it.
-5. Pass every required check in GitHub Actions on that exact commit.
-6. Fast-forward `main` to that commit (the ruleset rejects commits without
-   passing checks).
-7. Verify `main` equals the tested commit.
-8. Create the owner's draft Release, then push the signed, annotated tag.
-   `--require-checks` also requires `main` to point at exactly the tagged
-   commit.
-9. End the task. The pushed tag has triggered the release workflow
-   (`.github/workflows/release.yml`), which finishes on its own.
+3. Pass the Stage A suites the change needs on Instabox.
+4. Squash into the release commit on `release/vX.Y.Z`, one commit on top of
+   `main`, and sign it.
+5. Run `tools/start-release.sh vX.Y.Z` at once; do not wait for the required
+   checks.
+6. Answer every item and end the task. The pushed candidate has triggered the
+   release workflow (`.github/workflows/release.yml`), which finishes on its own.
 
 `tools/start-release.sh vX.Y.Z`, run by the owner's authenticated CLI with the
-release commit checked out, does steps 6 to 8 in that order, stops at the first
-condition that does not hold, prints the workflow and Release URLs and ends.
-Run again after an interruption, it first looks at what already happened.
+release commit checked out, creates the signed, annotated tag, pushes the
+release branch (which starts the required checks), creates the owner's draft
+Release and pushes the tag object as `refs/tags/candidate/vX.Y.Z`. It stops at
+the first condition that does not hold, prints the workflow and Release URLs and
+ends. It never touches `main` or the version tag. Run again after an
+interruption, it first looks at what already happened.
+
+A candidate is not a version: nothing installs from it and the ruleset for `v*`
+does not protect it. When one of its checks fails, `main` is unchanged, no
+version tag exists and the draft stays private; correct the cause, build a new
+release commit of the same version and start again.
 
 GitHub Actions then works without Instabox, a session or anyone waiting:
 
 - **Verify** (read-only token): the tag and commit signatures, the owner
   identity of author, committer and tagger, GitHub's verified signature,
   version consistency, release notes, required checks and the maintainer
-  privacy scan on the tagged commit. Fast-forwarding `main` starts another CI
-  run on the same commit; the workflow waits for it and requires the newest
-  run of every check to have succeeded.
+  privacy scan on the tagged commit. It waits up to 90 minutes for the checks
+  and requires the newest run of every one to have succeeded. `main` must be at
+  the commit or at its parent.
 - **Publish** (`contents: write`, only after Verify succeeded and on the same
-  tag object): `tools/publish-release.py` gives the owner's draft the tagged
+  tag object): `tools/promote-release.sh` fast-forwards `main` to the owner's
+  commit (the ruleset refuses it without passing checks) and puts the owner's
+  signed tag object in place as `vX.Y.Z`; it signs, commits and forces nothing.
+  `tools/publish-release.py` gives the owner's draft the tagged
   title and description, publishes it, and verifies the publisher
   (`nljie1103`), state, latest version, notes and pinned installer. Then the
-  version's temporary branches are deleted as described under Branches.
+  version's temporary branches and its candidate ref are deleted as described
+  under Branches.
 
 It fails closed: after any failure the draft stays unpublished, or the run is
-red. GitHub notifies the owner. Correct the cause and re-run that same workflow;
-never re-tag, never publish by hand, never bypass a failed or missing check.
+red. GitHub notifies the owner. Correct the cause; once `main` or the version tag
+has moved, re-run that same workflow. Never move a version tag, never publish by
+hand, never bypass a failed or missing check.
 The workflow uses only the repository's own short-lived token. The signing key
 and the owner's GitHub login are never stored in GitHub Actions.
 
@@ -701,9 +791,43 @@ and the owner's GitHub login are never stored in GitHub Actions.
 - A repair succeeds only by `proof_check` against the address Nginx listens
   on, from two visitors, with forged headers. Neither `nginx -t`, a reload
   nor an untrusted certificate says anything about that.
+- **Docker and source installations are equally supported deployment methods**
+  (the owner's rule of 2026-12-26; "the two reverse proxy methods" means these
+  two, not the console and the terminal). One-click repair from the web console
+  must really work for both, each with distribution Nginx and with
+  BaoTa/aaPanel: four mandatory combinations. A result for one combination says
+  nothing about another, and a terminal repair never stands in for the web
+  console's; the terminal is verified separately.
+- The evidence is one flow, the same for all four: `proxy-login`,
+  `proxy-login-panel`, `docker-proxy-login` and `docker-proxy-login-panel`
+  (`tools/ci/integration/proxy-login.sh`). A real browser presses Repair now,
+  then solves a CAPTCHA, signs in, keeps its session over a reload, uses a
+  terminal over its WebSocket, is identified by its own address and signs out,
+  on both domains, beside a second deployment and an unrelated site. A syntax
+  check, HTTP 200, a mocked test, a job queued by a script or a menu entry is no
+  evidence. A change to the repair, its authorization or the console extends
+  this flow.
+- Say which environments were simulated. The BaoTa/aaPanel images reproduce the
+  panel's layout, file modes, build and init script, not the panel. A change to
+  how sites are found or authorized is also tried once on a genuine panel in a
+  disposable container (its own installer, its own Nginx, sites its own code
+  creates), and what differs there goes into the scenario; a real panel, a real CDN
+  edge and the owner's servers are verified only where that really happened.
+- Every delivery and status report has rows of its own for the reverse proxy and
+  the compatibility matrix, also when a version changes nothing in it.
 - One domain of a plan can become unusable (removed, edited). The helper
   leaves it out and names it; it never blocks the others and is never
-  silent.
+  silent, neither in the terminal nor in the console (`notRepaired`).
+- **An unprivileged installer cannot look at every Nginx file.** BaoTa/aaPanel
+  closes `class/`, `vhost/` and more to everyone but root (mode 600 on the
+  directories too, again every hour), and `/etc/captcha-plus-nginx` is closed as
+  well. `Path.stat`, `is_file` and `exists` raise or say "no" there. Whatever
+  looks at a loaded Nginx file goes through `proxy_repair/site_files.py`, which
+  asks the administrator's sudo with the same demands; being refused is never
+  read as "missing" or as "trusted". v0.15.0 could neither be installed from
+  source nor authorized on a genuine aaPanel this way, while every simulated
+  test passed: the panel scenarios therefore close these directories as the
+  panel does.
 - A new helper operation needs: `ACTIONS`, `EARLIER_ACTIONS` with the rule it
   replaces, a fallback for hosts whose helper does not have it, and the
   released digests in `RELEASED_HELPERS`.
@@ -719,9 +843,12 @@ and the owner's GitHub login are never stored in GitHub Actions.
 ## Delivery report
 
 For every release, in English (see "Language"), as soon as the release workflow
-has been triggered: the implementation results; the test results, saying which
+has been triggered: every reported item in the table described under "Every
+reported item gets its own answer", with its totals; the implementation results;
+the test results, naming the commit each belongs to and saying which
 are real and which simulated or emulated; the remaining limitations, with the
-migration steps for existing hosts; and the commit URL, the Release URL and the
+migration steps for existing hosts; what is still being verified by automation;
+genuine blockers that need the owner; and the commit URL, the Release URL and the
 release workflow URL. The Release is still pending at that moment: say so, and
 never state that a workflow passed or a Release is public unless that was
 verified.

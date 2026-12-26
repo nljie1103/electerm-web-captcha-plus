@@ -1,11 +1,15 @@
-# Branch hygiene: after a release only main and the branches of versions
-# newer than the latest release may exist (AGENTS.md, "Branches"). Runs after
-# every branch deletion and every six hours, so a temporary branch left
-# behind by a release fails visibly. Read-only.
+# What a release leaves behind (AGENTS.md, "Branches" and "Commits, versions
+# and releases"). Read-only; anything wrong fails visibly.
+#   Branches  only main and the branches of versions newer than the latest
+#             release: after every branch deletion and every six hours
+#   Releases  every published GitHub Release is in Simplified Chinese only:
+#             whenever one is published or edited, and every six hours
 name: Branches
 
 on:
   delete:
+  release:
+    types: [published, edited]
   schedule:
     - cron: '17 */6 * * *'
   workflow_dispatch:
@@ -25,5 +29,20 @@ jobs:
           persist-credentials: false
       - name: Check the branches
         run: python3 tools/check-release.py --branches
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  releases:
+    name: Releases in Simplified Chinese only
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the language of every published Release
+        run: python3 tools/check-release.py --releases
         env:
           GH_TOKEN: ${{ github.token }}

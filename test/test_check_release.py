@@ -1,11 +1,15 @@
 """tools/check-release.py: release commit subject, owner identity and publisher."""
 
+import contextlib
 import importlib.util
+import io
+import json
 import os
 import re
 import subprocess
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
@@ -130,29 +134,81 @@ class Notes(unittest.TestCase):
         '### Migration\n\nNormal upgrades work as before.\n\n### Verification and limits\n\n- Tested in CI.\n'
     )
 
-    def test_a_complete_english_version_may_follow_the_chinese_notes(self):
-        self.assertEqual(check_release.notes_problems(TAG, NOTES + self.ENGLISH), [])
-        title, body = check_release.notes_title_body(NOTES + self.ENGLISH)
-        release = {
+    def published(self, notes):
+        title, body = check_release.notes_title_body(notes)
+        return {
             'tag_name': TAG,
             'name': title,
             'body': body.replace('\n', '\r\n'),
             'author': {'login': OWNER},
         }
-        self.assertEqual(check_release.release_problems(TAG, release, NOTES + self.ENGLISH), [])
 
-    def test_the_english_version_replaces_nothing(self):
-        # English before it, parts missing in either language, or more after it.
-        prose = 'Normal upgrades work as before; no action is needed.'
-        for text in (
-            NOTES.replace('无需操作。', prose) + self.ENGLISH,
-            NOTES.replace('## 迁移\n', '') + self.ENGLISH,
-            NOTES + self.ENGLISH.replace('### Migration\n', ''),
-            NOTES + self.ENGLISH + '\n## 其他\n',
-            NOTES + self.ENGLISH.replace('## English', '## English notes'),
-            NOTES.splitlines()[0] + '\n' + self.ENGLISH,
+    def test_no_english_version_in_the_notes_or_the_release(self):
+        self.assertEqual(check_release.release_problems(TAG, self.published(NOTES), NOTES), [])
+        for english in (
+            self.ENGLISH,
+            self.ENGLISH.replace('## English', '## 英文版'),
+            self.ENGLISH.replace('## English', '---'),
+            '\n## English\n',
+            '\n## Summary\n\n- 摘要。\n',
+            '\nNormal upgrades work as before.\n',
         ):
-            self.assertTrue(check_release.notes_problems(TAG, text), text)
+            text = NOTES + english
+            self.assertTrue(check_release.notes_problems(TAG, text), english)
+            self.assertTrue(
+                check_release.release_problems(TAG, self.published(text), text), english
+            )
+
+    def test_the_notes_of_the_current_version_are_checked_in_every_run(self):
+        with patch.object(check_release, 'notes_problems', return_value=['english']) as notes:
+            version, errors = check_release.version_problems()
+        self.assertTrue((ROOT / '.github/releases' / f'v{version}.md').is_file() == notes.called)
+        self.assertEqual('english' in errors, notes.called)
+
+    def test_every_notes_file_and_the_template_are_chinese_only(self):
+        self.assertEqual(check_release.all_notes_problems(), [])
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ('TEMPLATE.md', 'v0.8.0.md'):
+                Path(tmp, name).write_text((check_release.NOTES / name).read_text())
+            Path(tmp, 'v1.2.3.md').write_text(NOTES + self.ENGLISH)
+            with patch.object(check_release, 'NOTES', Path(tmp)):
+                self.assertTrue(check_release.all_notes_problems())
+
+    def test_every_published_release_is_checked(self):
+        good = self.published(NOTES)
+        old = {'tag_name': 'v0.5.7', 'name': 'v0.5.7 — 一键安装与部署向导', 'body': '一键安装。'}
+        quoted = {
+            'tag_name': 'v0.8.0',
+            'name': 'v0.8.0 · 支持宝塔',
+            'body': '报错“nginx.service has no main process”。',
+        }
+        self.assertEqual(check_release.published_language_problems([good, old, quoted]), [])
+        for bad in (
+            {**good, 'body': good['body'] + self.ENGLISH},
+            {**good, 'name': TAG + ' · Rate limiting'},
+            {**good, 'body': 'Rate limiting.'},
+            {**quoted, 'tag_name': TAG, 'name': TAG + ' · 支持宝塔'},
+        ):
+            self.assertTrue(check_release.published_language_problems([good, bad]), bad)
+        # Whoever edits one by hand is told by GitHub itself.
+        workflow = (ROOT / '.github/workflows/branches.yml').read_text()
+        self.assertIn('types: [published, edited]', workflow)
+        self.assertIn('check-release.py --releases', workflow)
+
+    def test_nothing_generates_notes_but_the_notes_file(self):
+        for name in (
+            '.github/workflows/release.yml',
+            'tools/start-release.sh',
+            'tools/publish-release.py',
+        ):
+            text = (ROOT / name).read_text()
+            for word in (
+                '--generate-notes',
+                'generate_release_notes',
+                '--notes ',
+                'generate-notes',
+            ):
+                self.assertNotIn(word, text, name)
 
     def test_the_published_v0_11_0_english_notes_would_be_rejected(self):
         text = (
@@ -290,13 +346,64 @@ class Published(unittest.TestCase):
         self.assertTrue(check_release.release_problems(TAG, self.release(tag_name='v1.2.2')))
 
 
+class Waiting(unittest.TestCase):
+    """The workflow, not a session, waits for the required checks."""
+
+    def waited(self, *answers):
+        clock = iter(range(0, 10000, 40))
+        with patch.object(
+            check_release, 'check_problems', side_effect=list(answers)
+        ) as asked, patch.object(
+            check_release.time, 'monotonic', side_effect=lambda: next(clock)
+        ), patch.object(check_release.time, 'sleep'), contextlib.redirect_stdout(io.StringIO()):
+            check_release.wait_for_checks('sha', 300)
+        return asked.call_count
+
+    def test_until_every_check_is_there_and_finished(self):
+        missing = ['required check missing: CI']
+        running = ['required check not successful: CI (in_progress/None)']
+        other = ['release commit author account is None']
+        self.assertEqual(self.waited(missing, running, []), 3)
+        self.assertEqual(self.waited(running, other), 2)
+
+    def test_a_failure_ends_it_and_a_lost_answer_does_not(self):
+        failed = 'required check not successful: CI (completed/failure)'
+        running = 'required check not successful: Browser (queued/None)'
+        self.assertEqual(self.waited([failed, running]), 1)
+        self.assertEqual(self.waited(urllib.error.URLError('reset'), []), 2)
+
+    def test_it_ends_without_the_checks_too(self):
+        self.assertLess(self.waited(*[['required check missing: CI']] * 20), 10)
+
+    def test_main_may_be_at_the_parent_only_for_a_candidate(self):
+        def answer(request, timeout):
+            path = request.full_url.split('/repos/x/y/')[1]
+            if path == 'branches/main':
+                body = {'commit': {'sha': 'parent'}}
+            elif path == 'rules/branches/main':
+                body = []
+            else:
+                body = {'check_runs': []} if 'check-runs' in path else commit()
+            return io.BytesIO(json.dumps(body).encode())
+
+        with patch.dict(os.environ, {'GH_TOKEN': 'x', 'GITHUB_REPOSITORY': 'x/y'}), patch.object(
+            check_release.urllib.request, 'urlopen', side_effect=answer
+        ):
+            behind = [e for e in check_release.check_problems('sha') if e.startswith('main points')]
+            self.assertEqual(len(behind), 1)
+            allowed = check_release.check_problems('sha', ['sha', 'parent'])
+            self.assertFalse([e for e in allowed if e.startswith('main points')])
+            self.assertTrue(check_release.check_problems('sha', ['sha', 'other']))
+
+
 class Workflow(unittest.TestCase):
     def test_the_tag_workflow_publishes_only_what_it_verified(self):
         """Verification has a read-only token; publishing needs its success (AGENTS.md)."""
         text = (ROOT / '.github' / 'workflows' / 'release.yml').read_text()
         head, publish = text.split('\n  publish:\n')
         self.assertNotIn('write', head.split('\njobs:\n')[1])
-        self.assertIn('--require-checks', head)
+        self.assertIn('--require-checks --candidate --wait', head)
+        self.assertIn("tags: ['candidate/v[0-9]+.[0-9]+.[0-9]+']", head)
         self.assertIn('--require-private', head)
         self.assertIn('\n    needs: verify\n', publish)
         self.assertIn('VERIFIED_TAG: ${{ needs.verify.outputs.tag-object }}', publish)
@@ -306,12 +413,33 @@ class Workflow(unittest.TestCase):
         # The repository's own token only: no key and no account of the owner.
         self.assertEqual(set(re.findall(r'secrets\.(\w+)', text)), {'PRIVACY_SCAN_KEY'})
 
-    def test_a_release_needs_no_machine_after_the_tag(self):
+    def test_a_release_needs_no_machine_and_no_session_after_the_candidate(self):
         start = (ROOT / 'tools' / 'start-release.sh').read_text()
         for word in ('gh run watch', 'publish-release', 'draft=false', '--force', '--no-verify'):
             self.assertNotIn(word, start)
-        self.assertLess(start.index('gh release create'), start.index('push "refs/tags/$TAG"'))
+        # It neither waits for the checks nor touches what they protect.
+        for word in (
+            'check-runs',
+            '--require-checks',
+            'refs/heads/main',
+            '"refs/tags/$TAG" "refs/tags/$TAG"',
+        ):
+            self.assertNotIn(word, start)
+        self.assertLess(
+            start.index('gh release create'), start.index('push "refs/tags/$TAG" "$CANDIDATE"')
+        )
         self.assertIn('--draft', start)
+
+    def test_main_and_the_tag_move_only_after_everything_was_verified(self):
+        publish = (
+            (ROOT / '.github' / 'workflows' / 'release.yml').read_text().split('\n  publish:\n')[1]
+        )
+        steps = ['"$VERIFIED_TAG" ]', 'tools/promote-release.sh', 'tools/publish-release.py']
+        self.assertEqual(sorted(steps, key=publish.index), steps)
+        promote = (ROOT / 'tools' / 'promote-release.sh').read_text()
+        for word in ('force=true', 'git push', 'DELETE', 'git tag', 'git commit'):
+            self.assertNotIn(word, promote)
+        self.assertLess(promote.index('refs/heads/main'), promote.index('sha="$OBJECT"'))
 
     def test_branches_are_checked_after_every_deletion(self):
         text = (ROOT / '.github' / 'workflows' / 'branches.yml').read_text()

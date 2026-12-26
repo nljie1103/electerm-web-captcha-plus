@@ -27,6 +27,7 @@ import contextlib
 import json
 import os
 import re
+import stat
 from pathlib import Path
 
 ROOTS_FILE = Path(__file__).resolve().parents[2] / 'runtime' / 'protected-paths.json'
@@ -55,13 +56,24 @@ def jobs_roots(text):
     return found
 
 
+def installed(marker):
+    """Whether the panel's own file is there. Its directory is closed to
+    ordinary users (mode 600): being refused means that the panel is there."""
+    try:
+        return stat.S_ISREG(os.stat(marker).st_mode)
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
 def baota(marker=None, roots=None, read_limit=JOBS_LIMIT):
     """(present, source, roots): whether BaoTa is installed, where the roots
     came from ('jobs.py' or 'builtin') and the protected roots."""
     default_marker, default_roots = builtin()
     marker = Path(marker or default_marker)
     roots = list(roots if roots is not None else default_roots)
-    if not marker.is_file():
+    if not installed(marker):
         return False, 'builtin', roots
     source = 'builtin'
     with contextlib.suppress(OSError, UnicodeDecodeError):

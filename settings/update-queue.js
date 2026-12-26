@@ -14,6 +14,8 @@ const unavailable = { available: false, state: 'unavailable' }
 const grants = new Set(['none', 'usable', 'expired', 'consumed'])
 // The installed root helper's condition (scripts/proxy_repair/root_helper.py).
 const helpers = new Set(['current', 'outdated', 'incompatible', 'modified', 'missing'])
+// Domains a finished repair left as they were, each with its reason.
+const notRepaired = value => (Array.isArray(value) ? value.slice(0, 8) : []).filter(item => Array.isArray(item) && domainOf(item[0]) && jobErrorCodes.includes(item[1])).map(([domain, code]) => ({ domain, code }))
 const domainOf = value => typeof value === 'string' && domainPattern.test(value) ? value : null
 function privateDirectory(path) {
   const stat = lstatSync(path)
@@ -54,7 +56,7 @@ export function createUpdateQueue(settingsDir, { now = Date.now } = {}) {
       const listed = Array.isArray(raw.repairDomains) ? raw.repairDomains.slice(0, 16).filter(domainOf) : []
       const repairDomains = repairDomain ? [...new Set([repairDomain, ...listed])] : []
       const capabilities = raw.capabilities && typeof raw.capabilities === 'object' ? { update: raw.capabilities.update === true, repair: grants.has(raw.capabilities.repair) ? raw.capabilities.repair : 'none', guard: raw.capabilities.guard === true } : null
-      return { available: fresh, deployment: raw.deployment === 'docker' ? 'docker' : 'source', capabilities, state, tag: tagPattern.test(raw.tag) ? raw.tag : null, phase: phases.has(raw.phase) ? raw.phase : null, error: errors.has(raw.error) ? raw.error : null, errorCode: jobErrorCodes.includes(raw.errorCode) ? raw.errorCode : null, operation, repairDomain, repairDomains, failedDomain: domainOf(raw.failedDomain), helper: helpers.has(raw.helper) ? raw.helper : null, notice: notices.has(raw.notice) ? raw.notice : null }
+      return { available: fresh, deployment: raw.deployment === 'docker' ? 'docker' : 'source', capabilities, state, tag: tagPattern.test(raw.tag) ? raw.tag : null, phase: phases.has(raw.phase) ? raw.phase : null, error: errors.has(raw.error) ? raw.error : null, errorCode: jobErrorCodes.includes(raw.errorCode) ? raw.errorCode : null, operation, repairDomain, repairDomains, failedDomain: domainOf(raw.failedDomain), notRepaired: notRepaired(raw.notRepaired), helper: helpers.has(raw.helper) ? raw.helper : null, notice: notices.has(raw.notice) ? raw.notice : null }
     } catch { return unavailable }
   }
   function publish(payload, repair = false) {

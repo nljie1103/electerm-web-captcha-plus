@@ -1,35 +1,43 @@
-# Releases a signed, annotated vX.Y.Z tag on its own. Nothing outside GitHub
-# is needed once the tag is pushed: not the machine it was pushed from, no
-# session and no one waiting (AGENTS.md, "Release gate").
+# Releases what the owner signed, on its own. The owner's one push of
+# refs/tags/candidate/vX.Y.Z (tools/start-release.sh) starts it, before the
+# required checks are finished; nothing outside GitHub is needed after that:
+# not the machine it was pushed from, no session and no one waiting
+# (AGENTS.md, "Release gate").
 #
-#   verify   read-only token: the tagged commit is on main, the tag and commit
-#            carry the owner's signatures and identity, versions, notes and
-#            every required check are right, and the maintainer privacy scan
-#            finds nothing.
-#   publish  only after that, on the same tag object: publishes the draft
-#            Release the owner created with tools/start-release.sh, verifies
-#            it and deletes the version's temporary branches.
+# The candidate ref holds the owner's signed vX.Y.Z tag object itself. It is
+# not a version tag: nothing installs from it, and the ruleset that protects
+# v* does not apply, so a candidate that fails costs no version number.
 #
-# Fails closed: any failure leaves the draft unpublished. Re-run the workflow
-# after the cause is gone; never move the tag.
+#   verify   read-only token: waits for every required check of the commit;
+#            the tag and commit carry the owner's signatures and identity,
+#            versions and notes are right, the commit is main's next one, and
+#            the maintainer privacy scan finds nothing.
+#   publish  only after that, on the same tag object: fast-forwards main (its
+#            ruleset demands the checks once more), puts the owner's tag in
+#            place, publishes the draft Release the owner created, verifies it
+#            and deletes the version's temporary refs.
+#
+# Fails closed: any failure leaves the draft unpublished. Before main and the
+# tag have moved, correct the cause and start again with a new candidate;
+# afterwards re-run this workflow. Never move the version tag.
 name: Release
 
 on:
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    tags: ['candidate/v[0-9]+.[0-9]+.[0-9]+']
 
 permissions: {}
-
-concurrency:
-  group: release
-  cancel-in-progress: false
 
 jobs:
   verify:
     name: Verify release
     runs-on: ubuntu-24.04
-    # Up to an hour waiting for the runs that fast-forwarding main starts.
-    timeout-minutes: 75
+    # A newer candidate replaces one that is still being checked.
+    concurrency:
+      group: release-verify
+      cancel-in-progress: true
+    # Up to an hour and a half for the required checks of the commit.
+    timeout-minutes: 105
     permissions:
       contents: read
       checks: read
@@ -40,19 +48,17 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Tagged commit is on main
+      - name: The owner's signed tag, as the candidate holds it
         id: tag
         run: |
-          git fetch --no-tags origin +refs/tags/"$TAG":refs/tags/"$TAG" main
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          TAG=${GITHUB_REF_NAME#candidate/}
+          git fetch --no-tags origin +"$GITHUB_REF":refs/tags/"$TAG" +refs/heads/main:refs/remotes/origin/main
           [ "$(git rev-parse "$TAG^{commit}")" = "$GITHUB_SHA" ]
           echo "object=$(git rev-parse "refs/tags/$TAG")" >>"$GITHUB_OUTPUT"
-        env:
-          TAG: ${{ github.ref_name }}
+          echo "TAG=$TAG" >>"$GITHUB_ENV"
       - name: Tag, owner identity, signature, versions, notes and required checks
-        run: python3 tools/check-release.py --tag "$TAG" --require-checks --wait 3600
+        run: python3 tools/check-release.py --tag "$TAG" --require-checks --candidate --wait 5400
         env:
-          TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}
       - name: Privacy scan of the release (tree, history, messages, notes)
         # Fails closed without the key: nothing is published unchecked.
@@ -60,13 +66,15 @@ jobs:
           python3 tools/check-privacy.py --require-private --rev "$TAG"
           python3 tools/check-privacy.py --require-private --history "$TAG" --text ".github/releases/$TAG.md"
         env:
-          TAG: ${{ github.ref_name }}
           PRIVACY_SCAN_KEY: ${{ secrets.PRIVACY_SCAN_KEY }}
 
   publish:
     name: Publish release
     needs: verify
     runs-on: ubuntu-24.04
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
     timeout-minutes: 15
     permissions:
       contents: write
@@ -75,18 +83,25 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: The tag that was verified
-        run: git fetch --no-tags origin +refs/tags/"$TAG":refs/tags/"$TAG"
+      - name: The tag object that was verified, still the candidate
+        run: |
+          TAG=${GITHUB_REF_NAME#candidate/}
+          git fetch --no-tags origin +"$GITHUB_REF":refs/tags/"$TAG"
+          [ "$(git rev-parse "refs/tags/$TAG")" = "$VERIFIED_TAG" ]
+          echo "TAG=$TAG" >>"$GITHUB_ENV"
         env:
-          TAG: ${{ github.ref_name }}
+          VERIFIED_TAG: ${{ needs.verify.outputs.tag-object }}
+      - name: Fast-forward main and put the owner's tag in place
+        run: tools/promote-release.sh "$TAG"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_TAG: ${{ needs.verify.outputs.tag-object }}
       - name: Publish the owner's draft and verify the Release
         run: python3 tools/publish-release.py "$TAG"
         env:
-          TAG: ${{ github.ref_name }}
           VERIFIED_TAG: ${{ needs.verify.outputs.tag-object }}
           GH_TOKEN: ${{ github.token }}
-      - name: Delete the version's temporary branches
+      - name: Delete the version's temporary refs
         run: tools/clean-release-branches.sh "$TAG"
         env:
-          TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}

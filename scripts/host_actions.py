@@ -368,7 +368,9 @@ def run_repair_ip(args):
     common.require(consent.approved('repair-run', run, lambda plan: None), 'Repair not approved')
     with results.watched(target, results.snapshot(target)):
         report.touched()
-        terminal_setup.terminal_repair(args, found.get('domain'))
+        # The same sites as in the plan: naming the first one would leave out
+        # the others and stop at the difference.
+        terminal_setup.terminal_repair(args)
     return True
 
 
@@ -911,6 +913,7 @@ class FreshAccess(access.DockerAccess):
             self.found = {
                 'domain': first['domain'],
                 'domains': [s['domain'] for s in found['sites']],
+                'sites': found['sites'],
                 'port': self.port,
                 'helper': str(docker_job.helper_for(self.dep.compose, self.dep.service)),
                 'config': str(first['config']),

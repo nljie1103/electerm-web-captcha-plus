@@ -387,6 +387,34 @@ class AgentRecoveryTests(Workspace):
             ('health', 'proof-tls-failed', 'b.example'),
         )
 
+    def test_a_repair_names_the_domains_it_left_as_they_were(self):
+        queue = self.settings / 'online-update'
+        queue.mkdir(mode=0o700)
+        request = queue / 'request.json'
+        request.write_text(json.dumps({'id': 'a' * 36, 'action': 'repair-ip'}))
+        request.chmod(0o600)
+        outcome = {
+            'verified': ['b.example'],
+            'refused': [('a.example', 'nginx-route-unsupported')],
+            'untrusted': [],
+            'ignored': [],
+        }
+        with patch.object(self.agent, 'repair_details', return_value={}):
+            result = self.agent.process_request(
+                queue,
+                self.settings,
+                self.base,
+                self.command,
+                repair=lambda *a: outcome,
+                repair_domain='a.example',
+            )
+        self.assertEqual(result, ('succeeded', None))
+        status = json.loads((queue / 'status.json').read_text())
+        self.assertEqual(status['notRepaired'], [['a.example', 'nginx-route-unsupported']])
+        many = {'refused': [(f'{n}.example', 'nginx-route-missing') for n in range(20)]}
+        self.assertEqual(len(self.agent.not_repaired(many)), 8)
+        self.assertEqual(self.agent.not_repaired(None), [])
+
     def test_the_console_learns_every_domain_and_the_condition_of_the_helper(self):
         plan = {
             'domain': 'a.example',

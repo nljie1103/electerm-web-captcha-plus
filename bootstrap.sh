@@ -7,7 +7,7 @@
 # signatures"). Later updates trust the key inside the installed release.
 set -euo pipefail
 main() {
-  local version=v0.15.0
+  local version=v0.15.1
   local repo=https://github.com/nljie1103/electerm-web-captcha-plus.git
   # SHA256:6jRcxpZygFvxY/Raeorho+A5wPsfxfF27AIWMqtmJ0o
   local key=AAAAC3NzaC1lZDI1NTE5AAAAIKaMTru/13DQskVAnExoZ6Uw7By3E/iB/4H89y1O6Jk4

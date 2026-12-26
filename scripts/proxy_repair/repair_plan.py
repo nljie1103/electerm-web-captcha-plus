@@ -93,6 +93,16 @@ def recommend_one_domain(plan, names):
         )
 
 
+def name_site_files(plan, pairs):
+    """Every Nginx file a repair changes, with the domain it serves."""
+    if pairs:
+        plan.note(
+            'detected',
+            'Nginx 站点文件（修复时修改） / Nginx site files (changed by a repair): '
+            + ', '.join(f'{domain} → {file}' for domain, file in pairs),
+        )
+
+
 def read_plan(settings):
     path = settings / 'proxy-repair.json'
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)

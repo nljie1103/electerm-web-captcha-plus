@@ -493,6 +493,7 @@ class TerminalRepair(unittest.TestCase):
             'domain': 'a.example', 'domains': ['a.example', 'b.example'], 'port': 5577,
             'gateway': '192.0.2.1', 'network': 'n', 'helper': '/x/helper', 'config': '/c',
             'skipped': [], 'ignored': [], 'existing': {}, 'source': 'Nginx', 'real_ip': None,
+            'sites': [{'domain': d, 'configs': [f'/etc/nginx/{d}.conf']} for d in ('a.example', 'b.example')],
         }  # fmt: skip
         dep = SimpleNamespace(home=Path('/x'), standalone=True, compose=Path('/x/c'), service='s')
         result = {
@@ -515,9 +516,12 @@ class TerminalRepair(unittest.TestCase):
             ):  # fmt: skip
                 stack.enter_context(patch.object(obj, name, value))
             stack.enter_context(patch.dict('os.environ', {'CAPTCHA_PLUS_LANG': 'en'}))
-            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            shown = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             self.assertTrue(docker_cli.run_repair(SimpleNamespace(domain=None, yes=True)))
             text = report.render()
+        # The plan names every file it changes, not only the first one.
+        for name in ('a.example', 'b.example'):
+            self.assertIn(f'{name} → /etc/nginx/{name}.conf', shown.getvalue())
         # Domains are reported separately: one repaired, one left as it was.
         self.assertEqual(report.status(), 'partial')
         self.assertIn('Real client address: a.example: Verified over HTTPS', text)

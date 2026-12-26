@@ -182,6 +182,48 @@ class DetectRouteTests(unittest.TestCase):
         found = self.sites(dump(vhost('one.example'), vhost('two.example', port=6677)))
         self.assertEqual([s['domain'] for s in found['sites']], ['one.example'])
 
+    def test_the_repaired_site_of_another_deployment_is_no_obstacle(self):
+        # Its private include is root's alone: looking at it fails for the
+        # deployment user, as it did for a second source installation.
+        include = proxy_config.PRIVATE_DIR / 'ffffffffffffffff.conf'
+        header = 'proxy_set_header X-Electerm-Proxy-Token secret;\n'
+        text = dump(vhost('one.example'), vhost('two.example', port=6677)) + (
+            f'# configuration file {include}:\n{header}\n'
+        )
+
+        def sites(root, include_mode='8180'):
+            """What detection finds; root answers for the closed directory."""
+
+            def refuse(path, **_):
+                if path.parent == proxy_config.PRIVATE_DIR:
+                    raise PermissionError(13, 'Permission denied', str(path))
+                return SimpleNamespace(st_uid=0, st_mode=0o100644)
+
+            def run(*args, **_):
+                self.assertEqual(args[0], 'sudo')
+                paths = args[args.index('--') + 1 :]
+                if args[1] == 'readlink':
+                    return ''.join(f'{p}\n' for p in paths)
+                return ''.join(
+                    f'{root} 0 {include_mode if p == str(include) else "41ed"}\n' for p in paths
+                )
+
+            with patch.object(
+                nginx_route, 'running_nginx', return_value=(Path('/usr/sbin/nginx'), [])
+            ), patch.object(
+                nginx_route, 'loaded_files', return_value=proxy_config.split_dump(text)
+            ), patch.object(proxy_config, 'root_owned'), patch.object(
+                Path, 'lstat', refuse
+            ), patch.object(Path, 'stat', refuse), patch.object(common, 'run', run):
+                return nginx_route.detect_sites({}, 5577)
+
+        self.assertEqual([s['domain'] for s in sites(0)['sites']], ['one.example'])
+        # Not looking away: what root sees must be root's alone as well.
+        for case in ((1000,), (0, '81b6')):
+            with self.assertRaises(ValueError) as caught:
+                sites(*case)
+            self.assertEqual(caught.exception.code, 'nginx-tree-untrusted')
+
     def test_no_matching_site_is_reported(self):
         with self.assertRaisesRegex(common.InstallError, 'no HTTPS Nginx site'):
             self.detect(dump(vhost('electerm.example', port=8080)))

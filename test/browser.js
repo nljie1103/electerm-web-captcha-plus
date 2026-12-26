@@ -1026,6 +1026,10 @@ test('authorized web IP repair button submits only a fixed job', { timeout: 4500
   await writeFile(join(queue, 'status.json'), JSON.stringify({ state: 'succeeded', updatedAt: Date.now(), operation: 'repair-ip', repairDomain: 'fixture.example', phase: 'health' }))
   await page.getByText('Host repair completed; reconnect and verify your IP.', { exact: true }).waitFor()
   await refreshed
+  // One domain was left as it was: never reported as a plain success.
+  await writeFile(join(queue, 'status.json'), JSON.stringify({ state: 'succeeded', updatedAt: Date.now(), operation: 'repair-ip', repairDomain: 'fixture.example', phase: 'health', notRepaired: [['www.fixture.example', 'nginx-route-unsupported']] }))
+  await page.getByText('Not repaired, left as it was: www.fixture.example', { exact: true }).waitFor()
+  await page.getByText(/www\.fixture\.example: The site's location \/ contains something/).waitFor()
   // A worker restarted mid-repair reports the automatic rollback.
   await writeFile(join(queue, 'status.json'), JSON.stringify({ state: 'failed', updatedAt: Date.now(), operation: 'repair-ip', repairDomain: 'fixture.example', errorCode: 'interrupted', error: 'interrupted', notice: 'repair-recovered' }))
   await page.getByText(/Recovered: the Nginx site and \.env were restored automatically/).waitFor()

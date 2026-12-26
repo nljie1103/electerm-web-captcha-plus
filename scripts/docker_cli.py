@@ -197,6 +197,7 @@ def describe_grant(plan, found, hours, bound=True):
         + ' · '
         + lang.pick(nginx_route.real_ip_text(found.get('real_ip'))),
     )
+    repair_plan.name_site_files(plan, nginx_route.site_pairs(found))
     plan.need(
         'docker-repair-grant',
         grant_facts(found, bound),
@@ -301,6 +302,7 @@ def run_repair(args):
     )
     describe_deployment(plan, dep)
     skipped_note(plan, found)
+    repair_plan.name_site_files(plan, nginx_route.site_pairs(found))
     facts = grant_facts(found)
     plan.need(
         'docker-repair-run',
