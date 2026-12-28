@@ -7,15 +7,19 @@ import { currentVersion } from '../updates.js'
 
 export function mountUpdates(app, ctx) {
   const { change, checkRelease, elevated, err, manage, proofLimit, runtime, updateQueue } = ctx
+  // What the host's task service last wrote, and what this process knows
+  // better: without a trusted proxy no repair is in force, whatever a task
+  // that ended earlier (or a service removed since) reports.
+  const hostTask = () => ({ ...updateQueue.status(), ...(runtime.proxyTrusted() ? {} : { proof: null }) })
   app.get(route + '/api/update', ...manage, async (_req, res) => {
     try {
-      res.json({ ...await checkRelease(), agent: updateQueue.status() })
+      res.json({ ...await checkRelease(), agent: hostTask() })
     } catch (e) {
       logFailure('updates', 'release-unavailable', e)
       res.status(503).json({ error: 'release-unavailable', currentVersion })
     }
   })
-  app.get(route + '/api/update/status', ...manage, (_req, res) => res.json(updateQueue.status()))
+  app.get(route + '/api/update/status', ...manage, (_req, res) => res.json(hostTask()))
   app.post(route + '/api/update/start', ...change, elevated, proofLimit, async (req, res) => {
     if (req.body.backupConfirmed !== true) return err(res, 400, 'backup-required')
     try {

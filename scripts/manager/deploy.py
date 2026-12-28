@@ -74,6 +74,8 @@ def ref_for(version):
 
 
 def stage_release(destination, ref, docker_image=None, tianai=False, previous=None):
+    from . import components
+
     destination.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix='.captcha-plus-stage-', dir=destination.parent))
     try:
@@ -90,15 +92,11 @@ def stage_release(destination, ref, docker_image=None, tianai=False, previous=No
         stage.chmod(0o755)
         for marker in (HEALTHY, FAILED):
             (stage / marker).unlink(missing_ok=True)
-        old_runtime = previous / '.runtime' if previous else None
-        if old_runtime and old_runtime.is_dir():
-            shutil.copytree(old_runtime, stage / '.runtime', symlinks=True)
         # Older releases did not record the optional setup choice. A private
         # JRE proves it was enabled.
-        wanted = tianai or bool(
-            old_runtime
-            and ((old_runtime / 'tianai-enabled').is_file() or (old_runtime / 'jre').exists())
-        )
+        had = bool(previous) and components.runtime_present(previous)
+        carried = had and components.carry_over(previous, stage)
+        wanted = tianai or had
         # Tianai never decides whether CAPTCHA Plus installs (only whether it
         # can be used): it is skipped where it is not supported and a failed
         # setup or self-test is reported, not fatal.
@@ -145,16 +143,13 @@ def stage_release(destination, ref, docker_image=None, tianai=False, previous=No
             if fatal:
                 common.run(*args, cwd=stage)
                 return True
-            return (
-                subprocess.run([str(a) for a in common.root_command(args)], cwd=stage).returncode
-                == 0
-            )
+            return common.succeeds(*args, cwd=stage)
 
         in_stage('npm ci --include=dev')
         if tianai_step:
             if in_stage(tianai_step, fatal=False):
                 report.record(
-                    'kept' if old_runtime and not tianai else 'done',
+                    'kept' if carried and not tianai else 'done',
                     TIANAI,
                     '已安装并通过自检 / installed, self-test passed',
                 )

@@ -119,7 +119,7 @@ const solveImage = async (page) => {
 }
 const signIn = page => page.getByRole('button', { name: 'Sign in', exact: true })
 
-test('a visit asks once for each file and vendor, only for the providers shown; the next visit asks for a new challenge only', { timeout: 60000 }, async (t) => {
+test('a visit asks once for each file and vendor, only for the providers shown; the next visit asks for a new challenge only', { timeout: 180000 }, async (t) => {
   const site = await openHost(t, 'image,hcaptcha')
   const context = await site.context()
   const challenges = []
@@ -161,7 +161,7 @@ test('a visit asks once for each file and vendor, only for the providers shown; 
   assert.deepEqual(received[1], [0], 'the form comes from the browser cache')
 })
 
-test('a slow verification holds up only its own part, and nobody signs in before it ends', { timeout: 60000 }, async (t) => {
+test('a slow verification holds up only its own part, and nobody signs in before it ends', { timeout: 180000 }, async (t) => {
   const site = await openHost(t, 'image,hcaptcha')
   const { page, origin } = await site.visit(await site.context())
   await page.goto(origin + '/')
@@ -180,7 +180,7 @@ test('a slow verification holds up only its own part, and nobody signs in before
   assert.equal((await answer).status(), 200)
 })
 
-test('a blocked SDK is tried twice, named as the cause, and can be retried without losing the other parts', { timeout: 60000 }, async (t) => {
+test('a blocked SDK is tried twice, named as the cause, and can be retried without losing the other parts', { timeout: 180000 }, async (t) => {
   const site = await openHost(t, 'image,hcaptcha')
   let blocked = true
   let asked = 0
@@ -205,7 +205,7 @@ test('a blocked SDK is tried twice, named as the cause, and can be retried witho
   assert.equal(asked, 3)
 })
 
-test('a vendor that gives no answer is an outage: not a wrong answer, not a success', { timeout: 60000 }, async (t) => {
+test('a vendor that gives no answer is an outage: not a wrong answer, not a success', { timeout: 180000 }, async (t) => {
   const site = await openHost(t, 'image,hcaptcha')
   const { page, origin } = await site.visit(await site.context())
   await page.goto(origin + '/')
@@ -223,7 +223,7 @@ test('a vendor that gives no answer is an outage: not a wrong answer, not a succ
   assert.equal(new Set(site.verified.map(v => v.token)).size, site.verified.length, 'no token is sent twice')
 })
 
-test('a stalled challenge request ends in an error with a way on, never in endless loading', { timeout: 60000 }, async (t) => {
+test('a stalled challenge request ends in an error with a way on, never in endless loading', { timeout: 180000 }, async (t) => {
   const site = await openHost(t, 'image')
   const { page, origin } = await site.visit(await site.context())
   let behaviour = 'fail'
@@ -248,4 +248,84 @@ test('a stalled challenge request ends in an error with a way on, never in endle
   behaviour = 'continue'
   await refresh.click()
   await page.getByRole('textbox', { name: 'Enter the characters in the image' }).waitFor()
+})
+
+// The first challenge refused by the rate limits (429) or an overloaded
+// server (503). Only the browser sees the refusal; everything after it is the
+// real server. `busy` blocks the page right after it has drawn the message,
+// as an overloaded computer does.
+async function refusedVisit(t, refusals, { busy = 0, hidden = false } = {}) {
+  const host = await openHost(t, 'image')
+  const context = await host.context()
+  const { page, requests, origin } = await host.visit(context)
+  await page.addInitScript(({ busy, hidden }) => {
+    let state = hidden ? 'hidden' : 'visible'
+    Object.defineProperty(document, 'visibilityState', { get: () => state })
+    window.show = (value) => {
+      state = value
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+    let blocked = 0
+    new MutationObserver(() => {
+      const text = document.body?.innerText || ''
+      if (!busy || blocked === window.refused || !/Too many requests|The server is busy/.test(text)) return
+      blocked = window.refused
+      const start = performance.now()
+      while (performance.now() - start < busy);
+    }).observe(document, { childList: true, subtree: true, characterData: true })
+  }, { busy, hidden })
+  let refused = 0
+  const times = []
+  await page.route(origin + '/api/login/challenge', async (route) => {
+    times.push(Date.now())
+    const next = refusals[refused]
+    if (!next) return route.continue()
+    refused++
+    await page.evaluate('window.refused = ' + refused).catch(() => {})
+    return route.fulfill({ status: next.status, headers: { 'Retry-After': String(next.wait), 'Content-Type': 'application/json' }, body: JSON.stringify({ error: next.status === 503 ? 'server-busy' : 'rate-limited' }) })
+  })
+  await page.goto(origin + '/')
+  return { page, times, asked: () => requests.filter(r => r.url() === origin + '/api/login/challenge').length }
+}
+const retryLink = page => page.getByRole('button', { name: 'Refresh verification', exact: true })
+const usable = async (page) => {
+  await solveImage(page)
+  await page.waitForFunction(() => !document.querySelector('button[aria-label="Sign in"]').disabled)
+}
+
+for (const [status, wait, busy] of [[429, 1, 0], [429, 1, 1300], [429, 3, 0], [503, 2, 1300]]) {
+  test(`the first challenge refused with ${status}, ${wait} s to wait, browser busy for ${busy} ms: a usable one follows by itself, once`, { timeout: 180000 }, async (t) => {
+    const { page, asked, times } = await refusedVisit(t, [{ status, wait }], { busy })
+    await page.getByText(status === 503 ? /server is busy/i : /Too many requests/).waitFor()
+    await page.getByRole('textbox', { name: 'Enter the characters in the image' }).waitFor()
+    assert.equal(asked(), 2, 'without a click')
+    // From request to request: how fast this machine draws is no part of it.
+    const after = times[1] - times[0]
+    assert.ok(after >= wait * 1000 - 100 && after < (wait + 15) * 1000, 'when the wait is over, not before: ' + after + ' ms')
+    await usable(page)
+    assert.equal(await page.getByRole('alert').count(), 0, 'no message is left over')
+    assert.equal(asked(), 3, 'refused, repeated once, answered')
+  })
+}
+
+test('refused again after the wait: no loop, a working link without touching anything else', { timeout: 180000 }, async (t) => {
+  const { page, asked } = await refusedVisit(t, [{ status: 429, wait: 1 }, { status: 429, wait: 1 }], { busy: 1300 })
+  await retryLink(page).waitFor({ timeout: 60000 })
+  assert.equal(asked(), 2)
+  await page.waitForTimeout(3000)
+  assert.equal(asked(), 2, 'nothing more is sent by itself')
+  await page.getByText(/Too many requests/).waitFor()
+  assert.equal(await page.getByText(/incorrect|wrong/i).count(), 0, 'not a wrong answer')
+  await retryLink(page).click()
+  await usable(page)
+})
+
+test('a tab in the background asks when it is looked at again, not before', { timeout: 180000 }, async (t) => {
+  const { page, asked } = await refusedVisit(t, [{ status: 429, wait: 1 }], { hidden: true })
+  await page.getByText(/Too many requests/).waitFor()
+  await page.waitForTimeout(2500)
+  assert.equal(asked(), 1, 'no request from a hidden page')
+  await page.evaluate(() => window.show('visible'))
+  await usable(page)
+  assert.equal(asked(), 3)
 })

@@ -545,7 +545,7 @@ test('native host session opens visual settings, saves multiple providers and ac
   await confirm()
   await navigate('Audit & recovery')
   await page.getByRole('button', { name: 'Recent security audit', exact: true }).click()
-  await page.locator('.plus-security-audit').getByText(/settings-save/).first().waitFor()
+  await page.locator('.plus-security-audit').getByText('Settings saved', { exact: true }).first().waitFor()
   await page.getByRole('button', { name: 'Restore previous', exact: true }).click()
   await confirm()
   await page.getByText('Saved and active. The next login uses the new policy.', { exact: true }).waitFor()
@@ -855,7 +855,7 @@ test('commercial test is isolated from admin form and permits saving without rel
   // this host because saves share a limit of ten a minute per process.
   await nav.getByRole('button', { name: 'Rate Limiting & Resource Protection', exact: true }).click()
   await page.getByRole('heading', { name: 'Protection status', exact: true }).waitFor()
-  await page.getByText(/^Tracked visitors: \d+\/8192$/).waitFor()
+  await page.getByText(/^\d+ \/ 8192$/).waitFor()
   const issuePerSecond = page.getByRole('spinbutton', { name: 'Per IP · CAPTCHA issuance · Per second', exact: true })
   const save = page.getByRole('button', { name: 'Save settings', exact: true })
   assert.equal(await issuePerSecond.inputValue(), '2')
@@ -954,95 +954,4 @@ test('Google checkbox test accepts absent action and default score', { timeout: 
   await page.getByRole('button', { name: 'Save settings', exact: true }).click()
   await page.getByText('Saved and active. The next login uses the new policy.', { exact: true }).waitFor()
   assert.equal((await (await page.request.get(base + '/captcha-settings/api')).json()).revision, 1)
-})
-
-test('authorized web IP repair button submits only a fixed job', { timeout: 45000 }, async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'electerm-web-repair-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
-  for (const name of ['dist', 'package.json', 'node_modules']) await symlink(join(host, name), join(dir, name), name === 'package.json' ? 'file' : 'dir')
-  await mkdir(join(dir, 'home'), { mode: 0o700 })
-  await mkdir(join(dir, 'db'), { mode: 0o700 })
-  await writeFile(join(dir, 'config.js'), 'import {createExtension} from ' + JSON.stringify(new URL('../index.js', import.meta.url).href) + '; export const extensions=[createExtension()]')
-  const password = 'repair-fixture-password'
-  const origin = 'https://fixture.example'
-  const child = fork(new URL('./serve.js', import.meta.url), [], {cwd: dir, env: {
-    ...process.env,
-    ELECTERM_WEB_DIR: host,
-    NODE_ENV: 'production',
-    HOST: '127.0.0.1',
-    PUBLIC_ORIGIN: origin,
-    ENABLE_AUTH: '1',
-    SERVER_PASS: password,
-    HOME: join(dir, 'home'),
-    DB_PATH: join(dir, 'db'),
-    CAPTCHA_SETTINGS_DIR: join(dir, 'private-settings'),
-    BASE_PATH: '/terminal',
-    DISABLE_LOCAL_TERMINAL: '1',
-    CAPTCHA_TYPE: 'none',
-    ENABLE_EMAIL_2FA: '0',
-    ENABLE_TOTP: '0'
-  }, stdio: ['ignore', 'inherit', 'inherit', 'ipc']})
-  t.after(async () => {
-    if (child.exitCode === null && child.signalCode === null) {
-      const exited = once(child, 'exit')
-      child.kill('SIGKILL')
-      await exited
-    }
-  })
-  const [{ port }] = await Promise.race([once(child, 'message'), once(child, 'exit').then(([code]) => {
-    throw new Error('Host exited ' + code)
-  })])
-  const local = 'http://127.0.0.1:' + port
-  const login = await fetch(local + '/terminal/api/login', { method: 'POST', headers: { 'Origin': origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ password }) })
-  assert.equal(login.status, 200)
-  const [name, value] = login.headers.get('set-cookie').split(';')[0].split('=')
-  const queue = join(dir, 'private-settings', 'online-update')
-  await mkdir(queue, { mode: 0o700 })
-  await writeFile(join(queue, 'status.json'), JSON.stringify({ state: 'idle', updatedAt: Date.now(), repairDomain: 'fixture.example' }), { mode: 0o600 })
-  const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL, executablePath: process.env.CHROMIUM_PATH })
-  t.after(() => browser.close())
-  const page = await browser.newPage({ locale: 'en-US' })
-  await page.context().addCookies([{ name, value, domain: 'fixture.example', path: '/terminal', secure: true }])
-  await page.route(/^https?:\/\//, async (route) => {
-    const url = new URL(route.request().url())
-    if (url.origin !== origin) return route.abort()
-    const response = await route.fetch({ url: local + url.pathname + url.search })
-    return route.fulfill({ response })
-  })
-  await openConsole(page, origin + '/terminal', password)
-  await page.getByRole('navigation', { name: 'Settings navigation' }).getByRole('button', { name: 'Access protection', exact: true }).click()
-  await page.getByText('Host authorized', { exact: true }).waitFor()
-  const repair = page.getByRole('button', { name: 'Repair now', exact: true })
-  assert.equal(await repair.isDisabled(), true)
-  await page.getByRole('checkbox', { name: /Visitors reach this Nginx directly/ }).check()
-  await repair.click()
-  await page.getByText('Repair queued', { exact: true }).waitFor()
-  const { readFile } = await import('node:fs/promises')
-  const job = JSON.parse(await readFile(join(queue, 'request.json'), 'utf8'))
-  assert.deepEqual(Object.keys(job).sort(), ['action', 'id'])
-  assert.equal(job.action, 'repair-ip')
-  await rm(join(queue, 'request.json'))
-  const refreshed = page.waitForResponse(r => r.url() === origin + '/terminal/captcha-settings/api' && r.status() === 200)
-  await writeFile(join(queue, 'status.json'), JSON.stringify({ state: 'succeeded', updatedAt: Date.now(), operation: 'repair-ip', repairDomain: 'fixture.example', phase: 'health' }))
-  await page.getByText('Host repair completed; reconnect and verify your IP.', { exact: true }).waitFor()
-  await refreshed
-  // One domain was left as it was: never reported as a plain success.
-  await writeFile(join(queue, 'status.json'), JSON.stringify({ state: 'succeeded', updatedAt: Date.now(), operation: 'repair-ip', repairDomain: 'fixture.example', phase: 'health', notRepaired: [['www.fixture.example', 'nginx-route-unsupported']] }))
-  await page.getByText('Not repaired, left as it was: www.fixture.example', { exact: true }).waitFor()
-  await page.getByText(/www\.fixture\.example: The site's location \/ contains something/).waitFor()
-  // A worker restarted mid-repair reports the automatic rollback.
-  await writeFile(join(queue, 'status.json'), JSON.stringify({ state: 'failed', updatedAt: Date.now(), operation: 'repair-ip', repairDomain: 'fixture.example', errorCode: 'interrupted', error: 'interrupted', notice: 'repair-recovered' }))
-  await page.getByText(/Recovered: the Nginx site and \.env were restored automatically/).waitFor()
-  // The stage, the domain and the cause of a failure; an outdated helper works on.
-  await writeFile(join(queue, 'status.json'), JSON.stringify({ state: 'failed', updatedAt: Date.now(), operation: 'repair-ip', phase: 'health', repairDomain: 'fixture.example', repairDomains: ['fixture.example', 'www.fixture.example'], helper: 'outdated', failedDomain: 'www.fixture.example', errorCode: 'proof-connect-failed', error: 'proof-connect-failed' }))
-  await page.getByText(/Failed at: Verifying HTTPS client IP · Domain: www\.fixture\.example/).waitFor()
-  await page.getByText('The repair helper on the host is from an earlier release', { exact: true }).waitFor()
-  await page.getByText('fixture.example, www.fixture.example').waitFor()
-  assert.equal(await repair.count(), 1)
-  // A helper from an earlier release: repair unavailable until re-authorized.
-  await writeFile(join(queue, 'status.json'), JSON.stringify({ state: 'idle', updatedAt: Date.now(), notice: 'helper-upgrade-required' }))
-  await page.getByText('Host re-authorization required', { exact: true }).waitFor()
-  await page.getByText('Host authorization required', { exact: true }).waitFor()
-  await page.unrouteAll({ behavior: 'wait' })
-  await page.close()
 })

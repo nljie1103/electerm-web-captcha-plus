@@ -17,6 +17,12 @@ export const healthStates = Object.freeze(['DISABLED', 'UNKNOWN', 'HEALTHY', 'SL
 // a BaoTa-managed tree: no failure count, no recovery attempts),
 // inconclusive (overload or an answer the monitor cannot interpret).
 const results = new Set(['ok', 'sleeping', 'starting', 'unavailable', 'config', 'rate-limited', 'restricted', 'inconclusive'])
+// What the monitor writes to the audit log, as "event:provider". The store
+// (settings/store.js) accepts exactly these and the console has a text for
+// each (settings/audit-text.js); a test compares the three. An entry names the
+// provider only, never a visitor.
+export const healthEvents = Object.freeze(['captcha-provider-unavailable', 'captcha-provider-restored', 'captcha-provider-config-error', 'captcha-provider-restricted', 'captcha-recovery-attempt', 'captcha-recovery-failed', 'captcha-failover-active', 'captcha-fallback-js-active', 'captcha-fallback-failed'])
+export const healthEventProviders = Object.freeze(['tianai', 'image', 'slider', 'altcha', 'turnstile', 'hcaptcha', 'recaptcha', 'tencent', 'geetest', 'renderer:native', 'renderer:js'])
 const signalSpacing = 10_000
 const tickMs = 5_000
 const maxConcurrent = 2
@@ -96,7 +102,10 @@ export function createHealthMonitor({ providers, policy, audit = () => {}, overl
       if (state === 'HEALTHY') audit('captcha-provider-restored', { provider: id })
     }
     if (state === 'CONFIG_ERROR' && from !== 'CONFIG_ERROR') audit('captcha-provider-config-error', { provider: id, code })
+    // Once when a restriction begins and once when it is over, whatever its
+    // reason changes to in between.
     if (state === 'RESTRICTED' && from !== 'RESTRICTED') audit('captcha-provider-restricted', { provider: id, code })
+    if (from === 'RESTRICTED' && ['HEALTHY', 'SLEEPING'].includes(state)) audit('captcha-provider-restored', { provider: id })
   }
   async function recover(id, s, provider, p) {
     const t = now()
@@ -179,7 +188,7 @@ export function createHealthMonitor({ providers, policy, audit = () => {}, overl
       s.inflight = false
       running--
       const interval = provider.commercial ? Math.max(p.intervalMs, 300_000) : p.intervalMs
-      s.nextAt = Math.max(s.nextAt, now() + (['DEGRADED', 'RECOVERING'].includes(s.state) ? Math.min(interval, 15_000) : interval))
+      s.nextAt = Math.max(s.nextAt, now() + (['DEGRADED', 'RECOVERING', 'STARTING'].includes(s.state) ? Math.min(interval, 15_000) : interval))
     }
   }
   // Starts the probes that are due; resolves when they finish.

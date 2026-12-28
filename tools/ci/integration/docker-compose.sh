@@ -44,6 +44,7 @@ log=$(setsid -w bash "$repo/install.sh" docker install --compose-file "$compose"
 pass 'no terminal: nothing changed'
 with_tty y bash "$repo/install.sh" docker install --compose-file "$compose" >"$work/install.log" 2>&1 || { cat "$work/install.log"; fail 'install failed'; }
 expect_confirmations 1 "$(cat "$work/install.log")" 'docker install'
+clean_transcript "$(cat "$work/install.log")" 'docker install'
 wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
 grep -q '# BEGIN Electerm Web CAPTCHA Plus' "$compose" || fail 'not registered in the Compose file'
 ! grep -q 'online-update' "$compose" || fail 'request folder mounted without root'
@@ -94,6 +95,33 @@ expect_status 404 "http://127.0.0.1:$port/captcha-settings/"
 cmp -s "$compose" "$work/compose.before" || { diff "$compose" "$work/compose.before"; fail 'the Compose file was not given back as it was'; }
 [ ! -e "$HOME/.local/bin/electerm-captcha" ] || fail 'management command left behind after uninstall'
 pass 'extension removed; Compose file as before; official service running; command removed'
+
+step 'A volumes list written inline; a layout that cannot be extended is refused before the question'
+python3 - "$compose" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+new = re.sub(r'(?m)^    volumes:\n((?:      - .*\n)+)', lambda m: '    volumes: [' + ', '.join(line.strip()[2:] for line in m.group(1).splitlines()) + ']  # inline\n', text, count=1)
+assert new != text
+open(sys.argv[1], 'w').write(new)
+PY
+docker compose -f "$compose" up -d --wait >/dev/null 2>&1
+cp "$compose" "$work/inline.before"
+with_tty y bash "$repo/install.sh" docker install --compose-file "$compose" >"$work/inline.log" 2>&1 || { cat "$work/inline.log"; fail 'install with an inline volumes list failed'; }
+wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
+docker compose -f "$compose" up -d --force-recreate --wait >/dev/null 2>&1
+wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
+with_tty UNINSTALL bash "$repo/install.sh" docker uninstall --compose-file "$compose" >"$work/inline.log" 2>&1 || { cat "$work/inline.log"; fail 'uninstall failed'; }
+cmp -s "$compose" "$work/inline.before" || { diff "$compose" "$work/inline.before"; fail 'the inline list was not given back as it was'; }
+{ printf 'x-common: &common\n  restart: unless-stopped\n'; sed '0,/^    image:/s//    <<: *common\n    image:/' "$work/inline.before"; } >"$compose"
+cp "$compose" "$work/merge.before"
+status=0
+log=$(CAPTCHA_PLUS_LANG=zh with_tty '' bash "$repo/install.sh" docker install --compose-file "$compose" 2>&1) || status=$?
+expect_confirmations 0 "$log" 'a layout that cannot be extended'
+[ "$status" = 1 ] && [ "$(grep -c '服务使用了 YAML 合并键' <<<"$log")" = 1 ] && grep -q '失败阶段：条件检查' <<<"$log" || { echo "$log"; fail 'the layout was not explained once, in Chinese, at the first stage'; }
+cmp -s "$compose" "$work/merge.before" || fail 'a refused file was changed'
+cp "$work/compose.before" "$compose"
+docker compose -f "$compose" up -d --wait >/dev/null 2>&1
+pass 'inline list extended, kept by a recreation and given back; unsupported layout refused unchanged, without a question'
 
 step 'Upgrade from v0.13.0 (the last release without signature verification)'
 previous=$work/captcha-plus-v0.13.0

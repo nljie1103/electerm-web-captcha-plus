@@ -61,7 +61,8 @@ function CaptchaPart({ part, progress, answers, submit, clear, lang, mode, disab
     setDraft(null)
     progress.retryPart?.(key)
   }
-  const ready = () => progress.partReady?.(key, part.id)
+  const loaded = () => progress.partLoaded?.(key, part.id)
+  const ready = seen => progress.partReady?.(key, part.id, seen)
   const fail = (code) => {
     clear(key)
     progress.markPartFailed?.(key, code, part.id)
@@ -85,7 +86,7 @@ function CaptchaPart({ part, progress, answers, submit, clear, lang, mode, disab
   if (Widget) {
     return (
       <>
-        <Widget challenge={part} lang={lang} mode={mode} disabled={disabled || display !== 'widget'} onReady={ready} onProof={proof => submit(key, proof)} onError={fail} onExpired={() => setSpent(part.id)} />
+        <Widget challenge={part} lang={lang} mode={mode} disabled={disabled || display !== 'widget'} onLoaded={loaded} onReady={ready} onProof={proof => submit(key, proof)} onError={fail} onExpired={() => setSpent(part.id)} />
         <SlowNote active={record?.phase === 'initializing'} lang={lang} />
         <VendorState display={display} record={record} lang={lang} />
       </>

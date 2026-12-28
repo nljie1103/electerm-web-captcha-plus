@@ -7,7 +7,6 @@ import pwd
 import re
 import secrets
 import stat
-import subprocess
 import tempfile
 from pathlib import Path
 
@@ -463,7 +462,7 @@ def legacy_terminal_repair(host, env, port, domain=None):
     )
     # The proof's content in the private directories is compared through sudo below.
     private = {str(directory) for directory in proxy_config.LEGACY_PRIVATE_DIRS}
-    site_files.trusted(name for name in files if str(Path(name).parent) not in private)
+    site_files.root_owned_only(name for name in files if str(Path(name).parent) not in private)
     include = Path(match.group(1))
     common.require(
         common.run('sudo', 'cat', '--', include, capture=True)
@@ -537,18 +536,16 @@ def migrate_terminal_repair(helper, legacy, port):
         except BaseException:
             if changed:
                 install_root_file(work / 'original', config, mode, gid)
-                subprocess.run(['sudo', 'systemctl', 'reload', 'nginx.service'], check=False)
+                common.succeeds('sudo', 'systemctl', 'reload', 'nginx.service')
             if include != old_include:
-                subprocess.run(['sudo', 'rm', '-f', '--', str(include)], check=False)
+                common.succeeds('sudo', 'rm', '-f', '--', str(include))
             messages.say('Migration failed; the terminal repair was restored.')
             raise
     if include != old_include:
         common.run('sudo', 'rm', '-f', '--', old_include)
     # v0.6.4 kept its include in a directory of its own.
     if old_include.parent != proxy_config.PRIVATE_DIR:
-        subprocess.run(
-            ['sudo', 'rmdir', '--', str(old_include.parent)], stderr=subprocess.DEVNULL, check=False
-        )
+        common.succeeds('sudo', 'rmdir', '--', old_include.parent)
 
 
 def private_settings_dir(host):
@@ -616,7 +613,7 @@ def record_result(result):
         )
     report.finish(
         lang.t(
-            '请刷新安全控制台的“访问保护”，确认显示的 IP 是您自己的地址后，再把它加入白名单。',
+            '请刷新安全控制台的“访问防护”，确认显示的 IP 是您自己的地址后，再把它加入白名单。',
             'Refresh Access protection in the security console and confirm the displayed IP before adding it to the whitelist.',
         )
     )

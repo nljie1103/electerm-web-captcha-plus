@@ -305,18 +305,6 @@ def docker_config():
     )
 
 
-def manual_registration(path, name, home, queue):
-    """Instructions when the Compose file cannot be edited safely."""
-    return (
-        'Add these lines to the volumes: list of service '
-        + name
-        + ' in '
-        + str(path)
-        + ' (block style), then rerun the installer:\n'
-        + compose_registration.block(home, '      ', queue)
-    )
-
-
 def prepare_home(home, uid, gid, queue):
     """host/ (and queue/ for the root host agent) before the container mounts them."""
     if os.geteuid() == 0:
@@ -447,14 +435,10 @@ def docker_locked(args, path, cmd, name, service, home):
         'The CAPTCHA Plus mounts in ' + str(path) + ' were edited; restore or remove them first',
     )
     if registered == 'absent':
+        # Looked at before the plan already; the file may have changed since.
         compose_registration.writable(path)
-        try:
-            if not standalone.is_record(path):
-                compose_registration.locate(path.read_bytes().decode(), name)
-        except compose_registration.Unsupported as exc:
-            raise common.InstallError(
-                str(exc) + '. ' + manual_registration(path, name, home, queue)
-            ) from None
+        if not standalone.is_record(path):
+            compose_registration.supported(path, name, home, queue)
     report.stage('prepare')
     stage = deploy.stage_release(
         destination,

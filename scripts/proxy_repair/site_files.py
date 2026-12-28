@@ -80,7 +80,7 @@ def refuse(path, place):
     )
 
 
-def trusted(names):
+def root_owned_only(names):
     """{name: real path} of files only root can change; anything else is refused.
 
     Each file, whatever it links to and every directory above both must
@@ -124,5 +124,5 @@ def layout(files, name):
     if not closed(main) and not closed(name):
         return proxy_config.config_layout(files, name)
     common.require(name in files, 'Missing active Nginx configuration')
-    real = trusted([main, name])
+    real = root_owned_only([main, name])
     return LAYOUTS.get(real[main], 'custom'), real[name]

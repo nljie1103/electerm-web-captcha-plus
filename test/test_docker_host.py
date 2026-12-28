@@ -2,7 +2,9 @@
 
 import json
 import os
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -15,7 +17,8 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 
 import docker_agent
 import tui
-from manager import common, compose_registration, docker_host, docker_install, lang
+from manager import command, common, compose_registration, docker_host, docker_install, lang
+from proxy_repair import sudo_rule
 
 
 class Grants(unittest.TestCase):
@@ -168,7 +171,8 @@ class ComposeRegistration(unittest.TestCase):
 
     def test_unsupported_layouts_are_refused(self):
         for compose in (
-            'services:\n  web:\n    image: x\n    volumes: [ "./d:/home/electerm/data" ]\n',
+            'services:\n  web:\n    image: x\n    volumes: *shared\n',
+            'services:\n  web:\n    image: x\n    volumes: [ "./d:/home/electerm/data"\n',
             'x: &x\n  restart: always\nservices:\n  web:\n    <<: *x\n    image: x\n',
             'services: {web: {image: x}}\n',
             'services:\n\tweb:\n',
@@ -176,6 +180,74 @@ class ComposeRegistration(unittest.TestCase):
         ):
             with self.subTest(compose=compose), self.assertRaises(compose_registration.Unsupported):
                 compose_registration.add(compose, self.home, 'web')
+
+    INLINE = (
+        '[ "./d:/home/electerm/data" ]',
+        "['./d:/home/electerm/data','x:/a]b']   # two",
+        '[]',
+        '[ ./d:/home/electerm/data, ]',
+        '[ {type: volume, source: x, target: /x, volume: {nocopy: true}}, "./d:/home/electerm/data" ]',
+        '[\n      "./d:/home/electerm/data", # ] not the end\n      # [ neither\n      "x:/it\'s"\n    ]',
+        '&kept [ "./d:/home/electerm/data" ]',
+    )
+
+    def test_an_inline_list_is_extended_and_reversible(self):
+        for volumes in self.INLINE[:-1]:
+            for newline in ('\n', '\r\n'):
+                compose = (
+                    'services:\n  web:\n    image: x # pinned\n    volumes: ' + volumes
+                    + '\n    ports: ["127.0.0.1:1:1"]\n  other: {image: y}\nvolumes: {x: {}}\n'
+                ).replace('\n', newline)  # fmt: skip
+                with self.subTest(volumes=volumes, newline=newline):
+                    for queue in (True, False):
+                        text = compose_registration.add(compose, self.home, 'web', queue)
+                        self.assertEqual(compose_registration.remove(text), compose)
+                        self.path.write_bytes(text.encode())
+                        self.assertEqual(
+                            compose_registration.status(self.path, self.home), ('registered', queue)
+                        )
+                        self.path.write_bytes(text.replace('read_only: true', '', 1).encode())
+                        self.assertEqual(
+                            compose_registration.status(self.path, self.home), ('edited', None)
+                        )
+        with self.assertRaises(compose_registration.Unsupported):
+            compose_registration.add(
+                'services:\n  web:\n    volumes: ' + self.INLINE[-1] + '\n', self.home, 'web'
+            )
+
+    @unittest.skipUnless(shutil.which('docker'), 'docker compose reads the file')
+    def test_compose_reads_the_extended_list_as_meant(self):
+        if subprocess.run(['docker', 'compose', 'version'], capture_output=True).returncode:
+            self.skipTest('no docker compose')
+        for volumes in (*self.INLINE[:-1], None):
+            line = f'    volumes: {volumes}\n' if volumes else ''
+            compose = 'services:\n  web:\n    image: x\n' + line + 'volumes: {x: {}}\n'
+            with self.subTest(volumes=volumes):
+                self.path.write_text(compose)
+                self.assertTrue(
+                    compose_registration.register(self.path, 'web', self.home, 'p', True)
+                )
+                self.assertTrue(compose_registration.unregister(self.path, 'web', self.home, 'p'))
+                self.assertEqual(self.path.read_text(), compose)
+
+    def test_a_refused_layout_is_explained_once_in_one_language_and_left_alone(self):
+        compose = 'x: &x\n  restart: always\nservices:\n  web:\n    <<: *x\n    image: x\n'
+        self.path.write_text(compose)
+        for code, words, foreign in (
+            ('en', 'Service uses YAML merge keys. The file was not changed.', '文件'),
+            ('zh', '服务使用了 YAML 合并键（<<）。文件未被修改。', 'The file was not changed'),
+        ):
+            with self.subTest(lang=code), patch.dict('os.environ', {'CAPTCHA_PLUS_LANG': code}):
+                with self.assertRaises(compose_registration.Unsupported) as raised:
+                    compose_registration.supported(self.path, 'web', self.home)
+                text = str(raised.exception)
+                self.assertIn(words, text)
+                self.assertNotIn(foreign, text)
+                self.assertIn(compose_registration.block(self.home, '      '), text)
+        self.assertEqual(self.path.read_text(), compose)
+        self.assertEqual(
+            sorted(p.name for p in self.root.iterdir()), [self.home.name, self.path.name]
+        )
 
     def test_register_verifies_backs_up_and_unregister_restores(self):
         checked = []
@@ -258,6 +330,45 @@ class ComposeRegistration(unittest.TestCase):
             next(i for i, line in enumerate(lines) if 'createExtension()' in line),
         )
         self.assertIn(compose_registration.HOST_STATE, text)
+
+
+class FileModes(unittest.TestCase):
+    """Code scanning alerts 44, 47, 89 and 90: who may read what is written."""
+
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.home = Path(work.name)
+        umask = os.umask(0)
+        self.addCleanup(os.umask, umask)
+
+    def test_the_containers_group_reads_the_host_files_and_nobody_else(self):
+        with patch.object(os, 'geteuid', return_value=1000):
+            folder = docker_host.ensure_host_dir(self.home, os.getgid())
+            path = docker_host.write_host_file(self.home, 'x.json', '{}', os.getgid())
+        self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o750)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
+        docker_host.atomic_private(self.home / 'private', 'x')
+        self.assertEqual(stat.S_IMODE((self.home / 'private').stat().st_mode), 0o600)
+
+    def test_the_launcher_may_be_started_by_all_and_holds_no_secret(self):
+        text = command.launcher_text(['/srv/a/extension'])
+        self.assertNotRegex(text, r'(?i)(token|secret|password)\s*=')
+
+    def test_the_repair_plan_is_private_from_its_first_byte(self):
+        opened = []
+        real = os.open
+
+        def noted(path, flags, *mode, **more):
+            opened.append((Path(path).name, bool(flags & os.O_EXCL), *mode))
+            return real(path, flags, *mode, **more)
+
+        with patch.object(os, 'open', noted):
+            path = sudo_rule._plan_file(self.home, {'token': 'x' * 8})
+        self.assertIn(('plan.json', True, 0o600), opened)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        with self.assertRaises(FileExistsError):
+            sudo_rule._plan_file(self.home, {})
 
 
 @unittest.skipUnless(hasattr(os, 'O_PATH'), 'Linux only')

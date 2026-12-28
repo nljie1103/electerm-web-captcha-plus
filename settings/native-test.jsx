@@ -18,6 +18,7 @@ export default function NativeTest({ challenge, lang, call, onFinished }) {
   const alive = useRef(true)
   const finishing = useRef(false)
   const reported = useRef({})
+  const reports = useRef(Promise.resolve())
   const send = body => call('api/test/action', { method: 'POST', body: { ...body, revision: challenge.revision, requestId: challenge.requestId } })
   // postJson's transport: the login page's requests under the test's names.
   const request = (_url, options) => {
@@ -50,10 +51,12 @@ export default function NativeTest({ challenge, lang, call, onFinished }) {
   // is for the server to tell, which knows what came before.
   useEffect(() => {
     for (const part of Object.values(progress.parts || {})) {
-      const state = part.phase === 'ready' ? 'ready' : ['failed', 'unavailable'].includes(part.phase) ? 'failed' : null
+      const state = part.phase === 'ready' ? 'ready' : ['failed', 'unavailable'].includes(part.phase) ? 'failed' : part.phase === 'initializing' && part.sdk ? 'loaded' : null
       if (!state || reported.current[part.key] === part.id + ':' + state) continue
       reported.current[part.key] = part.id + ':' + state
-      send({ action: 'report', part: part.key, state, ...(state === 'failed' && part.error ? { code: part.error } : {}) }).catch(() => {})
+      const body = { action: 'report', part: part.key, state, ...(state === 'ready' && part.closed ? { closed: true } : {}), ...(state === 'failed' && part.error ? { code: part.error } : {}) }
+      // One after another: the last thing that happened is the one that counts.
+      reports.current = reports.current.then(() => send(body)).catch(() => {})
     }
   }, [progress])
 

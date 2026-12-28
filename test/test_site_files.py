@@ -42,7 +42,7 @@ class ClosedDirectories(unittest.TestCase):
         with patch.object(common, 'run', self.run_as_root), patch.object(
             site_files, 'closed', lambda name: str(name).startswith('/www/server/panel/vhost/')
         ), patch.object(proxy_config, 'root_owned'):
-            return call() if call else site_files.trusted(names)
+            return call() if call else site_files.root_owned_only(names)
 
     def refused(self, *names):
         with self.assertRaises(ValueError) as caught:

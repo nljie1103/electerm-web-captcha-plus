@@ -8,13 +8,14 @@ when nothing else is left in it. The Electerm data directory, its volume and
 other deployments are never touched.
 """
 
+import fcntl
 import os
 import re
 import shutil
 import stat
 from pathlib import Path
 
-from . import backups, command, common, deploy, lang, report
+from . import backups, command, common, deploy, lang, progress, report, standalone
 
 # What the extension and its host services write into the security settings
 # directory (…/captcha-plus). Names, never a pattern over the directory.
@@ -69,6 +70,147 @@ def settings_items(directory):
         )
         (known if ours else other).append(entry)
     return known, other
+
+
+# What the manager keeps for its user, shared by all of that user's
+# deployments: the language, the logs and the list of installations.
+LOG = re.compile(r'\d{8}-\d{6}(?:-\d+)?-[a-z][a-z-]*\.log')
+
+
+def _own(path):
+    """A plain file of this user, reached through no link."""
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.geteuid()
+
+
+def language_file():
+    return Path.home() / '.config' / 'electerm-captcha-plus' / 'menu.json'
+
+
+def current_log():
+    """The log this run (or the menu that started it) is still writing."""
+    path = progress.path() or os.environ.get('CAPTCHA_PLUS_LOG')
+    return Path(path) if path else None
+
+
+def leftovers(record):
+    """What stays in this user's home after the last deployment: {'language',
+    'logs' (earlier ones), 'current' (this run's log, still written),
+    'others' (deployments that still use them)}."""
+    folder = command.STATE / 'logs'
+    current = current_log()
+    logs = []
+    if folder.is_dir() and not folder.is_symlink():
+        logs = [p for p in sorted(folder.iterdir()) if LOG.fullmatch(p.name) and _own(p)]
+    language = language_file()
+    return {
+        'language': language if _own(language) else None,
+        'logs': [p for p in logs if p != current],
+        'current': current if current in logs else None,
+        'others': [e for e in command.load() if not command.same(e, record)],
+    }
+
+
+def describe_leftovers(plan, record, purge):
+    """In the plan: which of them go, which stay, and why."""
+    found = leftovers(record)
+    paths = [
+        str(p) for p in (found['language'], *([command.STATE / 'logs'] * bool(found['logs']))) if p
+    ]
+    if not paths:
+        return
+    if purge and not found['others']:
+        plan.note(
+            'remove',
+            lang.t('语言选择与较早的操作日志', 'language choice and earlier operation logs')
+            + ': '
+            + ', '.join(paths),
+        )
+        return
+    why = (
+        lang.t('其他部署仍在使用', 'other deployments use them')
+        if found['others']
+        else lang.t('标准卸载不删除用户文件', 'a standard uninstallation deletes no user files')
+    )
+    plan.note(
+        'preserve',
+        lang.t('语言选择与操作日志（', 'language choice and operation logs (')
+        + why
+        + lang.t('）', ')')
+        + ': '
+        + ', '.join(paths),
+    )
+
+
+def delete_leftovers(record):
+    """After a complete uninstallation of the last deployment; otherwise and
+    for what is still needed: say where it stays and why."""
+    found = leftovers(record)
+    gone = []
+    if not found['others']:
+        for path in filter(None, (found['language'], *found['logs'])):
+            path.unlink(missing_ok=True)
+            gone.append(path)
+        registry = command.registry_path()
+        if _own(registry) and not command.load():
+            registry.unlink()
+        for folder in (language_file().parent, command.STATE / 'logs'):
+            if folder.is_dir() and not folder.is_symlink() and not any(folder.iterdir()):
+                folder.rmdir()
+    if gone:
+        report.record(
+            'done',
+            '已删除 / Deleted',
+            '语言选择与较早的操作日志 / language choice and earlier operation logs',
+        )
+    elif found['others'] and (found['language'] or found['logs']):
+        report.record(
+            'kept',
+            '语言选择与操作日志 / Language choice and operation logs',
+            '其他部署仍在使用 / other deployments use them: ' + str(command.STATE / 'logs'),
+        )
+    in_use = [found['current']]
+    if not found['others'] and not _drop_menu_lock():
+        in_use.append(command.STATE / 'menu.lock')
+    if any(in_use):
+        report.record(
+            'kept',
+            '本次操作的日志与锁文件 / Log and lock file of this run',
+            '仍在使用，可在完成后自行删除 / still in use; delete them yourself afterwards: '
+            + ', '.join(str(p) for p in in_use if p),
+        )
+
+
+def _drop_menu_lock():
+    """The menu's lock file, unless a menu holds it. False when it stays."""
+    path = command.STATE / 'menu.lock'
+    if not _own(path):
+        return True
+    descriptor = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        path.unlink()
+        return True
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(descriptor)
+
+
+def remove_helper_root():
+    """The directory of every deployment's Nginx repair helper goes with the
+    last one: only when it is empty, a directory of root itself and no link."""
+    from proxy_repair import root_helper
+
+    try:
+        info = root_helper.ROOT.lstat()
+    except OSError:
+        return
+    if stat.S_ISDIR(info.st_mode) and info.st_uid == 0:
+        common.run('sudo', 'rmdir', '--ignore-fail-on-non-empty', '--', root_helper.ROOT)
 
 
 def inventory(target):
@@ -148,8 +290,6 @@ def delete_settings(directory):
 def purge(target, settings):
     """Delete the inventory. settings: the directory found while the service
     still ran (a removed container no longer names its volume)."""
-    from proxy_repair import root_helper
-
     report.stage('remove')
     destination = target.destination
     done = []
@@ -175,8 +315,9 @@ def purge(target, settings):
         if target.standalone:
             # The record beside it only served to manage this container.
             target.path.unlink(missing_ok=True)
-            if target.path.parent.is_dir() and not any(target.path.parent.iterdir()):
-                target.path.parent.rmdir()
+            for folder in (target.path.parent, standalone.ROOT):
+                if folder.is_dir() and not folder.is_symlink() and not any(folder.iterdir()):
+                    folder.rmdir()
     else:
         for path in list(target.path.iterdir()):
             if ENV_BACKUP.fullmatch(path.name) and path.is_dir() and not path.is_symlink():
@@ -186,9 +327,6 @@ def purge(target, settings):
         parent = command.STATE / 'backups'
         if parent.is_dir() and not any(parent.iterdir()):
             parent.rmdir()
-    # Shared by every deployment's repair helper; gone with the last one.
-    if root_helper.ROOT.is_dir():
-        common.run('sudo', 'rmdir', '--ignore-fail-on-non-empty', '--', root_helper.ROOT)
     for text in done:
         report.record('done', '已删除 / Deleted', text)
 

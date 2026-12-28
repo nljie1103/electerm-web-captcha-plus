@@ -1,16 +1,18 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto'
-import { chmodSync, readdirSync, mkdirSync, lstatSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { canonicalSecret } from '../login/totp-secret.js'
+import { healthEventProviders, healthEvents } from '../captcha/health.js'
 import { secretFields } from './schema.js'
 import { validateSettings } from './validation.js'
 
 const recoveryDigest = (secret, code) => createHash('sha256').update(JSON.stringify(['electerm-plus/recovery/v1', secret, code])).digest('hex')
 const validRecoveryCode = code => typeof code === 'string' && code.length === 32 && !/[^a-f0-9]/.test(code)
 
-const healthEvent = /^captcha-(?:provider-unavailable|provider-restored|provider-config-error|recovery-attempt|recovery-failed|failover-active|fallback-js-active|fallback-failed):(?:tianai|image|slider|altcha|turnstile|hcaptcha|recaptcha|tencent|geetest|renderer:native|renderer:js)$/
-const auditEvents = new Set(['captcha-failover-enabled', 'captcha-failover-disabled', 'settings-save', 'settings-restore', 'recovery-generate', 'recovery-use', 'login-success', 'login-whitelist-success', 'login-failure', 'login-ip-ban', 'login-global-pause', 'logout', 'smtp-test-start', 'smtp-test-success', 'smtp-test-failure', 'provider-secret-reveal', 'deployment-field-reveal', 'credential-field-reveal', 'email-enrollment-send', 'email-enrollment-verified', 'console-password-verified', 'console-password-failure', 'console-password-enabled', 'console-password-disabled', 'email-2fa-enabled', 'email-2fa-disabled', 'totp-enabled', 'totp-disabled', 'totp-replaced', 'ip-whitelist-enabled', 'ip-whitelist-disabled', 'ip-whitelist-changed', 'captcha-disabled', 'captcha-provider-removed', 'rate-limit-engaged', 'resource-overload'])
-export const auditEvent = event => typeof event === 'string' && (auditEvents.has(event) || healthEvent.test(event))
+const providerEvents = new Set(healthEvents.flatMap(event => healthEventProviders.map(provider => event + ':' + provider)))
+export const auditEvents = new Set(['captcha-failover-enabled', 'captcha-failover-disabled', 'settings-save', 'settings-restore', 'recovery-generate', 'recovery-use', 'login-success', 'login-whitelist-success', 'login-failure', 'login-ip-ban', 'login-global-pause', 'logout', 'smtp-test-start', 'smtp-test-success', 'smtp-test-failure', 'provider-secret-reveal', 'deployment-field-reveal', 'credential-field-reveal', 'email-enrollment-send', 'email-enrollment-verified', 'console-password-verified', 'console-password-failure', 'console-password-enabled', 'console-password-disabled', 'email-2fa-enabled', 'email-2fa-disabled', 'totp-enabled', 'totp-disabled', 'totp-replaced', 'ip-whitelist-enabled', 'ip-whitelist-disabled', 'ip-whitelist-changed', 'captcha-disabled', 'captcha-provider-removed', 'captcha-host-recovery', 'rate-limit-engaged', 'resource-overload'])
+export const auditEvent = event => typeof event === 'string' && (auditEvents.has(event) || providerEvents.has(event))
 const maxAuditEntries = 10000
 const aad = Buffer.from('electerm-web-captcha-plus/security-settings/v1')
 // AES-256-GCM: a wrong key or a changed byte fails instead of decrypting.
@@ -23,10 +25,35 @@ const opener = key => (data) => {
   validateSettings(value)
   return value
 }
+const notPrivate = 'Security store requires private non-symlink paths'
 function privatePath(path, directory = false) {
   const stat = lstatSync(path)
   if ((directory ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1) || (stat.mode & 0o077) !== 0) {
-    throw new Error('Security store requires private non-symlink paths')
+    throw new Error(notPrivate)
+  }
+}
+// What was checked is what is read: one open file, never the name twice. Null
+// when there is no such file.
+function readPrivate(path) {
+  let file
+  try {
+    file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  } catch (err) {
+    if (err.code === 'ENOENT') return null
+    throw err.code === 'ELOOP' ? new Error(notPrivate) : err
+  }
+  try {
+    const stat = fstatSync(file)
+    if (!stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o077) !== 0) throw new Error(notPrivate)
+    return readFileSync(file)
+  } finally { closeSync(file) }
+}
+// Created by this process or left as another one created it, never replaced.
+function createPrivate(path, data) {
+  try {
+    writeFileSync(path, data, { flag: 'wx', mode: 0o600 })
+  } catch (err) {
+    if (err.code !== 'EEXIST') throw err
   }
 }
 
@@ -48,24 +75,14 @@ export function openSecurityStore(directory, { validateEffective } = {}) {
   const keyPath = resolve(dir, 'settings.key')
   const dbPath = resolve(dir, 'settings.sqlite')
   // Never silently replace a lost key or an unreadable database.
-  if (!existsSync(keyPath)) {
+  let key = readPrivate(keyPath)
+  if (!key) {
     if (existsSync(dbPath)) throw new Error('Missing security store key; restore the original key')
-    try {
-      writeFileSync(keyPath, randomBytes(32), { flag: 'wx', mode: 0o600 })
-    } catch (err) {
-      if (err.code !== 'EEXIST') throw err
-    }
+    createPrivate(keyPath, randomBytes(32))
+    key = readPrivate(keyPath)
   }
-  privatePath(keyPath)
-  const key = readFileSync(keyPath)
-  if (key.length !== 32) throw new Error('Invalid security store key')
-  if (!existsSync(dbPath)) {
-    try {
-      writeFileSync(dbPath, '', { flag: 'wx', mode: 0o600 })
-    } catch (err) {
-      if (err.code !== 'EEXIST') throw err
-    }
-  }
+  if (key?.length !== 32) throw new Error('Invalid security store key')
+  createPrivate(dbPath, '')
   privatePath(dbPath)
   const db = new DatabaseSync(dbPath)
   try {
@@ -81,7 +98,7 @@ export function openSecurityStore(directory, { validateEffective } = {}) {
     const recordTotpStep = db.prepare('INSERT INTO admin_totp_steps(identity,step) VALUES(?,?) ON CONFLICT(identity) DO UPDATE SET step=excluded.step WHERE excluded.step > admin_totp_steps.step')
     function consumeTotpStep(secret, step) {
       if (typeof secret !== 'string' || !Number.isSafeInteger(step) || step < 0) return false
-      const canonical = secret.toUpperCase().replace(/=+$/, '')
+      const canonical = canonicalSecret(secret)
       if (!/^[A-Z2-7]+$/.test(canonical) || canonical.length < 32 || canonical.length > 4096) return false
       const identity = createHmac('sha256', key).update('electerm-web-captcha-plus/admin-totp-step/v1:' + canonical).digest('hex')
       return recordTotpStep.run(identity, step).changes === 1

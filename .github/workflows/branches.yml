@@ -4,6 +4,8 @@
 #             release: after every branch deletion and every six hours
 #   Releases  every published GitHub Release is in Simplified Chinese only:
 #             whenever one is published or edited, and every six hours
+# These events come from people only. What the release workflow itself does
+# (publishing, deleting refs) starts no workflow; it runs both checks itself.
 name: Branches
 
 on:

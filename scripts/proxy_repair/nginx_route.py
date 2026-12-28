@@ -8,7 +8,7 @@ from pathlib import Path
 import proxy_config
 from manager import common, lang, messages
 
-from . import repair_plan, root_helper, site_files
+from . import near_misses, repair_plan, root_helper, site_files
 
 # Chinese wording of proxy_config's refusals (the English is the exception text).
 REFUSALS = {
@@ -134,6 +134,11 @@ def route(files, domain, port):
         return proxy_config.analyze_route(files, domain, port)
     except proxy_config.ConfigError as exc:
         if exc.detail:
+            if exc.detail['kind'] == 'route-missing':
+                # Not absent, only not usable: say what is there.
+                here = [m for m in near_misses.find(files, port) if domain in m['names']]
+                if here:
+                    raise common.InstallError(near_misses.explain(here), exc.code) from None
             raise common.InstallError(describe(exc), exc.code) from None
         raise
 
@@ -219,7 +224,7 @@ def daemon_candidate(reason, proc=Path('/proc')):
         ) from None
     raise common.InstallError(
         'Nginx runs in a container or another mount namespace, which this repair cannot manage; add the proxy proof to its '
-        'configuration by hand (docs/install.md, manual reverse proxy)'
+        'configuration by hand (docs/install.md, Limits and manual setup)'
         if contained
         else str(reason) + ', and no other Nginx is running on this host',
         'nginx-unavailable',
@@ -312,8 +317,18 @@ def detect_sites(env, port, domain=None, helper=None):
             if h != names[0]
         ]
     else:
-        common.require(hosts, f'no HTTPS Nginx site proxies location / to 127.0.0.1:{port}')
+        if not hosts:
+            misses = near_misses.find(files, port)
+            raise common.InstallError(
+                near_misses.explain(misses)
+                if misses
+                else f'no HTTPS Nginx site proxies location / to 127.0.0.1:{port}',
+                'nginx-route-missing',
+            )
         names, source = hosts, 'Nginx'
+        skipped = [
+            (near_misses.label(m), near_misses.describe(m)) for m in near_misses.find(files, port)
+        ]
     common.require(
         len(names) <= MAX_SITES, f'More than {MAX_SITES} HTTPS sites proxy to this service'
     )
@@ -342,7 +357,7 @@ def detect_sites(env, port, domain=None, helper=None):
         )
     if not sites:
         raise first_error
-    site_files.trusted(files)
+    site_files.root_owned_only(files)
     return {
         'sites': sites,
         'source': source,
@@ -397,7 +412,11 @@ class ProofFailed(common.InstallError):
         self.domain = domain
 
 
-def request(domain, target, path, source='127.0.0.2', headers=()):
+# The console answers 204 here only to an authenticated proof naming 127.0.0.2.
+PROOF_PATH = '/captcha-settings/proxy-check'
+
+
+def request(domain, target, path, source='127.0.0.2', headers=(), seconds=10):
     """(HTTP status, certificate trusted) of a real HTTPS request to the site, on this host.
 
     A certificate this host does not trust, as with a CDN's origin
@@ -405,7 +424,7 @@ def request(domain, target, path, source='127.0.0.2', headers=()):
     host, and whether browsers accept it is not what is being checked.
     """
     port = target['port']
-    command = ['curl', '--silent', '--show-error', '--max-time', '10', '--noproxy', '*']
+    command = ['curl', '--silent', '--show-error', '--max-time', str(seconds), '--noproxy', '*']
     command += ['--http1.1', '--interface', source, '--output', '/dev/null']
     command += ['--write-out', '%{http_code}']
     command += ['--resolve', f'{domain}:{port}:{target["address"]}']
@@ -447,7 +466,7 @@ def proof_check(domain, target=None):
     to the new configuration, so a missing proof is asked for again briefly.
     """
     target = target or DEFAULT_TARGET
-    path = '/captcha-settings/proxy-check'
+    path = PROOF_PATH
     deadline = time.monotonic() + RELOAD_SECONDS
     while True:
         status, trusted = request(domain, target, path, headers=FORGED)
@@ -468,6 +487,11 @@ UPGRADE = {
     'Sec-WebSocket-Version': '13',
     'Sec-WebSocket-Key': 'Y2FwdGNoYS1wbHVzLXByb2JlIQ==',
 }
+
+
+def listener(target):
+    """The parts of a target that say where Nginx listens for a domain."""
+    return {k: target[k] for k in DEFAULT_TARGET if k in target}
 
 
 def behaviour(domain, target):
@@ -512,9 +536,10 @@ def verify_domains(sites):
     that it is rolled back; a domain the helper refused is left as it was
     and named. Returns {'verified': [...], 'untrusted': [certificates this
     host does not trust], 'refused': [(domain, code)], 'ignored': [(domain,
-    'file:line' of a server block for the same name that Nginx ignores)]}.
+    'file:line' of a server block for the same name that Nginx ignores)],
+    'targets': {domain: where Nginx listens for it}}.
     """
-    out = {'verified': [], 'untrusted': [], 'refused': [], 'ignored': []}
+    out = {'verified': [], 'untrusted': [], 'refused': [], 'ignored': [], 'targets': {}}
     for domain, site in sites.items():
         if site['refused']:
             out['refused'].append((domain, site['refused']))
@@ -531,6 +556,7 @@ def verify_domains(sites):
             messages.say('Repair check failed:', exc, flush=True)
             raise
         out['verified'].append(domain)
+        out['targets'][domain] = listener(site['target'])
         out['ignored'] += [(domain, place) for place in site['target'].get('ignored', ())]
         if not trusted:
             out['untrusted'].append(domain)

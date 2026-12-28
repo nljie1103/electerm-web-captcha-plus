@@ -11,16 +11,20 @@
 # layout on Ubuntu 26.04 with sudo-rs for *-panel-sudo-rs. They need HOST_DIR: a
 # prepared and built official Electerm Web checkout
 # (tools/ci/prepare-host.sh <sha> <dir> --build). The proxy-login scenarios use
-# a site as a visitor does, with a browser on this machine (proxy-browser.js).
+# a site as a visitor does, with a browser on this machine (proxy-browser.js);
+# two of them also run vendor-login, the commercial CAPTCHAs with simulated
+# vendors, which can be started alone (vendor-login, docker-vendor-login).
 # docker-compose uses the local Docker engine with a uniquely named project
-# that is removed afterwards.
+# that is removed afterwards. CI_SCRATCH_DIR, a directory on a disk with more
+# space than Docker's own, takes the deployment user's files of a container
+# scenario.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 repo=$(cd -- "$here/../../.." && pwd -P)
 scenario=${1:?usage: run.sh <scenario>|all}
 SCENARIOS='source-lifecycle nginx-repair helper-upgrade terminal-migration authorization-reuse nginx-repair-sudo-rs authorization-reuse-sudo-rs nginx-repair-panel nginx-repair-panel-sudo-rs proxy-topologies proxy-topologies-panel proxy-login proxy-login-panel login-limiter docker-compose docker-host docker-standalone docker-proxy-login docker-proxy-login-panel'
-containers=() browser='' shared=''
+containers=() browser='' shared='' scratch=''
 # The newest official image tested, by digest (docs/compatibility.md).
 NEWEST_TAG=6.8.6
 NEWEST_DIGEST=sha256:60c3ec0436accf0c7fb8997761f9df63396e8843c81a6540864bc82866ac45fd
@@ -31,8 +35,19 @@ cleanup() {
   for name in "${containers[@]}"; do
     if [ "${KEEP_CONTAINER:-0}" = 1 ]; then echo "kept container $name"; else docker rm -f "$name" >/dev/null 2>&1 || true; fi
   done
+  [ -z "$scratch" ] || drop_scratch
 }
 trap cleanup EXIT
+# between two scenarios of one job
+next_one() { cleanup; containers=() browser='' shared=''; }
+
+# The files belong to the container's users: removed with the image's own root.
+drop_scratch() {
+  docker run --rm --entrypoint find --volume "$scratch:/w" "$scratch_image" /w -mindepth 1 -delete 2>/dev/null || true
+  docker volume rm "$(basename "$scratch")" >/dev/null 2>&1 || true
+  rmdir "$scratch" 2>/dev/null || true
+  scratch=''
+}
 
 # visitor_browser: a real browser on this machine for the proxy-login
 # scenarios, asked through $shared (Chromium at CHROMIUM_PATH or PLAYWRIGHT_CHANNEL).
@@ -54,7 +69,14 @@ in_container() {
   docker build --quiet --tag "$image" --file "$dockerfile" "$here" >/dev/null
   containers+=("$name")
   local mounts=()
-  case $1 in proxy-login) visitor_browser; mounts=(--volume "$shared:/browser");; esac
+  case $1 in proxy-login|vendor-login) visitor_browser; mounts=(--volume "$shared:/browser");; esac
+  if [ -n "${CI_SCRATCH_DIR:-}" ]; then
+    # A named volume: Docker fills it with the image's own /home first.
+    scratch_image=$image
+    scratch=$(mktemp -d "$CI_SCRATCH_DIR/captcha-plus-home-XXXXXX")
+    docker volume create --opt type=none --opt o=bind --opt "device=$scratch" "$(basename "$scratch")" >/dev/null
+    mounts+=(--volume "$(basename "$scratch"):/home")
+  fi
   docker run --detach --name "$name" --privileged --cgroupns=private "${mounts[@]}" \
     --tmpfs /run --tmpfs /run/lock \
     --volume "$repo:/src:ro" --volume "$(cd "$HOST_DIR" && pwd -P):/host-src:ro" --volume "$here:/it:ro" \
@@ -100,7 +122,7 @@ docker_host() {
   volumes=$(docker info --format '{{.DockerRootDir}}')/volumes
   containers+=("$name")
   local mounts=()
-  case $1 in proxy-login) visitor_browser; mounts=(--volume "$shared:/browser");; esac
+  case $1 in proxy-login|vendor-login) visitor_browser; mounts=(--volume "$shared:/browser");; esac
   docker run --detach --name "$name" --privileged --cgroupns=private --network host "${mounts[@]}" \
     --tmpfs /run --tmpfs /run/lock \
     --volume "$volumes:$volumes" \
@@ -131,12 +153,15 @@ run_one() {
   case $1 in
     docker-compose) bash "$here/docker-compose.sh" "$repo" ;;
     docker-host|docker-standalone) docker_host "$1" ;;
-    docker-proxy-login) docker_host proxy-login debian-12 ;;
+    # The commercial vendors (simulated) belong to these two: no job of their own.
+    docker-proxy-login) docker_host proxy-login debian-12; next_one; docker_host vendor-login debian-12 ;;
+    proxy-login) in_container proxy-login; next_one; in_container vendor-login ;;
+    docker-vendor-login) docker_host vendor-login debian-12 ;;
     docker-proxy-login-panel) docker_host proxy-login panel ;;
     *-panel-sudo-rs) in_container "${1%-panel-sudo-rs}" panel-ubuntu-26.04 ;;
     *-sudo-rs) in_container "${1%-sudo-rs}" ubuntu-26.04 ;;
     *-panel) in_container "${1%-panel}" panel ;;
-    source-lifecycle|nginx-repair|helper-upgrade|terminal-migration|authorization-reuse|proxy-topologies|proxy-login|login-limiter) in_container "$1" ;;
+    source-lifecycle|nginx-repair|helper-upgrade|terminal-migration|authorization-reuse|proxy-topologies|vendor-login|login-limiter) in_container "$1" ;;
     *) echo "unknown scenario: $1" >&2; exit 2 ;;
   esac
   echo "PASS integration $1"

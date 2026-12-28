@@ -485,6 +485,8 @@ button:focus-visible,a:focus-visible{outline:2px solid var(--primary);outline-of
 .console-status.on{color:var(--success)}
 .console-status.on::before{background:var(--success);opacity:1}
 .console-guidance{margin-bottom:20px}
+.console-repair-notice{display:grid;gap:6px;margin-bottom:20px;font-size:12px;overflow-wrap:anywhere}
+.console-repair-result .ant-alert-description{display:grid;gap:6px;justify-items:start;overflow-wrap:anywhere}
 .console-loading{display:flex;align-items:center;gap:12px;min-height:160px;justify-content:center;color:var(--text-dark)}
 .console-limit-card{background:var(--main-light);border:1px solid var(--border);border-radius:10px;padding:16px;display:grid;gap:15px}
 .console-limit-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
@@ -492,6 +494,9 @@ button:focus-visible,a:focus-visible{outline:2px solid var(--primary);outline-of
 .console-rate-table{width:100%;border-collapse:collapse;font-size:12px}
 .console-rate-table th,.console-rate-table td{padding:6px 8px;text-align:left;border-bottom:1px solid var(--border)}
 .console-rate-table input{max-width:110px}
+.console-scroll{overflow-x:auto}
+@media (max-width:520px){.console-scroll{padding:12px}.console-scroll .console-rate-table th,.console-scroll .console-rate-table td{padding:6px 4px;font-size:11px;overflow-wrap:anywhere}}
+.console-status-tags{display:flex;flex-wrap:wrap;gap:6px}
 .console-layout .plus-security-audit{border:1px solid var(--border);border-radius:10px;max-height:420px;padding:0 15px}
 .console-audit-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 0;border-bottom:1px solid var(--border)}
 .console-audit-row:last-child{border-bottom:0}
@@ -573,3 +578,7 @@ button:focus-visible,a:focus-visible{outline:2px solid var(--primary);outline-of
 .console-test-stages{font-size:13px}
 .console-test-part{padding:10px 0}
 .console-test-stages .console-policy-row{padding:7px 0}
+.plus-runtime-status{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 16px;margin:12px 0 0;font-size:13px}
+.plus-runtime-status dt{color:var(--text-dark)}
+.plus-runtime-status dd{margin:0;min-width:0;overflow-wrap:anywhere}
+@media (max-width:520px){.plus-runtime-status{grid-template-columns:minmax(0,1fr)}.plus-runtime-status dd{margin-bottom:6px}}

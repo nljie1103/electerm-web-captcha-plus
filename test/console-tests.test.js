@@ -27,7 +27,7 @@ async function open(t, vendorRequest, env = {}) {
   }
   return { f, admin, post, status, start }
 }
-const json = body => new Response(JSON.stringify(body))
+const json = (body, status = 200) => new Response(JSON.stringify(body), { status })
 // Cloudflare as it answers: an unknown token is invalid; a good one names
 // the hostname and what the widget was given.
 const cloudflare = (hostname = 'fixture.example') => async (url, options) => {
@@ -44,19 +44,21 @@ test('each stage is reported for what it is; only the server\'s own checks end i
   await pause(20)
   let now = await status()
   assert.deepEqual([now.configuration, now.complete, now.active], ['passed', 'waiting', true])
-  assert.deepEqual(now.parts, [{ key: 'turnstile', provider: 'turnstile', connectivity: 'passed', widget: 'waiting', challenge: 'waiting', verification: 'waiting' }])
+  assert.deepEqual(now.parts, [{ key: 'turnstile', provider: 'turnstile', connectivity: 'passed', sdk: 'waiting', widget: 'waiting', challenge: 'waiting', token: 'waiting', verification: 'waiting' }])
   assert.equal((await run.action({ action: 'report', part: 'turnstile', state: 'ready' })).status, 200)
   now = await status()
-  assert.deepEqual([now.parts[0].widget, now.parts[0].verification, now.complete], ['passed', 'waiting', 'waiting'], 'a widget is not a verification')
+  assert.deepEqual([now.parts[0].sdk, now.parts[0].widget, now.parts[0].verification, now.complete], ['passed', 'shown', 'waiting', 'waiting'], 'a widget on the page is neither known to work nor a verification')
+  assert.equal((await run.action({ action: 'report', part: 'turnstile', state: 'ready', closed: true })).status, 200)
+  assert.equal((await status()).parts[0].widget, 'closed', 'a frame that cannot be read is said to be one')
   // The page cannot report more than that.
-  for (const body of [{ action: 'report', part: 'turnstile', state: 'verified' }, { action: 'report', part: 'turnstile', state: 'failed', code: '<script>' }, { action: 'report', part: 'hcaptcha', state: 'ready' }, { action: 'complete' }, { action: 'save' }, { action: 'verify' }]) {
+  for (const body of [{ action: 'report', part: 'turnstile', state: 'verified' }, { action: 'report', part: 'turnstile', state: 'ready', closed: 'passed' }, { action: 'report', part: 'turnstile', state: 'failed', code: '<script>' }, { action: 'report', part: 'hcaptcha', state: 'ready' }, { action: 'complete' }, { action: 'save' }, { action: 'verify' }]) {
     const refused = await run.action(body)
     assert.ok([400, 409].includes(refused.status), JSON.stringify(body))
   }
   const wrong = await run.verify({ token: 'made-up' })
   assert.deepEqual([wrong.status, wrong.body.error], [422, 'turnstile-rejected'])
   now = await status()
-  assert.deepEqual([now.parts[0].challenge, now.parts[0].verification, now.parts[0].verificationCode, now.complete], ['passed', 'failed', 'turnstile-rejected', 'waiting'])
+  assert.deepEqual([now.parts[0].challenge, now.parts[0].verification, now.parts[0].verificationCode, now.complete], ['passed', 'failed', 'turnstile-rejected', 'failed'])
   const { body: { part } } = await run.action({ action: 'retry', retryPart: 'turnstile' })
   assert.deepEqual((await status()).parts[0].verification, 'waiting')
   const done = await run.verify({ token: 'good:' + part.id }, part.id)
@@ -73,26 +75,42 @@ test('each stage is reported for what it is; only the server\'s own checks end i
   assert.equal((await run.action({ action: 'finish', captchaReceipt: done.body.receipt })).status, 410, 'once')
 })
 
-test('a failure is put down to the stage it happened in', async (t) => {
+test('a failure is put down to the stage it happened in, and takes back what was assumed before', async (t) => {
   const { status, start } = await open(t, cloudflare())
   const run = await start('turnstile')
-  const failed = { action: 'report', part: 'turnstile', state: 'failed', code: 'turnstile-sdk-timeout' }
+  const names = ['sdk', 'widget', 'challenge', 'token', 'verification']
   const stage = async () => {
-    const [{ widget, widgetCode, challenge, challengeCode, verification }] = (await status()).parts
-    return [widget, widgetCode, challenge, challengeCode, verification]
+    const { parts: [part], complete } = await status()
+    const codes = names.map(name => part[name + 'Code']).filter(Boolean)
+    return [names.map(name => part[name]).join(' '), codes.join(), complete]
   }
-  await run.action(failed)
-  assert.deepEqual(await stage(), ['failed', 'turnstile-sdk-timeout', 'waiting', undefined, 'waiting'], 'never shown')
-  await run.action({ action: 'retry', retryPart: 'turnstile' })
-  await run.action({ action: 'report', part: 'turnstile', state: 'ready' })
-  await run.action({ ...failed, code: 'turnstile-challenge' })
-  assert.deepEqual(await stage(), ['passed', undefined, 'failed', 'turnstile-challenge', 'waiting'], 'shown, but not completed')
-  const { body: { part } } = await run.action({ action: 'retry', retryPart: 'turnstile' })
-  assert.deepEqual(await stage(), ['waiting', undefined, 'waiting', undefined, 'waiting'])
-  await run.action({ action: 'report', part: 'turnstile', state: 'ready' })
+  const report = (state, code) => run.action({ action: 'report', part: 'turnstile', state, ...(code ? { code } : {}) })
+  const retry = () => run.action({ action: 'retry', retryPart: 'turnstile' })
+  await report('failed', 'turnstile-sdk-timeout')
+  assert.deepEqual(await stage(), ['failed waiting waiting waiting waiting', 'turnstile-sdk-timeout', 'failed'])
+  await retry()
+  assert.deepEqual(await stage(), ['waiting waiting waiting waiting waiting', '', 'waiting'])
+  await report('loaded')
+  assert.deepEqual(await stage(), ['passed waiting waiting waiting waiting', '', 'waiting'])
+  await report('ready')
+  assert.deepEqual(await stage(), ['passed shown waiting waiting waiting', '', 'waiting'])
+  // Drawn, and refused at once: not usable after all.
+  await report('failed', 'turnstile-sdk-400020')
+  assert.deepEqual(await stage(), ['passed failed waiting waiting waiting', 'turnstile-sdk-400020', 'failed'])
+  await retry()
+  await report('ready')
+  // Cloudflare's own challenge was not passed: the widget is not at fault.
+  await report('failed', 'turnstile-sdk-600010')
+  assert.deepEqual(await stage(), ['passed shown failed waiting waiting', 'turnstile-sdk-600010', 'failed'])
+  await retry()
+  await report('ready')
+  await report('failed', 'widget-no-answer')
+  assert.deepEqual(await stage(), ['passed passed passed failed waiting', 'widget-no-answer', 'failed'])
+  const { body: { part } } = await retry()
+  await report('ready')
   assert.equal((await run.verify({ token: 'made-up' }, part.id)).status, 422)
-  await run.action(failed)
-  assert.deepEqual(await stage(), ['passed', undefined, 'passed', undefined, 'failed'], 'the vendor refused the token')
+  await report('failed', 'turnstile-sdk-timeout')
+  assert.deepEqual(await stage(), ['passed passed passed passed failed', 'turnstile-rejected', 'failed'], 'the vendor refused the token')
 })
 
 test('a test neither uses nor leaves anything for the sign-in', async (t) => {
@@ -126,11 +144,12 @@ test('credentials the vendor rejects, an unreachable vendor and a wrong hostname
     const [part] = (await status()).parts
     return [connectivity, connectivityCode, result.status, part.verification, part.verificationCode, (await status()).complete]
   }
-  assert.deepEqual(await run(async () => json({ 'success': false, 'error-codes': ['invalid-input-secret'] })), ['failed', 'credentials-rejected', 422, 'failed', 'turnstile-config', 'waiting'])
+  assert.deepEqual(await run(async () => json({ 'success': false, 'error-codes': ['invalid-input-secret'] })), ['failed', 'credentials-rejected', 422, 'failed', 'turnstile-config', 'failed'])
+  assert.deepEqual(await run(async () => json({ 'success': false, 'error-codes': ['invalid-input-secret'] }, 400)), ['failed', 'credentials-rejected', 422, 'failed', 'turnstile-config', 'failed'])
   assert.deepEqual(await run(async () => {
     throw new Error('offline')
-  }), ['failed', 'network', 422, 'failed', 'turnstile-service-unavailable', 'waiting'])
-  assert.deepEqual(await run(cloudflare('other.example')), ['passed', undefined, 422, 'failed', 'turnstile-hostname', 'waiting'])
+  }), ['failed', 'network', 422, 'failed', 'turnstile-service-unavailable', 'failed'])
+  assert.deepEqual(await run(cloudflare('other.example')), ['passed', undefined, 422, 'failed', 'turnstile-hostname', 'failed'])
 })
 
 test('a missing configuration, an unlisted hostname and a policy change end a test before it proves anything', async (t) => {

@@ -7,7 +7,7 @@ import { proxyRepairState } from '../../proxy-repair-state.js'
 import { useConsole } from '../context.js'
 
 export default function NetworkSection() {
-  const { activeSection, busy, call, data, dirty, hideRevealed, ipSourceReady, lang, load, policy, repairCommand, t, update, whitelistEnabled, whitelistEntries } = useConsole()
+  const { activeSection, busy, call, data, dirty, hideRevealed, hostJob, ipSourceReady, lang, load, policy, repairCommand, t, update, whitelistEnabled, whitelistEntries } = useConsole()
   return (
     <>
       <section className="plus-security-section" hidden={activeSection !== 'network'}>
@@ -53,6 +53,7 @@ export default function NetworkSection() {
             lang={lang}
             disabled={busy || dirty}
             call={call}
+            job={hostJob}
             ip={data.ipWhitelist?.currentIp}
             peer={data.ipWhitelist?.peer}
             reason={data.ipWhitelist?.reason}

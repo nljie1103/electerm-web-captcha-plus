@@ -46,6 +46,13 @@ RESOURCES = {
     'altcha': ('ALTCHA', 'ALTCHA'),
     'tianai': ('天爱', 'Tianai'),
 }
+PROVIDERS = {
+    'turnstile': ('Cloudflare Turnstile', 'Cloudflare Turnstile'),
+    'hcaptcha': ('hCaptcha', 'hCaptcha'),
+    'recaptcha': ('Google reCAPTCHA', 'Google reCAPTCHA'),
+    'tencent': ('腾讯云验证码', 'Tencent Cloud CAPTCHA'),
+    'geetest': ('极验四代', 'GeeTest GT4'),
+}
 GATES = {
     'generation': ('生成', 'generation'),
     'verification': ('核验', 'verification'),
@@ -110,11 +117,14 @@ def _int(value):
     return int(value) if isinstance(value, (int, float)) and value == value else 0
 
 
-def _use(item):
-    return (
+def _use(item, gate=None):
+    text = (
         f'{_int(item.get("lastSecond"))}/{_int(item.get("perSecond")) or "-"} · '
         f'{_int(item.get("lastMinute"))}/{_int(item.get("perMinute")) or "-"}'
     )
+    if isinstance(gate, dict):
+        text += f' · {_int(gate.get("active"))}/{_int(gate.get("limit"))}'
+    return text
 
 
 def render(ui, status, now=None):
@@ -181,17 +191,36 @@ def render(ui, status, now=None):
         item = use.get(key)
         if isinstance(item, dict):
             ui.write(f'    {name(OPERATIONS, key)}: ' + _use(item))
+    gates = status.get('concurrency') or {}
     resources = use.get('resources') or {}
     if resources:
         ui.write(
             ui.t(
-                '  资源消耗限制（每秒 · 每分钟）：', '  Resource budgets (per second · per minute):'
+                '  资源消耗限制（每秒 · 每分钟 · 并发）：',
+                '  Resource budgets (per second · per minute · running now):',
             )
         )
         for key, item in resources.items():
             if isinstance(item, dict):
-                ui.write(f'    {name(RESOURCES, key)}: ' + _use(item))
-    gates = status.get('concurrency') or {}
+                ui.write(f'    {name(RESOURCES, key)}: ' + _use(item, gates.get('resource:' + key)))
+    vendors = use.get('commercialVerify') or {}
+    if vendors or isinstance(use.get('tianaiVerify'), dict):
+        ui.write(
+            ui.t(
+                '  各平台核验（每秒 · 每分钟 · 并发）：',
+                '  Verification by provider (per second · per minute · running now):',
+            )
+        )
+        if isinstance(use.get('tianaiVerify'), dict):
+            ui.write(
+                f'    {name(RESOURCES, "tianai")}: '
+                + _use(use['tianaiVerify'], gates.get('tianai-verify'))
+            )
+        for key, item in vendors.items():
+            if isinstance(item, dict) and key in PROVIDERS:
+                ui.write(
+                    f'    {name(PROVIDERS, key)}: ' + _use(item, gates.get('commercial:' + key))
+                )
     if gates:
         ui.write(
             '  '
@@ -257,7 +286,18 @@ def render(ui, status, now=None):
                 'Under pressure: issuance is near or at its limits.',
             )
         )
-    rejected = (status.get('stats') or {}).get('rejected') or {}
+    stats = status.get('stats') or {}
+    received = [v for v in (stats.get('received') or {}).values() if isinstance(v, dict)]
+    if received:
+        ui.write(
+            '  '
+            + ui.t('收到的请求（1 分钟 / 1 小时 / 24 小时）：', 'Received (1 min / 1 h / 24 h): ')
+            + ' / '.join(
+                str(sum(_int(v.get(span)) for v in received))
+                for span in ('lastMinute', 'lastHour', 'last24h')
+            )
+        )
+    rejected = stats.get('rejected') or {}
     rows = [(r, v) for r, v in sorted(rejected.items()) if isinstance(v, dict) and v.get('last24h')]
     ui.write('  ' + ui.t('已拒绝（1 分钟 / 1 小时 / 24 小时）：', 'Rejected (1 min / 1 h / 24 h):'))
     if not rows:

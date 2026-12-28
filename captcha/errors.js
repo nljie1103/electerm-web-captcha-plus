@@ -21,6 +21,22 @@ export const RATE_LIMITED = 'captcha-rate-limited'
 export const MISCONFIGURED = 'captcha-config'
 export const EXPIRED = 'captcha-expired'
 
+/**
+ * The answer of a siteverify API (Cloudflare, hCaptcha), or null when there is
+ * none. Cloudflare sends the reason it cannot verify a request, such as a
+ * secret it does not know (invalid-input-secret), with HTTP 400 in the body of
+ * an ordinary answer. Any other body with such a status says nothing.
+ */
+export async function siteverifyAnswer(response) {
+  if (response.ok) return response.json()
+  if (response.status !== 400) return null
+  try {
+    const answer = await response.json()
+    const codes = answer?.['error-codes']
+    return answer?.success === false && Array.isArray(codes) && codes.length && codes.every(code => typeof code === 'string') ? answer : null
+  } catch { return null }
+}
+
 // What a probe sees in an HTTP answer from a verification API.
 export function probeHttp(response) {
   if (response.status === 429) return { result: 'rate-limited', code: 'http-429' }

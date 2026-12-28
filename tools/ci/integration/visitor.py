@@ -23,6 +23,7 @@ p.add_argument('--data')
 a = p.parse_args()
 
 context = ssl.create_default_context()
+context.minimum_version = ssl.TLSVersion.TLSv1_2
 context.check_hostname = False
 context.verify_mode = ssl.CERT_NONE
 raw = socket.create_connection((a.address, int(a.port)), 10, (a.source, 0))

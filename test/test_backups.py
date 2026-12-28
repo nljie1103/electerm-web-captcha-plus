@@ -5,6 +5,7 @@ by settings/store.js; only the service itself is a stand-in.
 """
 
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -22,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 
 import host_actions  # noqa: E402
+import install  # noqa: E402
 from manager import (  # noqa: E402
     backups,
     command,
@@ -133,6 +135,48 @@ class Deployment(unittest.TestCase):
         self.install(version)
         backups.retire(self.target, data['id'], retired)
         return data['id'], retired
+
+
+class CopyCheck(unittest.TestCase):
+    """What a container is given to check a copy: the script and its modules, no packages."""
+
+    def test_the_files_are_enough_without_any_package(self):
+        with tempfile.TemporaryDirectory() as work, tempfile.TemporaryDirectory() as settings:
+            write = SAVE.replace('%s', str(ROOT))
+            subprocess.run(
+                ['node', '--input-type=module', '-e', write, settings, '{}'], check=True, cwd=ROOT
+            )
+            for name in backups.script_files(ROOT, backups.CHECK_SCRIPT):
+                (Path(work) / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / name, Path(work) / name)
+            (Path(work) / 'package.json').write_text('{"type":"module"}')
+            result = subprocess.run(
+                ['node', f'{work}/{backups.CHECK_SCRIPT}', '--dir', settings],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(json.loads(result.stdout)['paired'])
+
+    def test_a_crash_is_reported_with_its_reason(self):
+        crash = (
+            "node:internal/x:1\n\nError [ERR_MODULE_NOT_FOUND]: Cannot find package 'x'\n"
+            '    at resolve (node:internal/x:1:1)\n\nNode.js v24.0.0\n'
+        )
+        answer = SimpleNamespace(stdout='', stderr=crash)
+        with patch.object(backups.subprocess, 'run', return_value=answer):
+            with self.assertRaisesRegex(common.InstallError, "Cannot find package 'x'"):
+                backups.check_pair(SimpleNamespace(kind='source'), Path('/nowhere'))
+
+
+class KeptPlaces(unittest.TestCase):
+    def test_a_volume_this_user_may_not_look_into_is_named_all_the_same(self):
+        """The settings in a Docker volume, for an administrator in the docker group."""
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertTrue(install.is_there(folder))
+            self.assertFalse(install.is_there(folder + '/none'))
+            with patch.object(install.Path, 'is_dir', side_effect=PermissionError(13, 'closed')):
+                self.assertTrue(install.is_there('/var/lib/docker/volumes/x/_data/captcha-plus'))
 
 
 class Creation(Deployment):
@@ -320,6 +364,43 @@ class Retention(Deployment):
         self.assertEqual(set(left), {*manual, ids[2][0], ids[3][0]})
         self.assertEqual([r.exists() for _, r in ids], [False, False, True, True])
 
+    def test_the_number_given_for_one_run_is_planned_and_applied(self):
+        backups.set_retention(self.target, 2)
+        plans, clock = [], time.time()
+
+        def run(i, version, given):
+            args = SimpleNamespace(keep_backups=given, healthy=True, retired=None)
+            plan = consent.Plan('')
+            self.assertEqual(
+                install.plan_backup(plan, self.target, '0.14.1', given), 'before-upgrade'
+            )
+            args.keep_backups = given or backups.retention(self.target)
+            with patch.object(backups.time, 'time', return_value=clock + i):
+                ident, args.retired = self.upgrade(version)
+            install.settle_backup(self.target, {'id': ident}, args)
+            plans.append(json.dumps(plan.__dict__, default=str, ensure_ascii=False))
+            return ident
+
+        ids = [run(i, f'0.14.{i + 2}', 20) for i in range(5)]
+        kept = [e['id'] for e in backups.entries(self.target)]
+        self.assertEqual(set(kept), set(ids), 'more than the stored two are really there')
+        self.assertIn('the newest 20 automatic backups are kept', plans[-1])
+        self.assertIn('the stored setting stays 2', plans[-1])
+        self.assertIn('保留最近 20 个自动备份', plans[-1])
+        self.assertEqual(backups.retention(self.target), 2)
+        # The next run without the option returns to the stored setting.
+        last = run(9, '0.14.9', None)
+        kept = [e['id'] for e in backups.entries(self.target)]
+        self.assertEqual(set(kept), {ids[-1], last})
+        self.assertIn('the newest 2 automatic backups are kept', plans[-1])
+        self.assertNotIn('--keep-backups', plans[-1])
+
+    def test_a_backup_of_the_settings_alone_is_not_surplus_at_once(self):
+        made = backups.create(self.target, 'before-upgrade', copy_extension=False)
+        backups.settings_only(self.target, made['id'])
+        self.assertEqual(backups.prune(self.target), [])
+        self.assertEqual([e['id'] for e in backups.entries(self.target)], [made['id']])
+
     def test_the_setting_is_kept_and_checked(self):
         for value in (0, 21, '3', True):
             with self.assertRaises(common.InstallError):
@@ -410,6 +491,99 @@ class Purge(Deployment):
         with patch.object(removal.common, 'run'):
             removal.purge(self.target, self.settings)
         self.assertEqual([p.name for p in self.settings.iterdir()], ['notes.txt'])
+
+    def leftovers(self, others=(), purge=True, menu=False):
+        """A home with everything the manager keeps, then the last step of an
+        uninstallation. Returns (plan, result, what is left)."""
+        home = self.root / 'home'
+        logs = command.STATE / 'logs'
+        for folder in (home / '.config/electerm-captcha-plus', logs):
+            shutil.rmtree(folder, ignore_errors=True)
+            folder.mkdir(parents=True)
+        (home / '.config/electerm-captcha-plus/menu.json').write_text('{"language": "zh"}')
+        current = logs / '20261227-080000-77-uninstall.log'
+        for name in ('20261201-101112-install.log', '20261202-101112-5-upgrade.log', 'notes.log'):
+            (logs / name).write_text('x')
+        current.write_text('x')
+        (logs / '20261203-101112-link.log').symlink_to(logs / 'notes.log')
+        lock = command.STATE / 'menu.lock'
+        lock.write_text('')
+        record = command.entry('source', self.host, self.target.destination)
+        command.save([*others, record])
+        report.reset()
+        plan = consent.Plan('t')
+        with patch.object(Path, 'home', return_value=home), patch.object(
+            removal, 'current_log', return_value=current
+        ), open(lock) as held:
+            if menu:
+                fcntl.flock(held, fcntl.LOCK_EX)
+            removal.describe_leftovers(plan, record, purge)
+            command.save(list(others))
+            if purge:
+                removal.delete_leftovers(record)
+        left = sorted(
+            str(p.relative_to(self.root))
+            for top in (home, command.STATE)
+            for p in top.rglob('*')
+            if not p.is_dir() or p.is_symlink()
+        )
+        return plan.render(), report.render(), left
+
+    def test_the_last_complete_uninstall_leaves_only_what_is_still_in_use(self):
+        plan, result, left = self.leftovers()
+        self.assertIn('language choice and earlier operation logs', plan)
+        self.assertIn('menu.json', plan)
+        self.assertEqual(
+            left,
+            [
+                'state/logs/20261203-101112-link.log',
+                'state/logs/20261227-080000-77-uninstall.log',
+                'state/logs/notes.log',
+            ],
+            'files of others and links are left alone',
+        )
+        self.assertFalse((self.root / 'home/.config/electerm-captcha-plus').exists())
+        self.assertIn('20261227-080000-77-uninstall.log', result)
+        self.assertIn('still in use', result)
+        # The menu that started it still holds its lock.
+        _, result, left = self.leftovers(menu=True)
+        self.assertIn('state/menu.lock', left)
+        self.assertIn('menu.lock', result)
+
+    def test_what_other_deployments_use_stays_and_says_so(self):
+        other = command.entry('source', '/srv/b', '/srv/b-plus')
+        plan, result, left = self.leftovers(others=[other])
+        self.assertIn('other deployments use them', plan)
+        self.assertIn('other deployments use them', result)
+        self.assertEqual(len(left), 8)
+        self.assertEqual(command.load(), [other])
+        plan, _, left = self.leftovers(purge=False)
+        self.assertIn('a standard uninstallation deletes no user files', plan)
+        self.assertEqual(len(left), 8)
+
+    def test_the_shared_helper_directory_goes_only_when_empty_and_roots_own(self):
+        from proxy_repair import root_helper
+
+        calls = []
+        place = self.root / 'helper-root'
+        with patch.object(root_helper, 'ROOT', place), patch.object(
+            removal.common, 'run', side_effect=lambda *a: calls.append(a)
+        ):
+            removal.remove_helper_root()
+            self.assertEqual(calls, [], 'nothing there')
+            place.symlink_to(self.host)
+            removal.remove_helper_root()
+            self.assertEqual(calls, [], 'a link')
+            place.unlink()
+            place.mkdir()
+            foreign = SimpleNamespace(st_mode=place.lstat().st_mode, st_uid=1234)
+            with patch.object(Path, 'lstat', return_value=foreign):
+                removal.remove_helper_root()
+            self.assertEqual(calls, [], "somebody else's")
+            own = SimpleNamespace(st_mode=place.lstat().st_mode, st_uid=0)
+            with patch.object(Path, 'lstat', return_value=own):
+                removal.remove_helper_root()
+        self.assertEqual(calls, [('sudo', 'rmdir', '--ignore-fail-on-non-empty', '--', place)])
 
     def test_unexpected_paths_stop_the_removal(self):
         for path in (Path('/'), Path('/etc'), Path('/usr/lib')):

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { limitDefaults, limitFields, limitPairs, stateCeilings } from '../limits/catalog.js'
@@ -381,9 +381,10 @@ test('the status file is owner-only and holds no address', async () => {
     const { protection } = engine()
     ;(await protection.issue({ ip: '203.0.113.70' })).release()
     assert.equal(writeLimitStatus(dir, protection.snapshot(), Date.UTC(2026, 11, 23)), true)
-    const file = join(dir, statusFileName)
-    assert.equal(statSync(file).mode & 0o777, 0o600)
+    const file = openSync(join(dir, statusFileName), 'r')
+    assert.equal(fstatSync(file).mode & 0o777, 0o600)
     const text = readFileSync(file, 'utf8')
+    closeSync(file)
     const data = JSON.parse(text)
     assert.equal(data.version, 1)
     assert.equal(data.writtenAt, '2026-12-23T00:00:00.000Z')

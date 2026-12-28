@@ -15,7 +15,7 @@ plan for that one operation and asks once; without a terminal it declines.
 
 import os
 
-from . import common, lang
+from . import common, lang, progress
 
 SECTIONS = (
     ('detected', '检测结果 / Detected'),
@@ -138,7 +138,8 @@ def accept(plan, assume_yes=False, tty=None, word=None):
         _accepted = plan
         return True
     if tty is not None:
-        answer = ask(tty, tty, text, word)
+        with progress.waiting():
+            answer = ask(tty, tty, text, word)
     elif os.environ.get('CAPTCHA_PLUS_NONINTERACTIVE') == '1' or (opened := terminal()) is None:
         print(
             text
@@ -149,7 +150,7 @@ def accept(plan, assume_yes=False, tty=None, word=None):
         return False
     else:
         reader, writer = opened
-        with reader, writer:
+        with reader, writer, progress.waiting():
             answer = ask(reader, writer, text, word)
     given = answer.strip()
     if given != word if word else given.lower() not in ('y', 'yes'):

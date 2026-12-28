@@ -1,15 +1,17 @@
 import React, { useEffect, useState } from 'react'
+import { working } from './host-job.js'
 import { jobErrorText } from './job-errors.js'
 import { Alert, Button, Checkbox, Input, Space, Tag } from 'antd'
 
-export default function UpdatePanel({ lang, disabled, call, onAccepted }) {
+export default function UpdatePanel({ lang, disabled, call, job, onAccepted }) {
   const zh = lang === 'zh'
   const t = (en, cn) => zh ? cn : en
   const [result, setResult] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(false)
   const [copied, setCopied] = useState(false)
-  const [agent, setAgent] = useState(null)
+  const [checked, setChecked] = useState(null)
+  const agent = job.agent || checked
   const [confirmed, setConfirmed] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [startError, setStartError] = useState('')
@@ -21,7 +23,7 @@ export default function UpdatePanel({ lang, disabled, call, onAccepted }) {
       const response = await call('api/update')
       const data = await response.json()
       setResult(data)
-      if (data.agent)setAgent(data.agent)
+      if (data.agent) setChecked(data.agent)
       if (!response.ok)setError(true)
     } catch { setError(true) } finally {
       setBusy(false)
@@ -29,20 +31,6 @@ export default function UpdatePanel({ lang, disabled, call, onAccepted }) {
   }
   useEffect(() => {
     check()
-  }, [])
-  useEffect(() => {
-    let alive = true
-    const poll = async () => {
-      try {
-        const response = await call('api/update/status')
-        if (response.ok && alive) setAgent(await response.json())
-      } catch { /* The host can be offline briefly during a restart. */ }
-    }
-    const timer = setInterval(poll, 3000)
-    return () => {
-      alive = false
-      clearInterval(timer)
-    }
   }, [])
   const launch = async () => {
     if (disabled || !confirmed || !result?.updateAvailable || !canUpdate) return
@@ -55,7 +43,7 @@ export default function UpdatePanel({ lang, disabled, call, onAccepted }) {
         setStartError(data.error === 'password-verification-required' ? 'password' : 'unavailable')
         return
       }
-      setAgent({ available: true, state: 'queued', tag: data.tag })
+      job.submitted({ available: true, operation: 'update', tag: data.tag })
       setConfirmed(false)
       onAccepted?.()
     } catch { setStartError('unavailable') } finally {
@@ -66,7 +54,7 @@ export default function UpdatePanel({ lang, disabled, call, onAccepted }) {
   const command = latest && /^v\d+\.\d+\.\d+$/.test(latest.tag)
     ? 'curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/' + latest.tag + '/bootstrap.sh | bash'
     : ''
-  const active = ['queued', 'running'].includes(agent?.state)
+  const active = working(agent)
   const repair = agent?.operation === 'repair-ip'
   // The host service may run for another purpose (the persistence guard, the
   // console repair); updating needs its own permission. A worker from before

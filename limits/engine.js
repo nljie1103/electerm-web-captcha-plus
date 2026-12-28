@@ -473,7 +473,9 @@ export function createProtection({ env = {}, clock = () => performance.now(), lo
         login: use(single['global:login'], policy.global.login),
         render: use(single.render, policy.render.rate),
         resources: Object.fromEntries(Object.keys(policy.resources).map(name => [name, use(single['resource:' + name], policy.resources[name].rate)])),
-        tianaiVerify: use(single['tianai-verify'], policy.tianaiVerify.rate)
+        tianaiVerify: use(single['tianai-verify'], policy.tianaiVerify.rate),
+        // Each provider has this budget to itself.
+        commercialVerify: Object.fromEntries(commercialProviders.map(name => [name, use(client('commercial', name, now).window, policy.commercialVerify.rate)]))
       },
       concurrency: Object.fromEntries(Object.entries(gates).map(([name, g]) => [name, gateView(g)])),
       tracked: {

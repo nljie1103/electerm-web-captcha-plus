@@ -147,6 +147,8 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
+      # The sign-in CAPTCHA test runs the extension's own script.
+      - run: npm ci --include=dev
       - run: npm run test:installer
 
   browser:

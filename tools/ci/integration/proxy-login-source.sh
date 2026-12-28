@@ -4,6 +4,7 @@
 LISTEN=
 port() { [ "$1" = main ] && echo 5577 || echo 5578; }
 host_dir() { [ "$1" = main ] && echo "$HOST_DIR" || echo "$HOME/second/electerm-web"; }
+file_of_deployment() { host_dir main; }
 service() { [ "$1" = main ] && echo electerm-web.service || echo electerm-second.service; }
 data() { [ "$1" = main ] && echo "$HOME/electerm-data" || echo "$HOME/second/data"; }
 
@@ -16,16 +17,17 @@ deploy() {
   # A shell to talk to, in this throwaway container only.
   sed -i '/^DISABLE_LOCAL_TERMINAL=/d' "$HOST_DIR/.env" "$HOME/second/electerm-web/.env"
   sed "s#$HOME/electerm-web#$HOME/second/electerm-web#g" /etc/systemd/system/electerm-web.service | admin tee /etc/systemd/system/electerm-second.service >/dev/null
-  admin systemctl daemon-reload </dev/null
+  host_alone electerm-second.service
   admin systemctl restart electerm-web.service </dev/null
   admin systemctl enable --now electerm-second.service >/dev/null 2>&1 </dev/null
   serving main
   serving neighbour
 }
 serving() { wait_status 200 "http://127.0.0.1:$(port "$1")/" 90 >/dev/null; }
+asked() { with_tty y bash "$EXT_SRC/install.sh" source "$2" --host "$(host_dir "$1")" --systemd "$(service "$1")" >"$HOME/manage.log" 2>&1; }
 manage() {
   local which=$1 action=$2
-  with_tty y bash "$EXT_SRC/install.sh" source "$action" --host "$(host_dir "$which")" --systemd "$(service "$which")" >"$HOME/manage.log" 2>&1 || { cat "$HOME/manage.log"; host_log; fail "$which: $action failed"; }
+  asked "$which" "$action" || { cat "$HOME/manage.log"; host_log; fail "$which: $action failed"; }
   serving "$which"
   pass "$which: $action"
 }
@@ -37,6 +39,9 @@ require_altcha() {
 }
 status_json() { node --input-type=module -e "const q=(await import('$(extension "$1")/settings/update-queue.js')).createUpdateQueue('$(data "$1")/captcha-plus');console.log(JSON.stringify(q.status()))" 2>/dev/null; }
 field() { status_json "$1" | node -e "let t='';process.stdin.on('data',d=>t+=d).on('end',()=>{let v;try{v=process.argv[1].split('.').reduce((o,k)=>o?.[k],JSON.parse(t))}catch{};console.log(String(v??''))})" "$2"; }
+# From here on both units are ordinary ones, and no stop may be forced.
+ordinary() { ordinary_unit electerm-second.service; ordinary_unit electerm-web.service; }
+stopped_cleanly() { clean_stops "$(service main)" 'the first deployment'; clean_stops "$(service neighbour)" 'the second deployment'; }
 identity() { systemctl show -p MainPID,ExecMainStartTimestampMonotonic "$(service "$1")" | tr '\n' ' '; }
 trust() { grep '^PLUS_' "$(host_dir "$1")/.env" | sha256sum || true; }
 named_in_plan() {

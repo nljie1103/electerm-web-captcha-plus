@@ -175,6 +175,17 @@ Three clocks are easy to confuse. The first two belong to the vendor, the third 
 
 Tencent's widget never shows that its result got old, which made it look valid for longer than the others; the login page now shows this server's clock for every provider ([CAPTCHA validity and retry](install.md#captcha-validity-and-retry)).
 
+## What a failure means
+
+The sign-in page and the console's test name the cause where the vendor says it, and separate a setting that is wrong from a service that is not reachable. A widget that is merely displayed is not a success: only the vendor's answer to this server is. The console also says what it can see: the control of GeeTest and Tencent, but for Turnstile, hCaptcha and reCAPTCHA only that their frame is on the page. A page cannot read another site's frame, which may show an error of the provider's own; look at it.
+
+| Shown | Meaning and remedy |
+|:---|:---|
+| Turnstile: the secret key is not accepted | Cloudflare answers HTTP 400 `invalid-input-secret`. Copy the secret key that belongs to this site key again. This is a setting, not an outage |
+| GeeTest offers no challenge | Its script switched to an offline mode, which looks ready and accepts everything. The page refuses it. Check the CAPTCHA ID, the domain list of that ID, and that the visitor can reach `gcaptcha4.gsensebot.com` and `gcaptcha4.geetest.com` |
+| Tencent 1006 | Tencent could not deliver the widget's configuration. It names several possible causes: the network, an account in arrears or a disabled application, or AppId encryption switched on. A retry is worth it once; if it stays, check the CaptchaAppId, the domains it allows, the balance and the encryption setting |
+| The widget did not appear | The provider's script loaded, but nothing to verify with appeared in the 30 seconds after that, counted while the page is in view and whatever the script said about itself. Retry; then check browser extensions, the network and the site key's domains |
+
 ## Configure and test in CAPTCHA Plus
 
 1. Configure CAPTCHA_SETTINGS_DIR as a private persistent host directory, enable host authentication, sign in and open /captcha-settings/ (include BASE_PATH if set).
@@ -185,4 +196,4 @@ Tencent's widget never shows that its result got old, which made it look valid f
 
 See [environment options](../.env.example). Persisted settings override the environment defaults. Vendor scripts run in the public login document, so trust the provider. A successful client callback alone does not grant access, and provider failures do not automatically bypass verification.
 
-If login fails after a change, use host access to stop the service, restrict access to a trusted network, and restore a known-good complete configuration backup. Never remove authentication or delete the encryption key on a public instance. See the [installation and recovery guide](../README_en.md).
+If nobody can sign in after a change, run `electerm-captcha recover-captcha` on the host: it replaces the sign-in CAPTCHA and keeps everything else ([No usable sign-in CAPTCHA](install.md#no-usable-sign-in-captcha)). When the settings themselves are damaged, restore a [backup](install.md#backup-and-recovery). Never remove authentication or delete the encryption key on a public instance. See the [installation and recovery guide](../README_en.md).

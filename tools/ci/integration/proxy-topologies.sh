@@ -17,6 +17,11 @@
 #             visitors; the allowlist applies to the visitor's own address
 #   domains   two domains, repaired twice, one removed later: the other still
 #             repairs
+#   unsupported  sites over HTTP only, under a regular expression name and with
+#             a subpath: each named with its reason, alone and beside a good
+#             one, and never changed. Afterwards the good site is written again
+#             as a panel does and Nginx stops: status and doctor, as an
+#             ordinary user without sudo and /usr/sbin, say what holds now
 #   custom    (system) an Nginx of its own under /opt, run by another unit
 # STEPS selects steps (default: all, in order).
 set -euo pipefail
@@ -27,7 +32,7 @@ site=$(site_path "$domain")
 extra=$(dirname "$(untrusted_include_path)")
 late=$extra
 certs=/etc/nginx/ssl
-default_steps='reported shadowed address balancer cloudflare domains'
+default_steps='reported shadowed address balancer cloudflare domains unsupported'
 if [ "${LAYOUT:-system}" = panel ]; then certs=/www/server/panel/vhost/cert/$domain
 else late=/etc/nginx/sites-enabled; default_steps="$default_steps custom"; fi
 STEPS=${STEPS:-$default_steps}
@@ -262,6 +267,52 @@ result=$(wait_repair)
 [ "${result%% *}" = succeeded ] || { worker_journal; fail "repair after a removal: $result"; }
 [ "$(probe "$domain")" = 204 ] || fail 'no proof after the second repair'
 pass 'a removed domain does not keep the other one from its repair'
+revoke
+restore
+;;
+
+unsupported)
+step 'Sites the repair cannot handle; a site changed after its repair'
+cli=$HOME/.local/bin/electerm-captcha
+said() { local text; for text in "${@:2}"; do grep -qF "$text" <<<"$1" || { echo "$1"; fail "not said: $text"; }; done; }
+ordinary() { sudo -K; env PATH=/usr/local/bin:/usr/bin:/bin "$cli" --lang en "$@" </dev/null 2>&1 || true; }
+reasons=('HTTP only; it has no HTTPS listener' 'names its hosts only by a regular expression' 'proxies only a subpath to the service')
+run upgrade ok y upgrade
+admin tee "$extra/kinds.conf" >/dev/null <<NGINX
+server { listen 80; server_name plain.example.test; location / { proxy_pass http://127.0.0.1:5577; } }
+server { listen 443 ssl; server_name ~^ci[0-9]+\.example\.test\$; ssl_certificate $certs/ci.crt; ssl_certificate_key $certs/ci.key; location / { proxy_pass http://127.0.0.1:5577; } }
+server { listen 443 ssl; server_name sub.example.test; ssl_certificate $certs/ci.crt; ssl_certificate_key $certs/ci.key; location /ssh/ { proxy_pass http://127.0.0.1:5577/; } }
+NGINX
+kinds=$(admin sha256sum "$extra/kinds.conf")
+original=$(admin cat "$site")
+admin truncate -s 0 "$site"
+reload
+run 'a repair with only such sites' refused y repair-ip
+said "$log" 'none the repair can handle; nothing was changed' "${reasons[@]}" plain.example.test sub.example.test
+expect_confirmations 0 "$log" 'a repair with only such sites'
+admin tee "$site" >/dev/null <<<"$original"
+reload
+run 'a repair beside them' ok y repair-ip
+said "$log" "${reasons[@]}"
+[ "$(probe "$domain")" = 204 ] || fail 'the good site was not repaired'
+[ "$(admin sha256sum "$extra/kinds.conf")" = "$kinds" ] || fail 'a site that cannot be repaired was changed'
+pass 'three kinds named with their reasons, alone and beside a good site, and left alone'
+out=$(ordinary status)
+sed 's/^/    | /' <<<"$out"
+said "$out" 'Verified (holds now' "$domain"
+out=$(ordinary doctor)
+sed 's/^/    | /' <<<"$out"
+said "$out" 'Nginx: running'
+admin tee "$site" >/dev/null <<<"$original"
+reload
+said "$(ordinary status)" 'No longer valid'
+said "$(ordinary doctor)" 'no longer sends the private proof'
+admin systemctl stop nginx.service
+said "$(ordinary status)" 'Cannot be confirmed now'
+out=$(ordinary doctor)
+said "$out" 'installed but not running' "$domain: does not answer" 'Check Nginx' 'no reason to repair again'
+admin systemctl start nginx.service
+pass 'without sudo: verified while it holds, no longer valid after a rewrite, not confirmed while Nginx stands'
 revoke
 restore
 ;;

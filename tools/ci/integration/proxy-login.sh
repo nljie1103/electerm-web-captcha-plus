@@ -199,6 +199,13 @@ close_panel() {
   write /www/server/panel/class/jobs.py <<<'m_paths = [["/www/server/panel/class","","root",600,True],["/www/server/panel/vhost","","root",600,True]]'
   admin chmod -R 600 /www/server/panel/class /www/server/panel/vhost </dev/null
 }
+# As a new aaPanel 8.0.9 makes it: Nginx reads it as root, and the user of the
+# web server owns it. The command the installer names is what changes that.
+foreign=$vhosts/0.fastcgi_cache.conf
+panel_file() {
+  admin test -e "$foreign" </dev/null || write "$foreign" <<<'fastcgi_cache_key "$scheme$request_method$host$request_uri";'
+  admin chown www:www "$foreign" </dev/null
+}
 reload() { admin nginx -t -q </dev/null && admin systemctl reload nginx.service </dev/null; }
 
 # --- what must hold at any time
@@ -255,12 +262,14 @@ site "$alias" "$(port main)"
 site "$other" "$(port neighbour)"
 static_site
 [ "$LAYOUT" = system ] || close_panel
+[ "$LAYOUT" = system ] || panel_file
 reload || fail 'the test configuration is invalid'
 wait_site "https://$domain/" -k --resolve "$domain:443:127.0.0.1"
 manage main install
 manage neighbour install
 require_altcha main
 require_altcha neighbour
+ordinary
 first=$(location_file "$domain") second=$(location_file "$alias")
 admin cat "$first" </dev/null >"$HOME/first.original"
 admin cat "$second" </dev/null >"$HOME/second.original"
@@ -275,6 +284,15 @@ permissions false false 'after an installation without them'
 manage main authorize-update
 permissions true false 'only online update authorized'
 manage main disable-update
+if [ "$LAYOUT" = panel ]; then
+  ! asked main authorize-repair || fail 'a configuration file of another user was accepted'
+  grep -qF "sudo chown root $foreign && sudo chmod go-w $foreign" "$HOME/manage.log" || { cat "$HOME/manage.log"; fail 'the refusal does not say what to do'; }
+  as_before || fail 'a refused authorization changed Nginx'
+  permissions false false 'a file that root reads belongs to the web server'
+  admin chown root "$foreign" </dev/null
+  admin chmod go-w "$foreign" </dev/null
+  pass "refused with the file and the command: $foreign"
+fi
 manage main authorize-repair
 named_in_plan "$first" "$second"
 permissions false true 'only console repair authorized'
@@ -297,7 +315,7 @@ fault() {
 # The visitor the repair plays is not let in: nothing is wrong with the file.
 fault 'deny 127.0.0.2;'
 trust_before=$(trust main)
-browser main repair "$domain" || fail 'the console did not start the repair'
+outage "http://127.0.0.1:$(port main)/" 45 'a console repair that is undone' browser main repair "$domain" '' failed || fail 'the repair in the console did not go as it should'
 settled main failed told
 as_before broken || fail 'the sites were not restored'
 [ "$(trust main)" = "$trust_before" ] || fail 'the proxy trust was not restored'
@@ -310,7 +328,7 @@ undisturbed 'a rolled back repair'
 
 step 'A site that cannot be repaired safely: left out, and the console names it'
 fault 'if ($request_uri = "/captcha-settings/proxy-check") { return 503; }'
-browser main repair "$domain" || fail 'the console did not start the repair'
+browser main repair "$domain" '' partial || fail 'the repair in the console did not go as it should'
 settled main succeeded
 admin cat "$first" </dev/null | cmp -s - "$HOME/first.broken" || fail 'the unsafe site was changed'
 [ "$(proof "$alias")" = 204 ] || fail 'the other domain was not repaired'
@@ -320,13 +338,34 @@ write "$first" <"$HOME/first.original"
 reload
 manage main revoke-repair
 as_before || fail 'the original sites were not restored'
+browser main report "$domain" '' undone || fail 'the console still reports the undone repair as a success'
 undisturbed 'a partial repair'
+
+# looked <domain:answer ...>: the host's service has looked again and found this
+looked() {
+  local got=
+  admin systemctl restart 'captcha-plus-update-*.service' 'captcha-plus-agent-*.service' </dev/null >/dev/null 2>&1 || true
+  for _ in $(seq 40); do
+    got=$({ status_json main 2>/dev/null || true; } | node -e "let t='';process.stdin.on('data',d=>t+=d).on('end',()=>{let v;try{v=JSON.parse(t).proof.domains.map(d=>d.domain+':'+d.answer).join(' ')}catch{};console.log(v||'')})")
+    [ "$got" = "$1" ] && return
+    sleep 1
+  done
+  host_log
+  fail "the host found '$got', expected '$1'"
+}
+# told <text ...>: status in the terminal, read by the deployment's own user
+told() {
+  local out text
+  out=$("$(command -v electerm-captcha || echo "$HOME/.local/bin/electerm-captcha")" --lang en --deployment "$(file_of_deployment)" status </dev/null 2>&1) || { echo "$out"; fail 'status failed'; }
+  for text in "$@"; do grep -qF "$text" <<<"$out" || { echo "$out"; fail "status does not say: $text"; }; done
+  pass "status in the terminal: $(grep -F "$1" <<<"$out" | head -1 | sed 's/^ *//')"
+}
 
 step 'Repair now in the security console'
 manage main authorize-repair
 permissions true true 'authorized again'
 master_before=$(master) workers_before=$(workers)
-browser main repair "$domain" || fail 'the console did not start the repair'
+outage "http://127.0.0.1:$(port main)/" 45 'a console repair' browser main repair "$domain" '' succeeded || fail 'the repair in the console did not go as it should'
 settled main succeeded
 browser main report "$domain" "$(visitor)" succeeded || fail 'the console does not report the repair'
 for file in "$first" "$second"; do admin grep -q 'captcha-plus-nginx' "$file" </dev/null || fail "$file was not repaired"; done
@@ -344,13 +383,40 @@ pass 'both sites repaired, Nginx reloaded in place, trust configured; other site
 used main "$domain" "$(visitor)" 'after the console repair'
 used main "$alias" "$(visitor)" 'after the console repair'
 
+step 'Past outcome and present state: one site written again, then one without an answer'
+admin cat "$second" </dev/null >"$HOME/second.repaired"
+write "$second" <"$HOME/second.original"
+reload
+looked "$domain:holds $alias:lost"
+browser main report "$domain" "$(visitor)" lost "$alias" || fail 'the console does not tell the outcome from what holds now'
+told "$alias: no longer sends the private proof; $domain: still verified"
+sed "s#127.0.0.1:$(port main)#127.0.0.1:9#" "$HOME/second.repaired" | write "$second"
+reload
+# The workers of before the reload may still take this request or the next.
+for _ in $(seq 20); do
+  code=$(fetch "$alias" -o /dev/null -w '%{http_code}' "https://$alias/" || true)
+  [ "$code" = 502 ] && break
+  sleep 0.5
+done
+[ "$code" = 502 ] || fail "control: the site still answers with $code"
+looked "$domain:holds $alias:unknown"
+browser main report "$domain" "$(visitor)" unknown "$alias" || fail 'the console does not tell the outcome from what holds now'
+told "$alias: does not answer; $domain: still verified"
+write "$second" <"$HOME/second.repaired"
+reload
+looked "$domain:holds $alias:holds"
+browser main report "$domain" "$(visitor)" succeeded || fail 'the console does not see that both hold again'
+told 'Verified (holds now'
+undisturbed 'a site written again'
+pass 'the date and outcome of the repair stay; what holds now is said for each domain; no repair was needed for a missing answer'
+
 step 'The second deployment: untouched, then repaired from its own console'
 used neighbour "$other" '' 'while the first one is repaired'
 manage neighbour authorize-repair
 for _ in $(seq 60); do [ "$(field neighbour repairDomains)" = "$other" ] && break; sleep 1; done
 [ "$(field neighbour repairDomains)" = "$other" ] || fail "the second deployment is offered $(field neighbour repairDomains)"
 main_before=$(identity main)
-browser neighbour repair "$other" || fail 'the second console did not start its repair'
+browser neighbour repair "$other" '' succeeded || fail 'the repair in the second console did not go as it should'
 settled neighbour succeeded
 used neighbour "$other" "$(visitor)" 'after its own repair'
 [ "$(identity main)" = "$main_before" ] || fail 'the first deployment was restarted'
@@ -361,19 +427,24 @@ step 'Withdrawn permissions leave the repaired proxy alone'
 manage main authorize-repair
 manage main revoke-web-repair
 permissions true false 'console repair withdrawn'
+browser main report "$domain" "$(visitor)" succeeded || fail 'withdrawing the permission is shown as undoing the repair'
 manage main disable-update
 permissions false false 'online update withdrawn too'
 used main "$domain" "$(visitor)" 'without any permission'
+browser main report "$domain" "$(visitor)" verified || fail 'without any permission the repair is not shown as in force'
 undisturbed 'withdrawing permissions'
 
 step 'Repair from the terminal, after the original configuration was restored'
 manage main revoke-repair
 as_before || fail 'the original sites were not restored byte for byte'
 [ "$(proof "$domain")" != 204 ] || fail 'control: the restored site still carries the proof'
+browser main report "$domain" '' restored || fail 'the console still shows a success'
 manage main repair-ip
 for name in "$domain" "$alias"; do grep -q "$name: .*Verified over HTTPS" "$HOME/manage.log" || { cat "$HOME/manage.log"; fail "$name was not verified"; }; done
 permissions false false 'a terminal repair grants nothing'
 used main "$domain" "$(visitor)" 'after the terminal repair'
 used main "$alias" "$(visitor)" 'after the terminal repair'
+browser main report "$domain" "$(visitor)" verified || fail 'the console does not see the terminal repair'
 undisturbed 'the terminal repair'
 used neighbour "$other" "$(visitor)" 'at the end'
+stopped_cleanly

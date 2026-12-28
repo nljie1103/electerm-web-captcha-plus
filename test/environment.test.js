@@ -8,7 +8,7 @@ import { PassThrough } from 'node:stream'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { assessDirectory, containerId, currentEnvironment, dockerEnvironment, environmentBlock, jobsRoots, within } from '../runtime/environment.js'
+import { assessDirectory, awaitsRegistration, containerId, currentEnvironment, dockerEnvironment, environmentBlock, jobsRoots, within } from '../runtime/environment.js'
 import { createManagedTianai, supportState } from '../runtime/managed-tianai.js'
 import { createHealthMonitor, healthPolicy } from '../captcha/health.js'
 import { createRuntimeVerifier, diagnoseJava, manifestOf } from '../runtime/java.js'
@@ -173,6 +173,81 @@ test('an unknown environment is never treated as safe', async () => {
   await assert.rejects(service.ensure(), e => e.code === 'environment-unknown')
   assert.equal(java.spawned.length, 0)
   service.stop()
+})
+
+test('a container the host has not recorded yet is waited for, a little while, with Tianai off', async () => {
+  const waiting = { mode: 'docker', state: 'unknown', reason: 'environment-stale' }
+  assert.equal(awaitsRegistration(waiting), true)
+  assert.equal(awaitsRegistration({ ...waiting, reason: 'environment-not-recorded' }), true)
+  assert.equal(awaitsRegistration({ ...waiting, reason: 'environment-unreadable' }), false)
+  assert.equal(awaitsRegistration({ mode: 'source', state: 'unknown', reason: 'path-unresolved' }), false)
+  const java = fakeJava()
+  let place = waiting
+  const service = createManagedTianai({ ...java, java: () => '/usr/bin/java', environment: () => place, registration: { waitMs: 5000, pollMs: 5 } })
+  const started = Promise.all([service.generate('SLIDER'), service.ensure()])
+  assert.deepEqual(await service.probe(), { result: 'starting', code: 'environment-pending' })
+  assert.deepEqual(service.status().support, { state: 'pending', reason: 'environment-pending' })
+  assert.notEqual(service.state(), 'restricted')
+  assert.equal(service.status().lastError, null)
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(java.spawned.length, 0, 'nothing runs before the location is known')
+  place = { mode: 'docker', state: 'supported' }
+  await started
+  assert.equal(java.spawned.length, 1)
+  assert.equal(service.status().support.state, 'supported')
+  service.stop()
+  // Recorded, and really not supported there.
+  place = waiting
+  const refused = createManagedTianai({ ...java, java: () => '/usr/bin/java', environment: () => place, registration: { waitMs: 5000, pollMs: 5 } })
+  const wait = refused.ensure()
+  setTimeout(() => {
+    place = { mode: 'docker', state: 'protected_environment' }
+  }, 20)
+  await assert.rejects(wait, e => e.code === 'environment-protected')
+  refused.stop()
+  // Never recorded: the wait ends and the location counts as unknown.
+  const lost = createManagedTianai({ ...java, java: () => '/usr/bin/java', environment: () => waiting, registration: { waitMs: 50, pollMs: 5 } })
+  const before = Date.now()
+  await assert.rejects(lost.ensure(), e => e.code === 'environment-unknown')
+  assert.ok(Date.now() - before < 2000)
+  assert.deepEqual(await lost.probe(), { result: 'restricted', code: 'environment-unknown' })
+  assert.equal(lost.status().support.state, 'unknown')
+  // Stopped while waiting: no start afterwards.
+  const closing = createManagedTianai({ ...java, java: () => '/usr/bin/java', environment: () => waiting, registration: { waitMs: 5000, pollMs: 5 } })
+  const pending = closing.ensure()
+  closing.stop()
+  await assert.rejects(pending, e => e.code === 'stopped')
+  lost.stop()
+  assert.equal(java.spawned.length, 1)
+})
+
+test('one audit entry when a restriction begins and one when it is over; none while a container is being recorded', async () => {
+  let clock = 0
+  let answer = { result: 'starting', code: 'environment-pending' }
+  const audits = []
+  const health = createHealthMonitor({ providers: () => [{ id: 'tianai', probe: () => answer }], policy: () => healthPolicy({}), now: () => clock, audit: (event, detail) => audits.push(event + ':' + detail.provider) })
+  const next = async (result, code) => {
+    answer = { result, code }
+    clock += 61_000
+    await health.tick()
+    return health.state('tianai')
+  }
+  await health.tick()
+  assert.equal(health.state('tianai'), 'STARTING')
+  clock += 16_000
+  answer = { result: 'sleeping' }
+  await health.tick()
+  assert.equal(health.state('tianai'), 'SLEEPING', 'looked at again soon')
+  assert.deepEqual(audits, [])
+  assert.equal(await next('restricted', 'environment-unknown'), 'RESTRICTED')
+  await next('restricted', 'environment-protected')
+  await next('restricted', 'environment-protected')
+  assert.deepEqual(audits, ['captcha-provider-restricted:tianai'])
+  assert.equal(await next('sleeping'), 'SLEEPING')
+  await next('ok')
+  assert.deepEqual(audits, ['captcha-provider-restricted:tianai', 'captcha-provider-restored:tianai'])
+  await next('restricted', 'environment-protected')
+  assert.equal(audits.length, 3, 'a new restriction is a new entry')
 })
 
 test('a bundled runtime that fails its integrity check does not start', async () => {

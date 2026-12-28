@@ -21,7 +21,17 @@ if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import quick_install as detect  # noqa: E402
 import tui  # noqa: E402
-from manager import command, common, health, logs, messages, release  # noqa: E402
+from manager import (  # noqa: E402
+    command,
+    common,
+    health,
+    login_captcha,
+    logs,
+    messages,
+    overview,
+    release,
+    standalone,
+)
 
 COMMANDS = (
     'menu',
@@ -32,12 +42,13 @@ COMMANDS = (
     'limits',
     'repair',
     'restart',
+    'recover-captcha',
     'logs',
     'config',
     'update',
     'uninstall',
 )
-CHANGES = ('repair', 'restart', 'update', 'uninstall')
+CHANGES = ('repair', 'restart', 'recover-captcha', 'update', 'uninstall')
 
 HELP = {
     'zh': """用法：electerm-captcha [命令] [选项]
@@ -52,14 +63,18 @@ HELP = {
                     repair、tianai；-n 行数，-f 持续跟踪
   config            显示配置；config language zh|en 设置语言
   update [版本]     升级到最新（或指定）正式版本（显示计划并确认）
-  repair            重新安装当前版本并重新注册（显示计划并确认）
+  repair            重新安装当前版本的 CAPTCHA Plus 并重新注册（显示计划并确认）；
+                    修复 Nginx 反向代理请用菜单“组件管理 → Nginx 反向代理管理”
   restart           重启 Electerm Web 服务（确认后执行）
+  recover-captcha [平台]
+                    登录验证码无法通过时，改用本服务器自带的 ALTCHA（显示计划并
+                    确认）；密码、二次验证与其他设置不变
   uninstall         标准卸载，保留扩展数据（显示计划并输入 UNINSTALL 确认）
 
 选项：
   --deployment N|路径   有多个部署时选择其一（编号见 status）
   --lang zh|en          输出语言
-  --yes                 update、repair、restart、uninstall：接受显示的计划，不再询问
+  --yes                 update、repair、restart、recover-captcha、uninstall：接受显示的计划，不再询问
   --verbose, --debug    显示安装器执行的命令或完整错误
 
 update 与 repair 需要访问 GitHub 下载正式版本；其他命令可离线使用，
@@ -77,14 +92,21 @@ update 与 repair 需要访问 GitHub 下载正式版本；其他命令可离线
                     repair, tianai; -n lines, -f follow
   config            show the configuration; config language zh|en sets the language
   update [version]  upgrade to the latest (or the given) release (plan and confirmation)
-  repair            reinstall the installed release and register it again (plan and confirmation)
+  repair            reinstall the installed release of CAPTCHA Plus and register it again (plan and
+                    confirmation); the Nginx reverse proxy is repaired from the menu, Component
+                    Management > Nginx Reverse Proxy Management
   restart           restart the Electerm Web service (after confirmation)
+  recover-captcha [provider]
+                    when nobody can pass the sign-in CAPTCHA: use this server's own ALTCHA
+                    instead (plan and confirmation); password, second factor and all other
+                    settings stay
   uninstall         standard uninstall, keeps the extension data (plan, confirmed by typing UNINSTALL)
 
 Options:
   --deployment N|PATH   choose one of several deployments (numbers as in status)
   --lang zh|en          output language
-  --yes                 update, repair, restart, uninstall: accept the shown plan without asking
+  --yes                 update, repair, restart, recover-captcha, uninstall: accept the shown plan
+                        without asking
   --verbose, --debug    show the installer's commands or full error details
 
 update and repair download a release from GitHub; every other command works
@@ -178,6 +200,8 @@ def pick(ui, items, wanted, change):
 
 def describe(ui, item):
     kind, path, unit, service, _ = item
+    if kind == 'docker' and standalone.is_record(path):
+        return overview.named(ui, kind, path)
     return (
         ('Docker Compose ' if kind == 'docker' else ui.t('源码 ', 'Source '))
         + str(path)
@@ -395,6 +419,21 @@ def cmd_restart(ui, items, options):
     )
 
 
+def cmd_recover_captcha(ui, items, options):
+    """Another sign-in CAPTCHA when nobody can pass the configured one
+    (manager/login_captcha.py): install.py's plan and confirmation."""
+    if options.arg and options.arg not in login_captcha.NAMES:
+        ui.error(ui.t('未知的验证码平台：', 'Unknown CAPTCHA provider: ') + options.arg)
+        return 2
+    item = pick(ui, items, options.deployment, True)
+    if item is None:
+        return 1
+    target = target_of(item)
+    args = target.base('recover-captcha') + (['--replace', options.arg] if options.arg else [])
+    title = ui.t('更换登录验证码', 'Replace the Sign-in CAPTCHA')
+    return installer_run(ui, options, target, args, title, None)
+
+
 def cmd_uninstall(ui, items, options):
     """install.py's uninstall plan and its single confirmation (or --yes)."""
     item = pick(ui, items, options.deployment, True)
@@ -466,7 +505,7 @@ def main(argv=None):
                 return 1
             target = target_of(item)
         return tui.main(menu_args, target)
-    handler = globals()['cmd_' + options.command]
+    handler = globals()['cmd_' + options.command.replace('-', '_')]
     try:
         return handler(ui, items, options)
     except (EOFError, KeyboardInterrupt):

@@ -11,6 +11,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
 
+from . import progress
+
 # The extension checkout this code runs from (scripts/manager/ -> root).
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -80,6 +82,8 @@ def root_command(args):
 
 
 def run(*args, cwd=None, capture=False, env=None):
+    """Runs a program; raises CalledProcessError when it fails. What it prints
+    goes to the operation log of a quiet run (progress.py)."""
     args = root_command(args)
     if os.environ.get('CAPTCHA_PLUS_VERBOSE') == '1':
         # The menu's --verbose: commands without secret-looking values.
@@ -87,6 +91,11 @@ def run(*args, cwd=None, capture=False, env=None):
             re.sub(r'(?i)((?:pass|token|secret|key)[a-z_]*=)\S+', r'\1[redacted]', a) for a in args
         )
         print('+ ' + shown, file=sys.stderr, flush=True)
+    if progress.quiet():
+        result = progress.run(args, cwd=cwd, capture=capture, env=env)
+        if result.returncode:
+            raise subprocess.CalledProcessError(result.returncode, result.args, result.stdout)
+        return result.stdout
     return subprocess.run(
         [str(a) for a in args],
         cwd=cwd,
@@ -95,6 +104,16 @@ def run(*args, cwd=None, capture=False, env=None):
         text=True,
         stdout=subprocess.PIPE if capture else None,
     ).stdout
+
+
+def succeeds(*args, cwd=None):
+    """run(), for a program that may fail: whether it did not."""
+    try:
+        run(*args, cwd=cwd)
+        return True
+    except (subprocess.CalledProcessError, OSError):
+        progress.forget()
+        return False
 
 
 class RootEntry(NamedTuple):

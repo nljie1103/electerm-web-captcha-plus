@@ -18,7 +18,6 @@ drop-in before the service starts again.
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 from pathlib import Path
 
@@ -116,10 +115,7 @@ def remove(unit):
     if current(unit) is None:
         return False
     sudo('rm', '-f', '--', target)
-    subprocess.run(
-        common.root_command(['sudo', 'rmdir', '--ignore-fail-on-non-empty', str(target.parent)]),
-        check=False,
-    )
+    common.succeeds('sudo', 'rmdir', '--ignore-fail-on-non-empty', target.parent)
     sudo('systemctl', 'daemon-reload')
     return True
 

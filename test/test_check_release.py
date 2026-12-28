@@ -441,6 +441,25 @@ class Workflow(unittest.TestCase):
             self.assertNotIn(word, promote)
         self.assertLess(promote.index('refs/heads/main'), promote.index('sha="$OBJECT"'))
 
+    def test_every_way_to_publish_is_followed_by_the_audit(self):
+        """GitHub starts no workflow for what a workflow does with its own
+        token, so the release workflow audits what it published itself."""
+        workflows = ROOT / '.github' / 'workflows'
+        audit = 'run: python3 tools/check-release.py --releases\n'
+        publish = (workflows / 'release.yml').read_text().split('\n  publish:\n')[1]
+        self.assertEqual(publish.count(audit), 1)
+        self.assertLess(publish.index('tools/publish-release.py "$TAG"'), publish.index(audit))
+        self.assertIn('GH_TOKEN: ${{ github.token }}', publish[publish.index(audit) :])
+        # By hand, edited later, or by any other way: event and schedule.
+        branches = (workflows / 'branches.yml').read_text()
+        self.assertIn(audit, branches)
+        self.assertRegex(
+            branches, r'(?m)^  release:\n    types: \[published, edited\]\n  schedule:'
+        )
+        # Before anything is public: the notes, on every CI run and on the tag.
+        self.assertIn('check-release.py', (workflows / 'ci.yml').read_text())
+        self.assertIn('check-release.py --tag "$TAG"', (workflows / 'release.yml').read_text())
+
     def test_branches_are_checked_after_every_deletion(self):
         text = (ROOT / '.github' / 'workflows' / 'branches.yml').read_text()
         self.assertIn('delete:', text)

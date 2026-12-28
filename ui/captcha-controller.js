@@ -60,6 +60,9 @@ export function createCaptchaController({ challenge, post, onChange = () => {}, 
       type: part.type,
       part,
       phase: part.deferred ? 'uninitialized' : 'initializing',
+      // The vendor's script runs; its widget may still be missing.
+      sdk: false,
+      closed: false,
       error: null,
       // Why the challenge now on show replaced another one.
       note: null,
@@ -83,7 +86,7 @@ export function createCaptchaController({ challenge, post, onChange = () => {}, 
       failedParts: keys(r => ['expired', 'failed', 'unavailable'].includes(r.phase)),
       partErrors: Object.fromEntries(all().filter(r => r.error).map(r => [r.key, r.error])),
       replacements: Object.fromEntries(all().map(r => [r.key, r.part])),
-      parts: Object.fromEntries(all().map(({ key, type, part, phase, error, note, verifiedAt, expiresAt, retryAt }) => [key, { key, type, id: part.id, phase, error, note, verifiedAt, expiresAt, retryAt }])),
+      parts: Object.fromEntries(all().map(({ key, type, part, phase, sdk, closed, error, note, verifiedAt, expiresAt, retryAt }) => [key, { key, type, id: part.id, phase, sdk, closed, error, note, verifiedAt, expiresAt, retryAt }])),
       receipt,
       expires: receipt ? Math.min(...all().map(r => r.expiresAt)) : 0,
       retryAt,
@@ -272,6 +275,8 @@ export function createCaptchaController({ challenge, post, onChange = () => {}, 
     if (status === 200 && data?.part && answerKey(data.part) === record.key && typeof data.part.id === 'string') {
       record.part = data.part
       record.phase = 'initializing'
+      record.sdk = false
+      record.closed = false
       record.error = null
       record.repeats = 0
       record.retryAt = 0
@@ -318,11 +323,20 @@ export function createCaptchaController({ challenge, post, onChange = () => {}, 
       enqueue(record)
       changed()
     },
-    /** The widget is there. Reports of a replaced widget do not count. */
-    ready(key, partId) {
+    /** The vendor's script is loaded; nothing more is known. */
+    loaded(key, partId) {
+      const record = records.get(key)
+      if (disposed || lost || record?.part.id !== partId || record.sdk) return
+      record.sdk = true
+      changed()
+    },
+    /** The widget is there; seen 'closed': what it shows cannot be read
+     * (widget-painted.js). Reports of a replaced widget do not count. */
+    ready(key, partId, seen) {
       const record = records.get(key)
       if (disposed || lost || record?.part.id !== partId || record.phase !== 'initializing') return
       record.phase = 'ready'
+      record.closed = seen === 'closed'
       changed()
     },
     /** The widget reports an error, or gave up. */
@@ -330,7 +344,7 @@ export function createCaptchaController({ challenge, post, onChange = () => {}, 
       const record = records.get(key)
       if (disposed || lost || !record || (partId !== undefined && record.part.id !== partId) || !['initializing', 'ready'].includes(record.phase)) return
       const known = isCaptchaErrorCode(code) ? code : null
-      end(record, known && /(?:sdk-unavailable|sdk-timeout)$/.test(known) ? 'unavailable' : 'failed', known)
+      end(record, known && /(?:sdk-unavailable|sdk-timeout|geetest-offline)$/.test(known) ? 'unavailable' : 'failed', known)
       changed()
     },
     /** What a refused sign-in said about this challenge; false: nothing. */

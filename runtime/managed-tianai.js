@@ -8,8 +8,8 @@
 import { spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { createReadStream, readFileSync, statSync } from 'node:fs'
-import { createRuntimeVerifier, diagnoseJava, excerpt, jar } from './java.js'
-import { currentEnvironment, environmentBlock } from './environment.js'
+import { createRuntimeVerifier, diagnoseJava, excerpt, jar, readOnlyStorage } from './java.js'
+import { awaitsRegistration, currentEnvironment, environmentBlock } from './environment.js'
 import { createTianai } from '../captcha/tianai.js'
 import { ProviderUnavailable } from '../captcha/errors.js'
 import { tianaiTypes } from '../captcha/tianai-policy.js'
@@ -28,6 +28,11 @@ const keepAliveDelays = [2000, 5000, 15_000, 30_000, 60_000]
 // are bounded, and a deployment moved out of a protected tree is picked up
 // within this time without a reinstall.
 export const environmentMs = 60_000
+// How long after its start a container waits for the host's record of it before
+// its location counts as unknown. Tianai is off during the wait.
+export const registrationMs = 30_000
+// Diagnoses whose remedy writes the runtime again.
+const rewritten = new Set(['java-missing', 'java-permission-denied', 'directory-traversal-denied', 'runtime-wrong-owner', 'runtime-unverified', 'integrity-failed'])
 
 // What the console reports about Tianai support (the specification's states).
 const SUPPORT = {
@@ -38,10 +43,13 @@ const SUPPORT = {
   'integrity-failed': 'integrity_failed',
   'jar-checksum': 'integrity_failed',
   'directory-traversal-denied': 'permission_denied',
-  'java-permission-denied': 'permission_denied'
+  'java-permission-denied': 'permission_denied',
+  'runtime-wrong-owner': 'permission_denied',
+  'storage-read-only': 'runtime_missing'
 }
-export const SUPPORT_STATES = Object.freeze(['supported', 'protected_environment', 'restricted', 'unavailable', 'permission_denied', 'runtime_missing', 'integrity_failed', 'unknown'])
-export function supportState({ enabled = true, environment, code } = {}) {
+export const SUPPORT_STATES = Object.freeze(['supported', 'pending', 'protected_environment', 'restricted', 'unavailable', 'permission_denied', 'runtime_missing', 'integrity_failed', 'unknown'])
+export function supportState({ enabled = true, environment, code, pending = false } = {}) {
+  if (pending) return { state: 'pending', reason: 'environment-pending' }
   const blocked = environmentBlock(environment)
   if (blocked) return { state: SUPPORT[blocked], reason: environment?.reason || blocked }
   if (!enabled) return { state: 'restricted', reason: 'not-in-policy' }
@@ -63,10 +71,12 @@ function residentKb(pid) {
 
 // environment(): this deployment's environment (runtime/environment.js);
 // integrity(): the bundled runtime's integrity check (runtime/java.js).
-export function createManagedTianai({ idleMs = 15 * 60_000, sleep = true, startupMs = 45_000, java = defaultJava, spawnProcess = spawn, request = globalThis.fetch, now = Date.now, challengeTtl = challengeTtlMs, restartDelays = keepAliveDelays, environment = currentEnvironment, integrity = createRuntimeVerifier() } = {}) {
+export function createManagedTianai({ idleMs = 15 * 60_000, sleep = true, startupMs = 45_000, java = defaultJava, spawnProcess = spawn, request = globalThis.fetch, now = Date.now, challengeTtl = challengeTtlMs, restartDelays = keepAliveDelays, environment = currentEnvironment, integrity = createRuntimeVerifier(), registration = { waitMs: registrationMs, pollMs: 500 } } = {}) {
   const settings = { enabled: true, sleep, idleMs, types: ['SLIDER'] }
   let state = 'sleeping'
   let child = null
+  // When the last process that was stopped is gone.
+  let ended = Promise.resolve()
   let adapter = null
   let starting = null
   let closed = false
@@ -80,12 +90,14 @@ export function createManagedTianai({ idleMs = 15 * 60_000, sleep = true, startu
   const outstanding = new Map()
   const info = { lastActivity: null, lastStart: null, lastReady: null, lastError: null, lastFailureAt: -Infinity, lastGenerated: null, lastStop: null, runtime: null, recoveries: { attempts: 0, last: null } }
 
+  const born = now()
   let place = null
   // The environment, reused for environmentMs. Never changes a file mode.
   function where(force = false) {
-    // An unknown environment (no record yet for a new container) is looked
-    // at again sooner.
-    if (!force && place && now() - place.at < (place.value.state === 'unknown' ? 5000 : environmentMs)) return place.value
+    // An unknown environment is looked at again sooner, and sooner still while
+    // the host may be about to record a new container.
+    const age = place && place.value.state === 'unknown' ? (pending(place.value) ? registration.pollMs : 5000) : environmentMs
+    if (!force && place && now() - place.at < age) return place.value
     let value
     try {
       value = environment() || { state: 'unknown', reason: 'environment-error' }
@@ -95,9 +107,23 @@ export function createManagedTianai({ idleMs = 15 * 60_000, sleep = true, startu
     place = { at: now(), value }
     return value
   }
+  // The host has not recorded this new container yet and still has time to.
+  function pending(value = where()) {
+    return !closed && awaitsRegistration(value) && now() - born < registration.waitMs
+  }
+  // Waits for that record, at most until its time is over. Tianai stays off.
+  async function registered() {
+    while (pending()) {
+      await new Promise((resolve) => {
+        setTimeout(resolve, registration.pollMs).unref?.()
+      })
+    }
+  }
   // Stops Tianai in an environment that does not support it; returns the code.
   function restricted() {
     const code = environmentBlock(where())
+    // Not known yet is not a restriction: nothing runs, nothing is reported.
+    if (code && !child && pending()) return 'environment-pending'
     if (!code) {
       if (state === 'restricted') state = settings.enabled ? 'sleeping' : 'disabled'
       return null
@@ -112,6 +138,8 @@ export function createManagedTianai({ idleMs = 15 * 60_000, sleep = true, startu
     info.lastError = { code, at: now() }
     return new ProviderUnavailable('tianai', code)
   }
+  // Says so when the repair of this fault could not write its files.
+  const explained = found => rewritten.has(found.code) && readOnlyStorage() ? { ...found, readOnly: true } : found
   function clearIdle() {
     clearTimeout(idleTimer)
     idleTimer = null
@@ -151,6 +179,7 @@ export function createManagedTianai({ idleMs = 15 * 60_000, sleep = true, startu
     proc.once('exit', () => {
       if (state === 'stopping') state = closed ? 'disabled' : next
     })
+    if (proc.exitCode === null && !proc.signalCode) ended = new Promise(resolve => proc.once('exit', resolve))
     proc.stdin.end()
     proc.kill()
     // A process that ignores SIGTERM is killed after 5 s.
@@ -203,7 +232,7 @@ export function createManagedTianai({ idleMs = 15 * 60_000, sleep = true, startu
         info.runtime = typeof found === 'string' ? { arch: process.arch } : { source: found.source, version: found.version, arch: process.arch, ...(found.bundled ? { bundled: found.bundled } : {}) }
       } else {
         info.runtime = null
-        info.java = found ? { code: found.code, source: found.source, detail: found.detail } : { code: 'java-missing' }
+        info.java = explained(found ? { code: found.code, source: found.source, detail: found.detail } : { code: 'java-missing' })
         throw fail(info.java.code || 'java-missing')
       }
     }
@@ -212,7 +241,7 @@ export function createManagedTianai({ idleMs = 15 * 60_000, sleep = true, startu
       const checked = await integrity()
       if (!checked.ok) {
         javaPath = null
-        info.java = { code: checked.code, source: 'bundled', detail: checked.detail }
+        info.java = explained({ code: checked.code, source: 'bundled', detail: checked.detail })
         throw fail(checked.code)
       }
     }
@@ -314,6 +343,10 @@ export function createManagedTianai({ idleMs = 15 * 60_000, sleep = true, startu
     if (closed) throw fail('stopped')
     if (adapter && running() && !restricted()) return adapter
     if (starting) return starting
+    if (pending()) {
+      await registered()
+      return ensure()
+    }
     const blocked = restricted()
     if (blocked) throw new ProviderUnavailable('tianai', blocked)
     if (now() - info.lastFailureAt < failureBackoffMs) throw new ProviderUnavailable('tianai', info.lastError?.code || 'start-backoff')
@@ -348,6 +381,7 @@ export function createManagedTianai({ idleMs = 15 * 60_000, sleep = true, startu
   }
   return {
     ensure,
+    registered,
     running,
     sleeping: () => state === 'sleeping',
     state: () => state,
@@ -369,12 +403,14 @@ export function createManagedTianai({ idleMs = 15 * 60_000, sleep = true, startu
         if (!running() && !starting) ensure().catch(() => keepAlive())
       }
     },
+    /** For good. Settles when the process is gone. */
     stop() {
       closed = true
       clearIdle()
       clearTimeout(keepAliveTimer)
       halt('disabled', 'shutdown')
       state = 'disabled'
+      return ended
     },
     // A recovery attempt (the health monitor's automatic restart).
     async restart() {
@@ -408,6 +444,7 @@ export function createManagedTianai({ idleMs = 15 * 60_000, sleep = true, startu
     async probe(opts) {
       if (state === 'disabled') return { result: 'sleeping' }
       const blocked = restricted()
+      if (blocked === 'environment-pending') return { result: 'starting', code: blocked }
       if (blocked) return { result: 'restricted', code: blocked }
       if (state === 'sleeping') return { result: 'sleeping' }
       if (state === 'starting' || state === 'stopping') return { result: 'starting' }
@@ -419,7 +456,7 @@ export function createManagedTianai({ idleMs = 15 * 60_000, sleep = true, startu
       const env = where()
       return {
         state,
-        support: supportState({ enabled: settings.enabled, environment: env, code: state === 'running' ? null : info.java?.code || (state === 'error' ? info.lastError?.code : null) }),
+        support: supportState({ enabled: settings.enabled, environment: env, pending: pending(env), code: state === 'running' ? null : info.java?.code || (state === 'error' ? info.lastError?.code : null) }),
         environment: env,
         sleep: settings.sleep,
         idleMinutes: Math.round(settings.idleMs / 60_000),

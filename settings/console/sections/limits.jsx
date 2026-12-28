@@ -3,10 +3,11 @@
 // server, warnings for multi-CAPTCHA policies, and the live dashboard
 // (GET api/limits). See docs/rate-limiting.md.
 import React, { useEffect, useState } from 'react'
-import { Alert, Button, Input, Space, Switch, Tag } from 'antd'
+import { Alert, Button, Input, Space, Switch } from 'antd'
 import { limitDefaults, limitFields } from '../../../limits/catalog.js'
 import { invalidLimitField, limitWarnings } from '../../../limits/policy.js'
 import { useConsole } from '../context.js'
+import LimitStatus from './limit-status.jsx'
 
 // Rows of a limits table: label, then the per-second, per-minute and
 // concurrency fields (null where a row has none).
@@ -72,19 +73,6 @@ const accountFields = [
   ['RL_ACCOUNT_WINDOW_SECONDS', 'Window (seconds)', '统计周期（秒）'],
   ['RL_ACCOUNT_MAX_DELAY_SECONDS', 'Longest backoff (seconds)', '最长退避（秒）']
 ]
-const reasons = {
-  'ip': ['Per-IP limit', '单 IP 限制'],
-  'session': ['Per-session limit', '单会话限制'],
-  'account': ['Account backoff', '账户退避'],
-  'global': ['Global limit', '全局限制'],
-  'provider': ['Provider budget', '平台预算'],
-  'concurrency': ['Concurrency limit', '并发限制'],
-  'render-budget': ['Rendering budget', '生成预算'],
-  'queue': ['Queue full', '队列已满'],
-  'overload': ['Server overload', '服务器过载'],
-  'login-backoff': ['Login pause', '登录暂停'],
-  'ip-ban': ['IP ban', 'IP 封禁']
-}
 const warningText = {
   'render-budget-too-small': ['The rendering budget is smaller than one sign-in with the selected CAPTCHAs needs.', '本地生成预算小于一次登录所选验证码需要的量。'],
   'provider-budget-too-small': ['A provider budget is smaller than one sign-in with the selected CAPTCHAs needs.', '某个平台的预算小于一次登录所需的量。'],
@@ -163,9 +151,6 @@ export default function LimitsSection() {
   const restoreDefaults = () => {
     for (const key of Object.keys(limitFields)) if (value(key) !== limitDefaults[key]) update(key, limitDefaults[key])
   }
-  const stats = status?.stats
-  const received = span => Object.values(stats?.received || {}).reduce((sum, v) => sum + (v[span] || 0), 0)
-  const use = (label, item) => item && <Tag key={label}>{label}: {item.lastMinute}/{item.perMinute || '∞'} {t('a minute', '每分钟')}</Tag>
   return (
     <>
       <section className="plus-security-section">
@@ -198,31 +183,7 @@ export default function LimitsSection() {
         </div>
         <p className="plus-security-muted">{t('Counts for this process since it started. They are kept in memory and start again after a restart; several instances each count separately.', '当前进程自启动以来的统计，保存在内存中，重启后重新计数；多个实例分别计数。')}</p>
         {statusError && <Alert type="warning" showIcon message={t('Unable to read the protection status.', '无法读取防护状态。')} />}
-        {status && (
-          <>
-            <Space wrap>
-              <Tag color={status.enabled ? 'green' : 'orange'}>{status.enabled ? t('Rate limiting on', '限流已启用') : t('Only mandatory ceilings', '仅强制上限')}</Tag>
-              {status.pressure?.saturated && <Tag color="red">{t('Under pressure', '负载较高')}</Tag>}
-              {status.account?.backoff > 0 && <Tag color="orange">{t('Account backoff', '账户退避')}: {status.account.backoff}s</Tag>}
-              <Tag>{t('Tracked visitors', '统计中的访问者')}: {status.tracked?.clients}/{status.tracked?.capacity?.clients}</Tag>
-            </Space>
-            <Space wrap>
-              {use(t('Issuance', '签发'), status.utilization?.issue)}
-              {use(t('Verification', '核验'), status.utilization?.verify)}
-              {use(t('Sign-in', '登录'), status.utilization?.login)}
-              {use(t('Rendering', '生成'), status.utilization?.render)}
-            </Space>
-            {stats && (
-              <table className="console-rate-table">
-                <thead><tr><th>{t('Rejected', '已拒绝')}</th><th>{t('Last minute', '近1分钟')}</th><th>{t('Last hour', '近1小时')}</th><th>{t('Last 24 hours', '近24小时')}</th></tr></thead>
-                <tbody>
-                  <tr><td>{t('All requests received', '收到的全部请求')}</td><td>{received('lastMinute')}</td><td>{received('lastHour')}</td><td>{received('last24h')}</td></tr>
-                  {Object.entries(stats.rejected || {}).filter(([, v]) => v.last24h > 0).map(([reason, v]) => <tr key={reason}><td>{t(...(reasons[reason] || [reason, reason]))}</td><td>{v.lastMinute}</td><td>{v.lastHour}</td><td>{v.last24h}</td></tr>)}
-                </tbody>
-              </table>
-            )}
-          </>
-        )}
+        {status && <LimitStatus status={status} t={t} />}
       </section>
     </>
   )

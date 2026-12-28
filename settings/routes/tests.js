@@ -7,20 +7,37 @@
 //   configuration  the saved settings make a valid provider;
 //   connectivity   this server reaches the vendor (and the vendor accepts
 //                  the credentials, where it documents a way to ask);
-//   widget         the browser says the vendor's widget is there;
-//   challenge      the browser delivered a proof;
-//   verification   the vendor accepted that proof when this server asked;
+//   sdk            the vendor's script runs in the browser;
+//   widget         'shown' once its control is on the page, 'closed' once a
+//                  frame of the vendor's is, which cannot be read and may
+//                  show an error; 'passed' only after it was completed;
+//   challenge      the widget says that it was completed;
+//   token          and handed over an answer of the right form;
+//   verification   the vendor accepted that answer when this server asked;
 //   complete       the receipt for all parts was accepted, once.
+// A failure takes back what was assumed before it, and ends the waiting.
 import { object, route, sessionBinding } from './context.js'
 import { parseCaptchaTypes } from '../../captcha/types.js'
 import { sendSmtpTest, smtpFailure, validateSmtpPatch, validRecipient } from '../../login/smtp.js'
 import { mailLanguage } from '../../login/mail-text.js'
-import { smtpFields } from '../schema.js'
+import { commercialFields, smtpFields } from '../schema.js'
 import { logFailure } from '../../failure-log.js'
 import { openSecurityStore } from '../store.js'
 import { validateSettings } from '../validation.js'
 
 const testMinutes = 30
+// Nothing happened for this long: the console says so instead of "waiting".
+const stalledMs = 120_000
+const fresh = local => ({ sdk: local ? 'local' : 'waiting', sdkCode: undefined, widget: 'waiting', widgetCode: undefined, challenge: 'waiting', challengeCode: undefined, token: 'waiting', tokenCode: undefined, verification: 'waiting', verificationCode: undefined })
+const local = part => !Object.hasOwn(commercialFields, part.provider)
+// Which stage a widget's error belongs to (codes: ui/captcha-errors.js).
+function failedStage(code) {
+  if (/(?:^|-)sdk-(?:unavailable|timeout)$|^tencent-(?:1001|region-reload)$/.test(code)) return 'sdk'
+  if (code === 'widget-no-answer') return 'token'
+  // Turnstile showed its challenge, and the visitor's browser did not pass.
+  return /^turnstile-sdk-(?:1106|300|600)/.test(code) ? 'challenge' : 'widget'
+}
+const stageNames = ['sdk', 'widget', 'challenge', 'token', 'verification']
 // Test messages: not faster than one in 15 seconds, and few enough in an
 // hour that the console is no way to send mail.
 const smtpSpacing = 15_000
@@ -97,6 +114,15 @@ export function mountTests(app, ctx) {
   function partOf(entry, key) {
     return entry.result.parts.find(part => part.key === key)
   }
+  // Not just "waiting" once it is known that the test cannot pass as it is,
+  // or when nobody does anything any more. Both end with the next attempt.
+  function outcome(result) {
+    if (result.complete !== 'waiting') return result.complete
+    const failed = result.parts.some(part => part.connectivityCode === 'credentials-rejected' || stageNames.some(name => part[name] === 'failed'))
+    if (failed) return 'failed'
+    const busy = result.parts.some(part => part.verification === 'checking')
+    return !busy && result.parts.length && Date.now() - result.changedAt > stalledMs ? 'stalled' : 'waiting'
+  }
   async function checkConnectivity(entry) {
     await Promise.all(entry.result.parts.map(async (part) => {
       const answer = await entry.engine.connectivity(part.provider)
@@ -108,7 +134,7 @@ export function mountTests(app, ctx) {
     pruneTests(Date.now())
     const entry = testResults.get(sessionBinding(req))
     if (!entry || (req.query.requestId !== undefined && entry.requestId !== req.query.requestId)) return err(res, 404, 'test-expired')
-    res.json({ requestId: entry.requestId, revision: entry.revision, active: tests.get(sessionBinding(req))?.requestId === entry.requestId, ...entry.result })
+    res.json({ requestId: entry.requestId, revision: entry.revision, active: tests.get(sessionBinding(req))?.requestId === entry.requestId, ...entry.result, complete: outcome(entry.result) })
   })
   // Tests run in a separate engine and cannot issue Electerm sessions.
   app.post(route + '/api/test/start', ...change, async (req, res) => {
@@ -140,7 +166,7 @@ export function mountTests(app, ctx) {
     try {
       engine = runtime.testEngine(effective)
     } catch (e) { return failed(res, e) }
-    const result = { startedAt: now, configuration: 'passed', parts: [], complete: 'waiting' }
+    const result = { startedAt: now, changedAt: now, configuration: 'passed', parts: [], complete: 'waiting' }
     const entry = { engine, result, revision: body.revision, requestId: body.requestId, expires: now + testMinutes * 60000, busy: true }
     tests.set(binding, entry)
     testResults.set(binding, entry)
@@ -153,7 +179,7 @@ export function mountTests(app, ctx) {
       const json = res.json.bind(res)
       res.json = (data) => {
         if (res.statusCode === 200) {
-          for (const part of data.challenges || [data]) result.parts.push({ key: part.answerKey || part.type, provider: part.type, connectivity: 'checking', widget: 'waiting', challenge: 'waiting', verification: 'waiting' })
+          for (const part of data.challenges || [data]) result.parts.push({ key: part.answerKey || part.type, provider: part.type, connectivity: 'checking', ...fresh(local({ provider: part.type })) })
         }
         return json(res.statusCode === 200 ? { ...data, revision: entry.revision } : data)
       }
@@ -188,24 +214,39 @@ export function mountTests(app, ctx) {
       if (!entry || entry.requestId !== body.requestId || entry.revision !== body.revision || !currentTest(binding, entry)) return err(res, 410, 'test-expired')
       if (body.action === 'report') {
         const part = partOf(entry, body.part)
-        if (!part || !['ready', 'failed'].includes(body.state) || (body.code !== undefined && !(typeof body.code === 'string' && /^[a-z0-9-]{1,40}$/.test(body.code)))) return err(res, 400, 'invalid-test-request')
-        const code = body.code || 'widget-error'
-        if (body.state === 'ready') Object.assign(part, { widget: 'passed', widgetCode: undefined })
-        else if (part.widget !== 'passed') Object.assign(part, { widget: 'failed', widgetCode: code })
-        // Shown, then failed before it delivered a proof. After a proof the
-        // failure is the verification's, which this server records itself.
-        else if (part.challenge === 'waiting') Object.assign(part, { challenge: 'failed', challengeCode: code })
+        if (!part || !['loaded', 'ready', 'failed'].includes(body.state) || (body.code !== undefined && !(typeof body.code === 'string' && /^[a-z0-9-]{1,40}$/.test(body.code))) || ![undefined, true].includes(body.closed)) return err(res, 400, 'invalid-test-request')
+        entry.result.changedAt = Date.now()
+        // After an answer the failure is the verification's, which this
+        // server records itself.
+        if (part.token === 'passed') return res.json({ ok: true })
+        if (part.sdk !== 'local' && body.state !== 'failed') Object.assign(part, { sdk: 'passed', sdkCode: undefined })
+        if (body.state === 'ready') Object.assign(part, { widget: local(part) ? 'passed' : body.closed ? 'closed' : 'shown', widgetCode: undefined })
+        if (body.state === 'failed') {
+          const code = body.code || 'widget-error'
+          const stage = failedStage(code)
+          const at = stageNames.indexOf(stage)
+          // Before it: what the failure proves. After it: not reached.
+          stageNames.forEach((name, i) => {
+            if (i > at) Object.assign(part, { [name]: 'waiting', [name + 'Code']: undefined })
+          })
+          if (part.sdk !== 'local' && stage !== 'sdk') part.sdk = 'passed'
+          if (stage === 'token') Object.assign(part, { widget: 'passed', challenge: 'passed' })
+          Object.assign(part, { [stage]: 'failed', [stage + 'Code']: code })
+        }
         return res.json({ ok: true })
       }
       if (body.action === 'retry') {
         const part = partOf(entry, body.retryPart)
-        if (part) Object.assign(part, { widget: 'waiting', widgetCode: undefined, challenge: 'waiting', challengeCode: undefined, verification: 'waiting', verificationCode: undefined })
+        if (part) Object.assign(part, fresh(local(part)))
+        entry.result.changedAt = Date.now()
         return await entry.engine.challenge(req, res, binding)
       }
       const part = body.action === 'verify' ? partOf(entry, body.part) : null
       // Refused before the vendor was asked: as if it had not been sent.
-      const before = part && { challenge: part.challenge, challengeCode: part.challengeCode, verification: part.verification, verificationCode: part.verificationCode }
-      if (part) Object.assign(part, { challenge: 'passed', challengeCode: undefined, verification: 'checking', verificationCode: undefined })
+      const before = part && Object.fromEntries(Object.keys(fresh()).map(name => [name, part[name]]))
+      entry.result.changedAt = Date.now()
+      // An answer is what a working widget gives after it was completed.
+      if (part) Object.assign(part, fresh(local(part)), local(part) ? {} : { sdk: 'passed' }, { widget: 'passed', challenge: 'passed', token: 'passed', verification: 'checking' })
       const result = body.action === 'verify'
         ? await entry.engine.verifyCaptchaPart(req, Date.now(), binding)
         : await entry.engine.verifyCaptcha(req, Date.now(), binding)
@@ -215,6 +256,7 @@ export function mountTests(app, ctx) {
         if (!currentTest(binding, entry)) return err(res, 410, 'test-expired')
         if (body.action === 'verify') {
           const { status, ...data } = result
+          entry.result.changedAt = Date.now()
           if (part && status === 200) part.verification = 'passed'
           else if (part && ![409, 429].includes(status)) Object.assign(part, { verification: 'failed', verificationCode: data.error || 'rejected' })
           else if (part) Object.assign(part, before)

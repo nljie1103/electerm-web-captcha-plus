@@ -15,6 +15,7 @@ test('the host starts, and signs in with other providers, while Tianai is still 
     const managedTianai = {
       configure() {},
       stop() {},
+      registered: async () => {},
       status: () => ({ environment: { state: 'supported' }, support: { state: 'supported' } }),
       state: () => 'starting',
       running: () => false,
@@ -54,7 +55,8 @@ test('settings requires host auth; CSRF, wrong password, bad keys and concurrent
   const page = await f.req('/captcha-settings/')
   assert.equal(page.status, 200)
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/)
-  assert.doesNotMatch(page.headers.get('content-security-policy'), /challenges\.cloudflare\.com/)
+  const sources = new Set(page.headers.get('content-security-policy').split(/[\s;]+/))
+  assert.deepEqual([...sources].filter(source => source.includes('.')), [], 'no other host is allowed on the settings page')
   // Vendor scripts run only in the test window, which cannot reach the
   // settings: no API but api/test/, no frame of this origin, no opener, no
   // popup.

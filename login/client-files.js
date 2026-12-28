@@ -15,8 +15,22 @@ const sha256 = (value, encoding) => createHash('sha256').update(value).digest(en
 
 // The Tianai document runs only its own two scripts, named by their hashes,
 // in an opaque origin without network access.
+// scripts/tianai-frame.js writes exactly these two marks around each; a script
+// the marks do not find has no hash and is refused by the browser.
+const [opening, closing] = ['<script>', '</script>']
+export function inlineScripts(html) {
+  const found = []
+  for (let at = html.indexOf(opening); at !== -1;) {
+    const from = at + opening.length
+    const to = html.indexOf(closing, from)
+    if (to === -1) throw new Error('The login page is not built correctly. Run npm run build in the extension directory.')
+    found.push(html.slice(from, to))
+    at = html.indexOf(opening, to + closing.length)
+  }
+  return found
+}
 function framePolicy(html) {
-  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(match => '\'sha256-' + sha256(match[1], 'base64') + '\'')
+  const scripts = inlineScripts(html).map(code => '\'sha256-' + sha256(code, 'base64') + '\'')
   return 'sandbox allow-scripts; default-src \'none\'; script-src ' + scripts.join(' ') + ' \'wasm-unsafe-eval\'; style-src \'unsafe-inline\'; img-src data: blob:; worker-src blob:; connect-src \'none\'; base-uri \'none\'; form-action \'none\'; frame-ancestors \'self\''
 }
 

@@ -197,6 +197,18 @@ def source(args, plan):
             'restart',
             unit + ' · ' + lang.t('停止一次，切换后启动', 'stopped once, started after the switch'),
         )
+        slow = systemd.slow_stop(unit, destination)
+        if slow:
+            plan.note(
+                'restart',
+                lang.t(
+                    f'这一次停止可能需要约 {slow} 秒：正在运行的 Electerm Web 收到停止信号后不会自行退出（上游行为），'
+                    '需要等到该单元的停止时限；从 v0.16.0 起由 CAPTCHA Plus 在工作完成后结束服务，以后通常只需数秒',
+                    f'this one stop can take about {slow} s: the Electerm Web now running does not exit when asked to '
+                    "stop (upstream), so the unit's own limit passes first; from v0.16.0 on CAPTCHA Plus ends the "
+                    'service when its work is finished, which usually takes seconds',
+                ),
+            )
     plan.note('safety', SAFETY)
     return host, destination, installed
 
@@ -341,6 +353,13 @@ def docker(args, plan):
         )
         return path, name, installed
     common.require(args.action != 'upgrade' or installed, 'Install first.')
+    common.require(
+        registered != 'edited',
+        'The CAPTCHA Plus mounts in ' + str(path) + ' were edited; restore or remove them first',
+    )
+    if registered == 'absent' and not alone:
+        compose_registration.writable(path)
+        compose_registration.supported(path, name, home, os.geteuid() == 0)
     version = target_version(args)
     common.require(
         not (predates_persistence(version) and registered != 'absent'),

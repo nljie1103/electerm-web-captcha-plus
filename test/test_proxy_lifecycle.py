@@ -10,6 +10,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, call, patch
@@ -20,7 +21,7 @@ import job_errors
 import provision_updater
 import proxy_config
 from manager import common, host_env, systemd
-from proxy_repair import env_file, nginx_route, root_helper, sudo_rule, web_job
+from proxy_repair import env_file, nginx_route, root_helper, sudo_rule, verification, web_job
 
 
 def parse(text):
@@ -412,8 +413,77 @@ class AgentRecoveryTests(Workspace):
         status = json.loads((queue / 'status.json').read_text())
         self.assertEqual(status['notRepaired'], [['a.example', 'nginx-route-unsupported']])
         many = {'refused': [(f'{n}.example', 'nginx-route-missing') for n in range(20)]}
-        self.assertEqual(len(self.agent.not_repaired(many)), 8)
+        self.assertEqual(len(self.agent.not_repaired(many)), 16)
         self.assertEqual(self.agent.not_repaired(None), [])
+
+    def test_a_finished_repair_says_when_it_ended_and_whether_the_proof_holds(self):
+        queue = self.settings / 'online-update'
+        queue.mkdir(mode=0o700)
+        request = queue / 'request.json'
+        request.write_text(json.dumps({'id': 'a' * 36, 'action': 'repair-ip'}))
+        request.chmod(0o600)
+        host = Path(self.command[self.command.index('--host') + 1])
+        host.mkdir(exist_ok=True)
+        trust = {
+            'PLUS_LOGIN_IP_SOURCE': 'trusted-proxy',
+            'PLUS_TRUSTED_PROXY_IPS': '192.0.2.1',
+            'PLUS_TRUSTED_PROXY_TOKEN': 'a' * 64,
+        }
+        (host / '.env').write_text(''.join(f'{k}={v}\n' for k, v in trust.items()))
+        outcome = {'verified': ['a.example'], 'refused': [], 'targets': {}}
+        looks = []
+
+        def ask(domain, target):
+            looks.append(domain)
+            return answers[domain]
+
+        answers = {'a.example': 'holds'}
+
+        def repair(settings, *_):
+            verification.save(settings, trust, outcome, 'web')
+            return outcome
+
+        started = int(time.time() * 1000)
+        with patch.object(self.agent, 'repair_details', return_value={}), patch.object(
+            verification, 'ask', ask
+        ):
+            self.agent.process_request(
+                queue,
+                self.settings,
+                self.base,
+                self.command,
+                repair=repair,
+                repair_domain='a.example',
+            )
+            status = json.loads((queue / 'status.json').read_text())
+            self.assertGreaterEqual(status['finishedAt'], started)
+            self.assertEqual(status['proof']['domains'], [['a.example', 'holds']])
+            self.assertNotIn('a' * 64, json.dumps(status))
+            # Not asked again at once: every heartbeat reads this.
+            answers['a.example'] = 'lost'
+            self.agent.source_proof(self.settings, self.command)
+            self.assertEqual(looks, ['a.example'])
+            # The proxy configuration was restored: known at once.
+            (host / '.env').write_text('')
+            self.assertEqual(self.agent.source_proof(self.settings, self.command), {'proof': None})
+            (host / '.env').unlink()
+            self.assertEqual(self.agent.source_proof(self.settings, self.command), {})
+
+    def test_the_status_always_fits_what_the_console_reads(self):
+        names = [('n' * 60 + '.') * 3 + f'{n}.example' for n in range(16)]
+        status = {
+            'state': 'succeeded',
+            'repairDomain': names[0],
+            'repairDomains': names,
+            'proof': {'at': 1, 'domains': [[n, 'unknown'] for n in names], 'refused': []},
+            'notRepaired': [[n, 'nginx-route-unsupported'] for n in names],
+        }
+        text = self.agent.status_text(status)
+        self.assertLessEqual(len(text), self.agent.STATUS_BYTES)
+        shown = json.loads(text)
+        self.assertEqual(shown, status, 'all sixteen, whatever the length of their names')
+        small = {'state': 'idle', 'proof': None}
+        self.assertEqual(json.loads(self.agent.status_text(small)), small)
 
     def test_the_console_learns_every_domain_and_the_condition_of_the_helper(self):
         plan = {

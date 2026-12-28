@@ -17,6 +17,7 @@ main_secret=$(random) second_secret=$(random)
 admin() { "$@"; } # this host is administered as root
 port() { [ "$1" = main ] && echo "$main_port" || echo "$second_port"; }
 file_of() { [ "$1" = main ] && echo "$compose" || echo "$record"; }
+file_of_deployment() { file_of main; }
 container() { if [ "$1" = main ]; then docker compose -f "$compose" -p "$project" ps -q electerm-web; else echo "$project-second"; fi; }
 cleanup() {
   systemctl list-units --all --plain --no-legend 'captcha-plus-agent-*' 2>/dev/null | awk '{print $1}' | xargs -r systemctl disable --now >/dev/null 2>&1 || true
@@ -55,9 +56,10 @@ YAML
   serving neighbour
 }
 serving() { wait_status 200 "http://127.0.0.1:$(port "$1")/" 180 >/dev/null; }
+asked() { bash /src/install.sh docker "$2" --compose-file "$(file_of "$1")" --yes >"$HOME/manage.log" 2>&1; }
 manage() {
   local which=$1 action=$2
-  bash /src/install.sh docker "$action" --compose-file "$(file_of "$which")" --yes >"$HOME/manage.log" 2>&1 || { cat "$HOME/manage.log"; host_log; fail "$which: $action failed"; }
+  asked "$which" "$action" || { cat "$HOME/manage.log"; host_log; fail "$which: $action failed"; }
   serving "$which"
   pass "$which: $action"
 }
@@ -70,6 +72,9 @@ require_altcha() {
 status_json() { module "$1" "const q=(await import('/opt/electerm-captcha-plus/settings/update-queue.js')).createUpdateQueue('/home/electerm/data/captcha-plus');console.log(JSON.stringify(q.status()))"; }
 # While the container restarts there is no answer, whatever Docker prints.
 field() { { status_json "$1" 2>/dev/null || true; } | node -e "let t='';process.stdin.on('data',d=>t+=d).on('end',()=>{let v;try{v=process.argv[1].split('.').reduce((o,k)=>o?.[k],JSON.parse(t))}catch{};console.log(String(v??''))})" "$2"; }
+# Docker stops a container itself; outage() measures how long that takes.
+ordinary() { :; }
+stopped_cleanly() { :; }
 identity() { docker inspect --format '{{.Id}} {{.State.StartedAt}}' "$(container "$1")"; }
 trust() { { cat "$(dirname "$(file_of "$1")")"/.captcha-plus-electerm-web/host/proxy-trust.env 2>/dev/null || true; } | sha256sum; }
 named_in_plan() {

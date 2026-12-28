@@ -8,11 +8,12 @@ import { existsSync } from 'node:fs'
 import { findJava, jar } from './runtime/java.js'
 import { createManagedTianai } from './runtime/managed-tianai.js'
 import { currentEnvironment, environmentBlock } from './runtime/environment.js'
+import { installGracefulStop } from './runtime/graceful-stop.js'
 import { resolve } from 'node:path'
 import { createLoginGuard, loginGuardPolicy } from './settings/login-guard.js'
 import { addressKind } from './settings/address-kind.js'
 import { createIpSource, createIpWhitelist } from './settings/ip-whitelist.js'
-import { createHealthMonitor, createOverloadDetector, healthPolicy } from './captcha/health.js'
+import { createHealthMonitor, createOverloadDetector, healthEventProviders, healthPolicy } from './captcha/health.js'
 import { healthProviders } from './captcha/health-probes.js'
 import { createHostnameLog } from './captcha/hostnames.js'
 import { createTianai } from './captcha/tianai.js'
@@ -29,7 +30,6 @@ const cookie = 'electerm_captcha_extension'
 // a client cannot pick its own per-session counters. Anything else counts
 // as no session; the browser is then issued a fresh one.
 const cookieValue = req => (req.headers.cookie || '').split(';').map(x => x.trim()).find(x => x.startsWith(cookie + '='))?.slice(cookie.length + 1)
-const healthAuditProviders = new Set(['tianai', 'image', 'slider', 'altcha', 'turnstile', 'hcaptcha', 'recaptcha', 'tencent', 'geetest', 'renderer:native', 'renderer:js'])
 // The managed runtime's settings for a policy (settings/schema.js defaults).
 function tianaiRuntimeSettings(env) {
   const minutes = Number.parseInt(env.TIANAI_IDLE_MINUTES || '15', 10)
@@ -85,7 +85,7 @@ export function createExtension(env = process.env, options) {
     policy: () => healthPolicy(current.env),
     providers: () => healthProviders(current.env, { tianai: local || (options.tianaiProvider?.probe ? options.tianaiProvider : null) || externalTianai(current.env), failover: healthPolicy(current.env).failover, request: options.vendorRequest }),
     audit: (event, detail) => {
-      if (!healthAuditProviders.has(detail?.provider)) return
+      if (!healthEventProviders.includes(detail?.provider)) return
       try {
         audit(event + ':' + detail.provider)
       } catch (e) { logFailure('settings', 'audit-write-failed', e) }
@@ -108,6 +108,7 @@ export function createExtension(env = process.env, options) {
   // a burst of attempts no longer stalls every connection once per attempt.
   // An unknown event is refused at once, as before.
   let auditQueue = []
+  let auditsLost = 0
   const flushAudit = () => {
     const entries = auditQueue
     auditQueue = []
@@ -116,7 +117,10 @@ export function createExtension(env = process.env, options) {
       try {
         store.recordAudits(entries, store.read().revision)
       } finally { store.close() }
-    } catch (e) { logFailure('settings', 'audit-write-failed', e) }
+    } catch (e) {
+      auditsLost += entries.length
+      logFailure('settings', 'audit-write-failed', e)
+    }
   }
   const audit = (event) => {
     if (managed.revision === null) return
@@ -163,11 +167,13 @@ export function createExtension(env = process.env, options) {
   clientFiles()
   local?.configure(tianaiRuntimeSettings(current.env))
   health.start()
+  // The same figures for the console and, through a file, for the host terminal
+  // (`electerm-captcha limits`): the engine's own and the sign-in guard's.
+  const limitView = () => ({ ...protection.snapshot(), bans: guard.overview() })
   // Read by the host terminal: numbers and fixed state names (limits/status-file.js).
   if (managedMode) {
     startLimitStatus(bootstrap.CAPTCHA_SETTINGS_DIR, () => ({
-      ...protection.snapshot(),
-      bans: guard.overview(),
+      ...limitView(),
       providers: Object.fromEntries(Object.entries(health.snapshot()).map(([id, s]) => [id, { state: s.state, lastOk: s.lastOk, lastFailure: s.lastFailure }])),
       tianai: local ? { state: local.state() } : { state: 'external' }
     }))
@@ -190,6 +196,8 @@ export function createExtension(env = process.env, options) {
     ready: async (effective, before) => {
       const has = env => (env?.CAPTCHA_TYPE || '').split(',').includes('tianai')
       if (!local || !has(effective)) return
+      // A container the host has not recorded yet is not "not supported".
+      await local.registered()
       if (environmentBlock(local.status().environment)) {
         if (before && has(before)) return
         throw Object.assign(new Error('tianai not supported here'), { code: 'tianai-not-supported-here' })
@@ -197,6 +205,8 @@ export function createExtension(env = process.env, options) {
       await local.ensure()
     },
     proxyProbe: req => ipSource.mode === 'trusted-proxy' && ipSource.diagnose(req).authenticatedProxy && ipSource.resolve(req) === '127.0.0.2',
+    // Whether this process trusts a proxy at all: not after a repair was undone.
+    proxyTrusted: () => ipSource.mode === 'trusted-proxy',
     ipStatus: (req) => {
       const currentIp = ipSource.resolve(req)
       return { source: ipSource.mode, ...ipSource.diagnose(req), currentIp, kind: addressKind(currentIp), matched: !!current.whitelist.matches(req) }
@@ -213,7 +223,7 @@ export function createExtension(env = process.env, options) {
       return { mode: 'embedded', available: !['protected_environment', 'unknown'].includes(status.support.state) && javaAvailable(), running: local.running(), ...status }
     },
     health: () => ({ policy: healthPolicy(current.env), providers: health.snapshot(), tianai: local ? local.status() : null }),
-    limits: () => protection.snapshot(),
+    limits: limitView,
     // Whether the console asks for the password once per session. Only an
     // explicit '0' in the active policy turns it off.
     consolePassword: () => current.env.ENABLE_CONSOLE_PASSWORD !== '0',
@@ -331,6 +341,17 @@ export function createExtension(env = process.env, options) {
         }
       : {}),
     async appExtend(app, requireSession) {
+      // Entries lost from the signal on, be it by the write that is queued
+      // with them, make the stop an unclean one.
+      let known = null
+      installGracefulStop(() => {
+        known ??= auditsLost
+        if (auditQueue.length) flushAudit()
+        if (auditsLost === known) return
+        known = auditsLost
+        throw Object.assign(new Error('Audit entries were not written'), { code: 'audit-write-failed' })
+      })
+      installGracefulStop(() => local?.stop())
       // Tianai starts beside the host, never before it: a slow or failing
       // Java must not delay sign-in with the other providers or the console.
       // Logins that need it wait for this start or fail closed, and the

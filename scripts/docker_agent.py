@@ -135,7 +135,7 @@ class Queue:
                 or s.st_uid != self.uid
                 or s.st_nlink != 1
                 or s.st_mode & 0o077
-                or s.st_size > 4096
+                or s.st_size > update_agent.STATUS_BYTES
             ):
                 raise ValueError('Invalid request file')
             # Reopen exactly the inode just checked.
@@ -143,7 +143,7 @@ class Queue:
         finally:
             os.close(path)
         with os.fdopen(fd, 'rb') as f:
-            return json.loads(f.read(4097))
+            return json.loads(f.read(update_agent.STATUS_BYTES + 1))
 
     def write(self, name, data):
         temp = '.agent-' + secrets.token_hex(8)
@@ -153,7 +153,7 @@ class Queue:
         try:
             with os.fdopen(fd, 'w') as f:
                 os.fchown(f.fileno(), self.uid, self.gid)
-                json.dump(data, f)
+                f.write(update_agent.status_text(data))
             os.replace(temp, name, src_dir_fd=self.fd, dst_dir_fd=self.fd)
         finally:
             with contextlib.suppress(FileNotFoundError):
@@ -341,8 +341,30 @@ def repair_details(grant):
     return out
 
 
+def proof_details(home):
+    """Whether the repaired sites still carry the proof (update-agent.py)."""
+    try:
+        text = docker_host.read_host_file(docker_host.trust_file(home))
+        trust = docker_host.parse_trust(text) if text else {}
+        return update_agent.proof_details(docker_host.agent_dir(home), trust)
+    except Exception:
+        return {}
+
+
 def status_payload(
-    state, tag, phase, error, operation, code, grant, caps, notice, failed_domain=None, refused=()
+    state,
+    tag,
+    phase,
+    error,
+    operation,
+    code,
+    grant,
+    caps,
+    notice,
+    failed_domain=None,
+    refused=(),
+    finished=None,
+    proof=None,
 ):
     return {
         'state': state,
@@ -362,6 +384,8 @@ def status_payload(
         },
         'failedDomain': failed_domain,
         'notRepaired': list(refused),
+        'finishedAt': finished,
+        **(proof or {}),
         **repair_details(grant),
     }
 
@@ -934,6 +958,7 @@ def main(argv=None):
         'notice': None,
         'domain': None,
         'refused': [],
+        'finished': None,
     }
     with contextlib.suppress(OSError, ValueError, TypeError):
         previous = queue.read('status.json')
@@ -947,6 +972,7 @@ def main(argv=None):
                 code=previous.get('errorCode'),
                 domain=previous.get('failedDomain'),
                 refused=previous.get('notRepaired') or [],
+                finished=previous.get('finishedAt'),
             )
     from proxy_repair import docker_job
 
@@ -970,6 +996,7 @@ def main(argv=None):
             code=code,
             domain=None,
             refused=[],
+            finished=update_agent.finished_now(),
         )
         queue.unlink('request.json')
         queue.unlink('active.json')
@@ -977,7 +1004,16 @@ def main(argv=None):
     watcher = StartWatcher(dep.filters())
 
     def publish(
-        state, tag, phase, operation, error=None, code=None, notice=None, domain=None, refused=()
+        state,
+        tag,
+        phase,
+        operation,
+        error=None,
+        code=None,
+        notice=None,
+        domain=None,
+        refused=(),
+        finished=None,
     ):
         caps = docker_host.capabilities(dep.home)
         queue.write(
@@ -994,6 +1030,8 @@ def main(argv=None):
                 notice,
                 domain,
                 refused,
+                finished,
+                None if state == 'running' else proof_details(dep.home),
             ),
         )
 
@@ -1010,6 +1048,7 @@ def main(argv=None):
             last['notice'],
             last['domain'],
             last['refused'],
+            last['finished'],
         )
         result = process(queue, dep, release, publish, caps)
         if result:
@@ -1024,8 +1063,11 @@ def main(argv=None):
                 notice=None,
                 domain=domain,
                 refused=refused,
+                finished=update_agent.finished_now(),
             )
-            publish(state, tag, phase, operation, error, code, None, domain, refused)
+            publish(
+                state, tag, phase, operation, error, code, None, domain, refused, last['finished']
+            )
             queue.unlink('active.json')
             if state == 'succeeded' and operation == 'update':
                 # Load the agent shipped with the newly installed release.

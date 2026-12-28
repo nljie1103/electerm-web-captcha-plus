@@ -41,8 +41,26 @@ if (!hash) {
 }
 const ext = platform === 'windows' ? 'zip' : 'tar.gz'
 const name = 'OpenJDK21U-jre_' + arch + '_' + platform + '_hotspot_21.0.13.1_2.' + ext
-await mkdir(runtimeDir, { recursive: true, mode: 0o700 })
-const temp = await mkdtemp(join(runtimeDir, 'install-'))
+// Why nothing can be written here, in words and as an exit status for the
+// installer (sysexits: cannot create, no permission, I/O). No mode or owner
+// is changed to get around it.
+const refused = {
+  EROFS: [73, 'Tianai: this directory is on read-only storage, so Java cannot be installed; make it writable, or move the deployment to writable storage', '天爱：此目录位于只读存储上，无法安装 Java；请改为可写，或将部署移到可写的存储'],
+  EACCES: [77, 'Tianai: this directory belongs to another user, so Java cannot be installed; run the installer as the user who owns the deployment', '天爱：此目录属于其他用户，无法安装 Java；请以部署的所属用户运行安装器'],
+  ENOSPC: [74, 'Tianai: no space is left for the Java runtime (about 200 MB)', '天爱：磁盘空间不足，无法安装 Java 运行时（约需 200 MB）']
+}
+refused.EPERM = refused.EACCES
+const stop = (error) => {
+  if (!Object.hasOwn(refused, error?.code)) throw error
+  const [status, en, zh] = refused[error.code]
+  say(en, zh)
+  process.exit(status)
+}
+let temp
+try {
+  await mkdir(runtimeDir, { recursive: true, mode: 0o700 })
+  temp = await mkdtemp(join(runtimeDir, 'install-'))
+} catch (error) { stop(error) }
 try {
   const archive = join(temp, name)
   const response = await fetch('https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/' + name, { signal: AbortSignal.timeout(180000) })
@@ -90,4 +108,7 @@ try {
     throw error
   }
   say('Tianai: verified private Java runtime installed', '天爱：已校验并安装私有 Java 运行时')
+} catch (error) {
+  if (error?.code === 'ENOSPC') await rm(temp, { recursive: true, force: true })
+  stop(error)
 } finally { await rm(temp, { recursive: true, force: true }) }

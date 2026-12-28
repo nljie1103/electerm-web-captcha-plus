@@ -52,6 +52,11 @@ def private_dir(path):
         raise ValueError('Private directory owned by agent user required')
 
 
+# settings/update-queue.js reads no more than this: room for the 16 domains a
+# repair can have, whatever the length of their names.
+STATUS_BYTES = 16384
+
+
 def read_private(path):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as f:
@@ -61,10 +66,20 @@ def read_private(path):
             or s.st_uid != os.getuid()
             or s.st_nlink != 1
             or s.st_mode & 0o077
-            or s.st_size > 4096
+            or s.st_size > STATUS_BYTES
         ):
             raise ValueError('Invalid request file')
-        return json.loads(f.read(4097))
+        return json.loads(f.read(STATUS_BYTES + 1))
+
+
+def status_text(status):
+    """The status as JSON within STATUS_BYTES: with very many or long domain
+    names the state of each site gives way first, then the list of names."""
+    for left_out in ((), ('proof',), ('proof', 'repairDomains')):
+        text = json.dumps({k: v for k, v in status.items() if k not in left_out})
+        if len(text.encode()) <= STATUS_BYTES:
+            break
+    return text
 
 
 def write_status(
@@ -79,24 +94,24 @@ def write_status(
     notice=None,
     extra=None,
 ):
+    text = status_text(
+        {
+            'state': state,
+            'tag': tag,
+            'updatedAt': int(time.time() * 1000),
+            'phase': phase,
+            'error': error,
+            'errorCode': error_code,
+            'operation': operation,
+            'repairDomain': repair_domain,
+            'notice': notice,
+            **(extra or {}),
+        }
+    )
     fd, name = tempfile.mkstemp(prefix='.status-', dir=queue)
     try:
         with os.fdopen(fd, 'w') as f:
-            json.dump(
-                {
-                    'state': state,
-                    'tag': tag,
-                    'updatedAt': int(time.time() * 1000),
-                    'phase': phase,
-                    'error': error,
-                    'errorCode': error_code,
-                    'operation': operation,
-                    'repairDomain': repair_domain,
-                    'notice': notice,
-                    **(extra or {}),
-                },
-                f,
-            )
+            f.write(text)
         os.replace(name, queue / 'status.json')
     finally:
         with contextlib.suppress(FileNotFoundError):
@@ -107,7 +122,7 @@ def not_repaired(result):
     """[[domain, code]] a finished repair left as they were, for the status file,
     which the console reads up to a fixed size."""
     refused = result.get('refused', ()) if isinstance(result, dict) else ()
-    return [list(item) for item in refused][:8]
+    return [list(item) for item in refused][:16]
 
 
 def latest_stable():
@@ -402,6 +417,50 @@ def repair_details(settings, command):
         return {}
 
 
+# How long one look at the repaired sites counts (proof_details): shorter
+# while something is wrong, so that its end is seen soon.
+PROOF_TTL_OK = 180
+PROOF_TTL_OTHER = 60
+_proof_cache = {}
+
+
+def proof_details(directory, trust):
+    """{'proof'}: whether the repaired sites still carry the private proof, or
+    None when no repair is in force; for the console, which shows a finished
+    repair as something of the past. {} when this cannot be told."""
+    try:
+        from proxy_repair import verification
+
+        record = verification.load(directory)
+        key = json.dumps([verification.digest(trust), record], sort_keys=True)
+        at = time.monotonic()
+        previous = _proof_cache.get('last')
+        if previous and previous[0] == key and at < previous[1]:
+            return {'proof': previous[2]}
+        proof = verification.report(trust, record)
+        good = not proof or all(answer == 'holds' for _, answer in proof['domains'])
+        _proof_cache['last'] = (key, at + (PROOF_TTL_OK if good else PROOF_TTL_OTHER), proof)
+        return {'proof': proof}
+    except Exception:
+        return {}
+
+
+def source_proof(settings, command):
+    if command[:2] != ['source', 'upgrade']:
+        return {}
+    try:
+        from proxy_repair import env_file
+
+        host = Path(command[command.index('--host') + 1])
+        return proof_details(settings, env_file.parse_env((host / '.env').read_text()))
+    except Exception:
+        return {}
+
+
+def finished_now():
+    return int(time.time() * 1000)
+
+
 def job_log(operation, step, detail=''):
     """One journal line per job boundary; the log viewer (manager/logs.py)
     separates online updates from repairs by them. No paths or values."""
@@ -590,7 +649,13 @@ def process_request(
         operation,
         repair_domain,
         code,
-        extra={**details, 'failedDomain': failed_domain, 'notRepaired': refused},
+        extra={
+            **details,
+            **(source_proof(settings, command) if operation == 'repair-ip' else {}),
+            'failedDomain': failed_domain,
+            'notRepaired': refused,
+            'finishedAt': finished_now(),
+        },
     )
     if operation:
         job_log(operation, 'end', state)
@@ -632,12 +697,13 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         state, tag = 'idle', None
         phase, error, operation, code = None, None, None, None
-        failed_domain, refused = None, []
+        failed_domain, refused, finished = None, [], None
         try:
             last = read_private(queue / 'status.json')
             if last.get('state') in ('succeeded', 'failed'):
                 state, tag = last['state'], last.get('tag')
                 failed_domain, refused = last.get('failedDomain'), last.get('notRepaired') or []
+                finished = last.get('finishedAt')
                 phase, error, operation, code = (
                     last.get('phase'),
                     last.get('error'),
@@ -667,7 +733,7 @@ def main():
             else:
                 state, error, code = 'failed', 'interrupted', 'interrupted'
             operation = interrupted
-            failed_domain, refused = None, []
+            failed_domain, refused, finished = None, [], finished_now()
             tag = None
             phase = None
             (queue / 'request.json').unlink(missing_ok=True)
@@ -687,8 +753,10 @@ def main():
                 {
                     **repair_details(settings, command),
                     **capabilities(not args.no_update, domain),
+                    **source_proof(settings, command),
                     'failedDomain': failed_domain,
                     'notRepaired': refused,
+                    'finishedAt': finished,
                 },
             )
             result = process_request(
@@ -710,6 +778,7 @@ def main():
                 )
                 failed_domain = last.get('failedDomain')
                 refused = last.get('notRepaired') or []
+                finished = last.get('finishedAt')
                 notice = None
                 _repair_probe_cache.clear()
                 if state == 'succeeded' and operation == 'update':

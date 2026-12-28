@@ -7,7 +7,7 @@
 面向自托管 Electerm Web 的部署管理员，
 在保留官方终端与登录界面的同时，按需增加验证码、二次验证和访问防护。
 
-[![Version](https://img.shields.io/badge/version-v0.15.1-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.15.1)
+[![Version](https://img.shields.io/badge/version-v0.16.0-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.16.0)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -77,7 +77,7 @@
 确认信任本项目的 [安装脚本](bootstrap.sh) 后，在服务器终端复制以下一条命令（需要 curl）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.15.1/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.0/bootstrap.sh | bash
 ```
 
 自动下载固定版本并进入管理菜单：先只读检测常见宿主路径、官方 Compose 项目与容器（唯一匹配时直接选中），显示部署、版本、服务、组件与授权状态。每次更改都先显示一份完整计划，**只确认一次**；确认前不做任何更改：
@@ -206,7 +206,7 @@ npm ci --prefix tools/lint && npm run lint
 
 ## 🗺️ 路线图
 
-统一限流与资源保护已在 v0.12.0 发布，见[限流与资源保护](docs/rate-limiting.zh-CN.md)；v0.13.0 是一次质量版本，修复了登录路径上的安全与性能问题并清理了仓库；v0.14.0 加快了验证码加载，并在安装与更新前校验发布签名，见[性能说明](docs/performance.zh-CN.md)与[发布签名](docs/install.zh-CN.md#发布签名)；v0.14.1 修复了反向代理真实 IP 识别、支持 `docker run` 容器，并明确了商业验证码的[登录域名规则](docs/providers.zh-CN.md#登录域名与多域名)；v0.14.2 重整了管理菜单，使在线更新与 Nginx 修复授权相互独立，并增加了完整的备份、恢复与卸载；v0.15.0 让每项验证码独立计时与重试，修复了控制台中的商业验证码测试，并以每个会话一次的密码验证取代每次修改时的重复输入。后续计划见[路线图](docs/roadmap.zh-CN.md)。
+统一限流与资源保护已在 v0.12.0 发布，见[限流与资源保护](docs/rate-limiting.zh-CN.md)；v0.13.0 是一次质量版本，修复了登录路径上的安全与性能问题并清理了仓库；v0.14.0 加快了验证码加载，并在安装与更新前校验发布签名，见[性能说明](docs/performance.zh-CN.md)与[发布签名](docs/install.zh-CN.md#发布签名)；v0.14.1 修复了反向代理真实 IP 识别、支持 `docker run` 容器，并明确了商业验证码的[登录域名规则](docs/providers.zh-CN.md#登录域名与多域名)；v0.14.2 重整了管理菜单，使在线更新与 Nginx 修复授权相互独立，并增加了完整的备份、恢复与卸载；v0.15.0 让每项验证码独立计时与重试，修复了控制台中的商业验证码测试，并以每个会话一次的密码验证取代每次修改时的重复输入；v0.15.1 完善了源码与 Docker 部署在面板主机上的 Nginx 一键修复；v0.16.0 让修复过程与结果在重启和重新登录之后仍然清楚可见，准确说明商业验证码的失败原因，并可在宿主机[更换不可用的登录验证码](docs/install.zh-CN.md#没有可用的登录验证码)。后续计划见[路线图](docs/roadmap.zh-CN.md)。
 
 ---
 

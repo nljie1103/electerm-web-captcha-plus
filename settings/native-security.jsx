@@ -22,8 +22,10 @@ import DeploymentSection from './console/sections/deployment.jsx'
 import NetworkSection from './console/sections/network.jsx'
 import SecondFactorSection from './console/sections/second-factor.jsx'
 import { Glyph, sections, Overview } from './console-ui.jsx'
+import { useHostJob } from './host-job.js'
 import { authorizeRepairCommand } from './repair-command.js'
 import { policyChanges, weakening } from './policy-changes.js'
+import { RepairNotice } from './repair-result.jsx'
 import { smtpFields } from './schema.js'
 import { totpEnrollment } from './totp-label.js'
 import UpdatePanel from './update-panel.jsx'
@@ -31,7 +33,10 @@ import UpdatePanel from './update-panel.jsx'
 export default function SecuritySettings({ lang }) {
   // null until the server has said what this session may do.
   const [access, setAccess] = useState(null)
-  const [ended, setEnded] = useState(false)
+  // null, or why the session ended: 'session', or the host task it ended for.
+  const [ended, setEnded] = useState(null)
+  const hostTask = useRef(() => null)
+  const endSession = () => setEnded(previous => previous || hostTask.current() || 'session')
   // The password dialog's answer, while it is open.
   const [asking, setAsking] = useState(null)
   const [data, setData] = useState(null)
@@ -59,7 +64,7 @@ export default function SecuritySettings({ lang }) {
   const [message, setMessage] = useState(null)
   const pending = useRef(false)
   const call = useMemo(() => createClient({
-    onSessionEnd: () => setEnded(true),
+    onSessionEnd: endSession,
     onGate: () => setAccess({ passwordRequired: true, passwordVerified: false }),
     askPassword: () => new Promise(resolve => setAsking(() => resolve))
   }), [])
@@ -67,6 +72,8 @@ export default function SecuritySettings({ lang }) {
     asking?.(verified)
     setAsking(null)
   }
+  const hostJob = useHostJob({ call, open: !!data && !ended, watching: ['network', 'update'].includes(activeSection) })
+  hostTask.current = hostJob.restarting
   const revealEpoch = useRef(0)
   const hideRevealed = () => {
     revealEpoch.current += 1
@@ -668,6 +675,7 @@ export default function SecuritySettings({ lang }) {
     enrollmentUri,
     generateRecovery,
     hideRevealed,
+    hostJob,
     invalidTianai,
     ipSourceReady,
     lang,
@@ -716,12 +724,12 @@ export default function SecuritySettings({ lang }) {
     write,
     writeGroup
   }
-  if (ended) return <SessionEnded t={t} home={location.pathname.replace(/\/captcha-settings\/.*$/, '') + '/'} />
+  if (ended) return <SessionEnded t={t} cause={ended === 'session' ? null : ended} dirty={dirty} home={location.pathname.replace(/\/captcha-settings\/.*$/, '') + '/'} />
   if (access?.passwordRequired && !access.passwordVerified) {
     return (
       <ConsoleGate
         t={t}
-        onSessionEnd={() => setEnded(true)}
+        onSessionEnd={endSession}
         onVerified={(next) => {
           setAccess(next)
           run(load)
@@ -736,7 +744,7 @@ export default function SecuritySettings({ lang }) {
         <PasswordDialog
           t={t}
           open={!!asking}
-          onSessionEnd={() => setEnded(true)}
+          onSessionEnd={endSession}
           onVerified={(next) => {
             setAccess(next)
             answer(true)
@@ -775,11 +783,13 @@ export default function SecuritySettings({ lang }) {
             {busy && !data && <div className="console-loading" role="status"><Spin /> {t('Loading security settings…', '正在加载安全设置…')}</div>}
             {data && (
               <>
+                {activeSection !== 'network' && <RepairNotice job={hostJob} host={data.host} lang={lang} onOpen={() => navigate('network')} />}
                 {activeSection === 'update' && (
                   <UpdatePanel
                     lang={lang}
                     disabled={busy || dirty}
                     call={call}
+                    job={hostJob}
                     onAccepted={hideRevealed}
                   />
                 )}

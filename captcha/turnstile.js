@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { isIP } from 'node:net'
-import { probeError, probeHttp, probeSignal } from './errors.js'
+import { RATE_LIMITED, probeError, probeHttp, probeSignal, siteverifyAnswer } from './errors.js'
 import { validHostnames } from './hostnames.js'
 import { vendorRequest } from './vendor-http.js'
 
@@ -32,8 +32,9 @@ export function createTurnstile(env, request = vendorRequest) {
         })
         const http = probeHttp(response)
         if (http) return http
-        if (!response.ok) return { result: 'inconclusive', code: 'http-' + response.status }
-        const errors = (await response.json())?.['error-codes'] || []
+        const answer = await siteverifyAnswer(response)
+        if (!answer) return { result: 'inconclusive', code: response.ok ? 'unexpected-answer' : 'http-' + response.status }
+        const errors = answer['error-codes'] || []
         if (errors.includes('invalid-input-secret') || errors.includes('missing-input-secret')) return { result: 'config', code: 'secret' }
         if (errors.includes('internal-error')) return { result: 'unavailable', code: 'internal-error' }
         return errors.includes('invalid-input-response') ? { result: 'ok' } : { result: 'inconclusive', code: 'unexpected-answer' }
@@ -64,8 +65,9 @@ export function createTurnstile(env, request = vendorRequest) {
           idempotent: true,
           signal: AbortSignal.timeout(8000)
         })
-        if (!response.ok) return reject('turnstile-service-unavailable', 'siteverify-http')
-        const result = await response.json()
+        if (response.status === 429) return reject(RATE_LIMITED, 'siteverify-rate-limited')
+        const result = await siteverifyAnswer(response)
+        if (!result && !response.ok) return reject('turnstile-service-unavailable', 'siteverify-http')
         if (result?.success !== true) {
           const errors = Array.isArray(result?.['error-codes']) ? result['error-codes'] : []
           if (errors.includes('timeout-or-duplicate')) return reject('turnstile-expired', 'timeout-or-duplicate')

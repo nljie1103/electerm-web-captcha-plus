@@ -5,7 +5,9 @@ service is recreated (the panel's rebuild or image update button, `docker
 compose up`, a host restart) brings CAPTCHA Plus back. The installer adds
 four long-syntax bind mounts to the service's `volumes:` between two marker
 comments and changes nothing else in the file (comments and formatting are
-kept). Every edit is checked with `docker compose config`: the resulting
+kept). A list written inline (`volumes: [ ... ]`) gets them inside its
+brackets. A layout that cannot be extended this way is refused before
+anything is asked or written (supported()). Every edit is checked with `docker compose config`: the resulting
 service must equal the original one plus exactly these mounts, or nothing is
 written. A backup of the file is kept, and uninstall restores it when the
 file is unchanged since the installer wrote it.
@@ -19,8 +21,9 @@ import shutil
 import tempfile
 import time
 from pathlib import Path
+from typing import NamedTuple
 
-from . import common, docker_host, standalone
+from . import common, docker_host, lang, messages, standalone
 
 DATA = '/home/electerm/data'
 MOUNT = '/opt/electerm-captcha-plus'
@@ -74,8 +77,64 @@ def block(home, indent, queue=True, newline='\n'):
     return newline.join(lines) + newline
 
 
+def inline_block(home, indent, queue=True, newline='\n', comma=True):
+    """The same mounts as items of an inline list, the separator of the item
+    before them included."""
+    lines = [indent + BEGIN]
+    items = mounts(home, queue)
+    for i, (source, target, read_only) in enumerate(items):
+        lines.append(
+            indent
+            + (', ' if comma and not i else '')
+            + '{type: bind, source: '
+            + json.dumps(str(source))
+            + ', target: '
+            + target
+            + (', read_only: true' if read_only else '')
+            + ', bind: {create_host_path: false}}'
+            + (',' if i + 1 < len(items) else '')
+        )
+    lines.append(indent + END)
+    return newline.join(lines) + newline
+
+
 class Unsupported(common.InstallError):
-    pass
+    """The Compose file is written in a way the installer cannot extend safely."""
+
+
+class Inline(NamedTuple):
+    """Where an inline volumes list ends."""
+
+    at: int  # the closing bracket
+    comma: bool  # the last item still needs one after it
+    indent: str
+    newline: str
+
+
+def _inline_end(text, start):
+    """(position of the bracket that closes the list opened at start, whether an
+    item precedes it without a comma), or None."""
+    depth, last, i = 0, '', start
+    while i < len(text):
+        c = text[i]
+        if c in '"\'':
+            i += 1
+            while i < len(text) and text[i] != c:
+                i += 2 if c == '"' and text[i] == '\\' else 1
+        elif c == '#' and text[i - 1] in ' \t\r\n':
+            while i < len(text) and text[i] not in '\r\n':
+                i += 1
+            continue
+        elif c in '[{':
+            depth += 1
+        elif c in ']}':
+            depth -= 1
+            if depth == 0:
+                return (i, last not in '[,') if c == ']' else None
+        if not c.isspace():
+            last = c
+        i += 1
+    return None
 
 
 def _indent(line):
@@ -113,7 +172,8 @@ def _end(lines, start, indent):
 
 
 def locate(text, service):
-    """Where the service's volumes live: (lines, insert_at, indent, has_volumes_key, newline)."""
+    """Where the service's volumes live: (lines, insert_at, indent, has_volumes_key,
+    newline, indent of the key), or Inline."""
     if '\t' in text:
         raise Unsupported('Compose file indented with tabs')
     newline = '\r\n' if '\r\n' in text else '\n'
@@ -152,8 +212,14 @@ def locate(text, service):
     if not vols:
         return lines, end, ' ' * (key_indent + 2), False, newline, ' ' * key_indent
     v = vols[0]
-    if _key(lines[v], key_indent)[1]:
-        raise Unsupported('volumes: is not a block-style sequence')
+    rest = _key(lines[v], key_indent)[1]
+    if rest:
+        begin = sum(map(len, lines[:v])) + lines[v].index(rest, lines[v].index(':'))
+        found = _inline_end(text, begin) if rest.startswith('[') else None
+        after = text[found[0] + 1 :].splitlines()[:1] if found else []
+        if not found or (after and _content(after[0])):
+            raise Unsupported('volumes: is not written as a list')
+        return Inline(found[0], found[1], ' ' * (key_indent + 2), newline)
     items_end = v + 1
     dash = None
     for i in range(v + 1, end):
@@ -184,13 +250,37 @@ def present(text):
 def add(text, home, service, queue=True):
     """The Compose text with the registration added (textually; not yet verified)."""
     common.require(not present(text), 'Registration already present')
-    lines, at, indent, has_key, newline, key_indent = locate(text, service)
+    place = locate(text, service)
+    if isinstance(place, Inline):
+        at, comma, indent, newline = place
+        insert = newline + inline_block(home, indent, queue, newline, comma) + indent
+        return text[:at] + insert + text[at:]
+    lines, at, indent, has_key, newline, key_indent = place
     if at > 0 and not lines[at - 1].endswith(('\n', '\r')):
         lines[at - 1] += newline
     insert = block(home, indent, queue, newline)
     if not has_key:
         insert = key_indent + 'volumes:' + newline + insert
     return ''.join(lines[:at]) + insert + ''.join(lines[at:])
+
+
+def supported(path, service, home, queue=True):
+    """Raises Unsupported, with what the administrator can do, unless the
+    registration can be added to this Compose file. Writes nothing."""
+    try:
+        locate(_read(path), service)
+    except Unsupported as exc:
+        raise Unsupported(
+            messages.text(exc)
+            + lang.t('。文件未被修改。请在 ', '. The file was not changed. In ')
+            + str(path)
+            + lang.t(
+                f' 中把服务 {service} 的 volumes 写成每行一项的列表，或自行加入以下内容，然后重新运行：\n',
+                f', write the volumes of service {service} as a list with one item per line, or add these '
+                'lines to it yourself, then run this again:\n',
+            )
+            + block(home, '      ', queue)
+        ) from None
 
 
 def _span(lines):
@@ -209,6 +299,16 @@ def remove(text):
         span, 'The CAPTCHA Plus mounts in the Compose file were edited; remove them manually'
     )
     b, e = span
+    if re.match(r'\s*(?:, )?\{type: bind,', lines[b + 1]):
+        # Inside an inline list: the line break before it and the indent
+        # after it came with it.
+        indent = lines[b][: _indent(lines[b])]
+        before, after = ''.join(lines[:b]), ''.join(lines[e + 1 :])
+        common.require(
+            after.startswith(indent),
+            'The CAPTCHA Plus mounts in the Compose file were edited; remove them manually',
+        )
+        return re.sub(r'\r?\n$', '', before) + after[len(indent) :]
     out = lines[:b] + lines[e + 1 :]
     # A volumes: key that now holds nothing was added by the installer.
     if b > 0 and re.match(r'\s*volumes:\s*$', out[b - 1]):
@@ -231,8 +331,13 @@ def status(path, home):
     if span:
         got = [line.strip() for line in lines[span[0] : span[1] + 1]]
         for queue in (True, False):
-            if got == [line.strip() for line in block(home, '', queue).splitlines()]:
-                return 'registered', queue
+            for ours in (
+                block(home, '', queue),
+                inline_block(home, '', queue),
+                inline_block(home, '', queue, comma=False),
+            ):
+                if got == [line.strip() for line in ours.splitlines()]:
+                    return 'registered', queue
     return 'edited', None
 
 

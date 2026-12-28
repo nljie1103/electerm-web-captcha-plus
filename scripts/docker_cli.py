@@ -150,7 +150,7 @@ def skipped_note(plan, found):
     for domain, reason in found.get('skipped') or ():
         plan.note(
             'caution',
-            f'https://{domain} '
+            f'{domain}: '
             + lang.t('不在本计划中，保持不变：', 'not in this plan, left unchanged: ')
             + messages.text(reason),
         )
@@ -283,7 +283,7 @@ def run_authorize(args):
     )
     report.finish(
         lang.t(
-            '在安全控制台的“访问保护”中点击“立即修复”。',
+            '在安全控制台的“访问防护”中点击“立即修复”。',
             'Open Access protection in the security console and choose Repair now.',
         )
     )

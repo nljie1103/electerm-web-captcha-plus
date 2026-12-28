@@ -22,9 +22,9 @@ test('installer registers and unregisters only its own config, preserves unrelat
   assert.equal(readFileSync(config, 'utf8'), original)
   assert.match(run('status').stdout, /managed/)
   assert.equal(run('uninstall').status, 0)
-  assert.equal(existsSync(config), false)
   assert.equal(readFileSync(data, 'utf8'), 'preserve')
-  writeFileSync(config, '// custom\n')
+  // Refused when anything is there: the uninstallation removed it.
+  writeFileSync(config, '// custom\n', { flag: 'wx' })
   assert.equal(run('install').status, 1)
   assert.equal(run('uninstall').status, 1)
   assert.equal(readFileSync(config, 'utf8'), '// custom\n')

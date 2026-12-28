@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { brotliDecompressSync, gunzipSync } from 'node:zlib'
-import { acceptedEncoding, clientDirectory, mountClientFiles, readClientFiles } from '../login/client-files.js'
+import { acceptedEncoding, clientDirectory, inlineScripts, mountClientFiles, readClientFiles } from '../login/client-files.js'
 import { fetchChallenge, vendorOrigins } from '../ui/early.js'
 import { sdkProviders, sdkUrl } from '../ui/sdk-loader.js'
 import { host } from './host.js'
@@ -82,8 +82,13 @@ test('the Tianai document runs only its own scripts, in an opaque origin without
   assert.match(policy, /connect-src 'none'/)
   assert.match(policy, /frame-ancestors 'self'/)
   const html = body.toString('utf8')
-  assert.equal(html.match(/<script>/g).length, 2)
-  const markup = html.replace(/<(script|style)>[\s\S]*?<\/\1>/g, '').replace(/ data-logo="data:[^"]*"/, '')
+  assert.equal(html.split('<script>').length - 1, 2)
+  assert.equal(inlineScripts(html).length, 2)
+  assert.throws(() => inlineScripts('<script>let a'), /npm run build/)
+  assert.deepEqual(inlineScripts('<p></p><script>a</script><script>b</script>'), ['a', 'b'])
+  // Everything outside its own scripts and styles.
+  const outside = tag => text => text.split('<' + tag + '>').map((piece, i) => i ? piece.slice(piece.indexOf('</' + tag + '>') + tag.length + 3) : piece).join('')
+  const markup = outside('style')(outside('script')(html)).replace(/ data-logo="data:[^"]*"/, '')
   assert.ok(markup.length < 500 && !/<(?:link|img|iframe)\b|\son[a-z]+=|https?:/.test(markup), 'nothing else to load')
   const old = await get('/api/login/captcha-assets/frame.html')
   assert.deepEqual([old.status, old.headers['cache-control'], old.headers['content-security-policy']], [200, 'no-cache', policy])

@@ -379,7 +379,7 @@ def install_rule(ctl, user):
 
 
 def remove_rule(user, unit):
-    subprocess.run(['sudo', 'rm', '-f', '--', str(rule_path(user, unit))], check=False)
+    common.succeeds('sudo', 'rm', '-f', '--', str(rule_path(user, unit)))
 
 
 def authorize_service(args, info, ctl, user):
@@ -845,14 +845,14 @@ def provision(args, update=True, repair=None):
         wait_heartbeat(name, settings, heartbeat_after)
     except (OSError, subprocess.SubprocessError, common.InstallError):
         if created:
-            subprocess.run(['sudo', 'systemctl', 'disable', '--now', name], check=False)
-            subprocess.run(['sudo', 'rm', '--', str(unit)], check=False)
-            subprocess.run(['sudo', 'systemctl', 'daemon-reload'], check=False)
+            common.succeeds('sudo', 'systemctl', 'disable', '--now', name)
+            common.succeeds('sudo', 'rm', '--', str(unit))
+            common.succeeds('sudo', 'systemctl', 'daemon-reload')
         elif changed:
             # The permissions it had before, never the ones that failed.
             install_unit(unit, previous)
-            subprocess.run(['sudo', 'systemctl', 'daemon-reload'], check=False)
-            subprocess.run(['sudo', 'systemctl', 'restart', name], check=False)
+            common.succeeds('sudo', 'systemctl', 'daemon-reload')
+            common.succeeds('sudo', 'systemctl', 'restart', name)
         raise
     print(lang.t('宿主任务服务已启用：', 'Host task service: enabled: ') + name)
     return settings
@@ -1091,9 +1091,9 @@ def provision_docker_agent(dep):
             raise common.InstallError('Host agent started but did not produce a fresh heartbeat')
     except (OSError, subprocess.SubprocessError, common.InstallError):
         if created:
-            subprocess.run(['systemctl', 'disable', '--now', name], check=False)
+            common.succeeds('systemctl', 'disable', '--now', name)
             unit.unlink(missing_ok=True)
-            subprocess.run(['systemctl', 'daemon-reload'], check=False)
+            common.succeeds('systemctl', 'daemon-reload')
         raise
     print(lang.t('宿主代理运行中：', 'Host agent: running: ') + name)
     return name

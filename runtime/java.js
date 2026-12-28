@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto'
 import { accessSync, closeSync, constants, createReadStream, existsSync, openSync, readSync, statSync } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
-import { dirname, join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
+import { hostDir } from './environment.js'
 export const runtimeDir = fileURLToPath(new URL('../.runtime/', import.meta.url))
 export const jar = fileURLToPath(new URL('./tianai-service.jar', import.meta.url))
 const binary = process.platform === 'win32' ? 'java.exe' : 'java'
@@ -17,6 +18,8 @@ export const JAVA_CODES = Object.freeze([
   'java-missing',
   'directory-traversal-denied',
   'java-permission-denied',
+  'runtime-wrong-owner',
+  'storage-read-only',
   'unsupported-architecture',
   'libraries-missing',
   'unsupported-version',
@@ -63,20 +66,53 @@ function untraversable(path) {
   return null
 }
 
+const extensionDir = dirname(dirname(jar))
+const inside = path => path.startsWith(extensionDir + sep)
+/**
+ * Who owns the files, for a refusal that may be a matter of ownership: another
+ * tool gave the runtime to another user, so that this one may not use it. In a
+ * container the whole extension belongs to the host's user and is meant to be
+ * read by another one; there only a part that differs from the rest is wrong.
+ */
+export function wrongOwner(path, { root = extensionDir, uid = process.geteuid?.(), container = existsSync(hostDir), stat = statSync } = {}) {
+  if (uid === undefined || (uid === 0 && !container)) return null
+  try {
+    const expected = container ? stat(root).uid : uid
+    const { uid: owner } = stat(path)
+    return owner === expected ? null : 'owner ' + owner + ', expected ' + expected
+  } catch { return null }
+}
+// The runtime cannot be installed or repaired where nothing can be written.
+// A container's mount is read-only on purpose; the host repairs that one.
+export function readOnlyStorage({ root = extensionDir, container = existsSync(hostDir), access = accessSync } = {}) {
+  if (container) return false
+  try {
+    access(root, constants.W_OK)
+    return false
+  } catch (error) { return error.code === 'EROFS' }
+}
+// One place that refuses access: an own code when its owner is the reason.
+function refusedBy(path, code, owner) {
+  const detail = inside(path) || owner ? wrongOwner(path, owner) : null
+  return detail ? { ok: false, code: 'runtime-wrong-owner', detail } : { ok: false, code }
+}
+
 // One candidate Java: { ok, code, version, detail }.
-export function diagnoseCommand(command, { run = spawnSync } = {}) {
+export function diagnoseCommand(command, { run = spawnSync, owner } = {}) {
   const path = command !== binary
   if (path) {
     try {
       statSync(command)
     } catch (error) {
-      if (error.code === 'EACCES' || untraversable(command)) return { ok: false, code: 'directory-traversal-denied' }
+      const closed = untraversable(command)
+      if (error.code === 'EACCES' || closed) return refusedBy(closed || dirname(command), 'directory-traversal-denied', owner)
       return { ok: false, code: 'java-missing' }
     }
     try {
       accessSync(command, constants.X_OK)
     } catch {
-      return { ok: false, code: untraversable(command) ? 'directory-traversal-denied' : 'java-permission-denied' }
+      const closed = untraversable(command)
+      return closed ? refusedBy(closed, 'directory-traversal-denied', owner) : refusedBy(command, 'java-permission-denied', owner)
     }
     const machine = process.platform === 'linux' ? elfMachine(command) : null
     if (machine !== null && ELF_MACHINE[process.arch] !== undefined && machine !== ELF_MACHINE[process.arch]) return { ok: false, code: 'unsupported-architecture', detail: 'ELF machine ' + machine + ', host ' + process.arch }
@@ -108,10 +144,10 @@ export function diagnoseCommand(command, { run = spawnSync } = {}) {
 // when the administrator opts in (TIANAI_ALLOW_SYSTEM_JAVA=1), because their
 // origin and integrity are unknown; without the opt-in, a broken bundled
 // runtime is reported as it is and never silently replaced.
-export function diagnoseJava({ run = spawnSync, env = process.env } = {}) {
+export function diagnoseJava({ run = spawnSync, env = process.env, bundled = bundledJava, readOnly = readOnlyStorage } = {}) {
   const system = env.TIANAI_ALLOW_SYSTEM_JAVA === '1'
   const candidates = [
-    ['bundled', bundledJava],
+    ['bundled', bundled],
     ...(system && env.JAVA_HOME ? [['JAVA_HOME', join(env.JAVA_HOME, 'bin', binary)]] : []),
     ...(system ? [['system', binary]] : [])
   ]
@@ -122,6 +158,8 @@ export function diagnoseJava({ run = spawnSync, env = process.env } = {}) {
     if (result.ok) return { ...result, command, ...(first && first.source === 'bundled' && first.code !== 'java-missing' ? { bundled: first.code } : {}) }
     if (!first || (first.code === 'java-missing' && result.code !== 'java-missing')) first = result
   }
+  // Missing, and nothing can be put there: reinstalling would fail as well.
+  if (first?.source === 'bundled' && first.code === 'java-missing' && readOnly()) return { ...first, code: 'storage-read-only' }
   return first
 }
 
@@ -163,8 +201,9 @@ async function digest(path) {
 
 // { ok } or { ok: false, code, detail }: integrity-failed (a file is missing
 // or changed), runtime-unverified (no manifest), java-permission-denied
-// (an executable lost its execute bit), directory-traversal-denied.
-export function createRuntimeVerifier({ dir = jreDir, manifest = manifestPath } = {}) {
+// (an executable lost its execute bit), directory-traversal-denied, or
+// runtime-wrong-owner when the file refused belongs to another user.
+export function createRuntimeVerifier({ dir = jreDir, manifest = manifestPath, owner } = {}) {
   let verified = null
   return async function verify() {
     let expected
@@ -172,7 +211,7 @@ export function createRuntimeVerifier({ dir = jreDir, manifest = manifestPath } 
       expected = JSON.parse(await readFile(manifest, 'utf8'))
       if (expected?.version !== 1 || !expected.files || typeof expected.files !== 'object') throw new Error('manifest')
     } catch (error) {
-      return { ok: false, code: error?.code === 'EACCES' ? 'directory-traversal-denied' : 'runtime-unverified' }
+      return error?.code === 'EACCES' ? refusedBy(manifest, 'directory-traversal-denied', owner) : { ok: false, code: 'runtime-unverified' }
     }
     const names = Object.keys(expected.files).sort()
     const stamps = []
@@ -181,14 +220,14 @@ export function createRuntimeVerifier({ dir = jreDir, manifest = manifestPath } 
       try {
         info = await stat(join(dir, name))
       } catch (error) {
-        return { ok: false, code: error?.code === 'EACCES' ? 'directory-traversal-denied' : 'integrity-failed', detail: 'missing ' + name }
+        return error?.code === 'EACCES' ? refusedBy(untraversable(join(dir, name)) || dir, 'directory-traversal-denied', owner) : { ok: false, code: 'integrity-failed', detail: 'missing ' + name }
       }
       if (!info.isFile() || info.size !== expected.files[name].size) return { ok: false, code: 'integrity-failed', detail: 'changed ' + name }
       if (expected.files[name].exec && process.platform !== 'win32') {
         try {
           accessSync(join(dir, name), constants.X_OK)
         } catch {
-          return { ok: false, code: 'java-permission-denied', detail: 'not executable: ' + name }
+          return { detail: 'not executable: ' + name, ...refusedBy(join(dir, name), 'java-permission-denied', owner) }
         }
       }
       stamps.push(name + ':' + info.size + ':' + info.mtimeMs + ':' + info.ino)
@@ -200,7 +239,7 @@ export function createRuntimeVerifier({ dir = jreDir, manifest = manifestPath } 
       try {
         actual = await digest(join(dir, name))
       } catch (error) {
-        return { ok: false, code: error?.code === 'EACCES' ? 'java-permission-denied' : 'integrity-failed', detail: 'unreadable ' + name }
+        return { detail: 'unreadable ' + name, ...(error?.code === 'EACCES' ? refusedBy(join(dir, name), 'java-permission-denied', owner) : { ok: false, code: 'integrity-failed' }) }
       }
       if (actual !== expected.files[name].sha256) return { ok: false, code: 'integrity-failed', detail: 'changed ' + name }
     }

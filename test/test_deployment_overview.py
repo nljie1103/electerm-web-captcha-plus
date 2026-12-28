@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
 import manage_cli  # noqa: E402
 import quick_install  # noqa: E402
 import tui  # noqa: E402
-from manager import command, common, overview  # noqa: E402
+from manager import command, common, nginx_sites, overview  # noqa: E402
 
 
 class En:
@@ -138,6 +138,43 @@ class Facts(unittest.TestCase):
         ):
             self.assertIn(expected, text)
 
+    def test_a_docker_run_container_is_no_compose_project(self):
+        with tempfile.TemporaryDirectory() as work:
+            record = Path(work) / 'electerm-solo' / 'container.json'
+            target = Fake(path=record)
+            target.project = 'standalone-electerm-solo'
+            target.version = None
+            run = docker(name='electerm-solo')
+            item = overview.facts(target, run=run, domains=lambda port: [])
+            text = overview.label(En(), item)
+            self.assertIn('Docker container (docker run): electerm-solo', text)
+            self.assertIn('Installation record: none', text)
+            for word in ('Compose', 'standalone-', 'container.json'):
+                self.assertNotIn(word, text)
+            self.assertIn(
+                '独立 Docker 容器（docker run）：electerm-solo', overview.label(Zh(), item)
+            )
+            # Installed: its record exists and is named, still no project.
+            record.parent.mkdir()
+            record.write_text('{}')
+            text = overview.label(En(), item)
+            self.assertIn('Installation record: ' + str(record), text)
+            self.assertNotIn('Compose', text)
+        # Also where only the path is known.
+        with patch.object(tui, 'deployment_facts', side_effect=OSError):
+            self.assertEqual(
+                tui.deployment_label(En(), 'docker', record, None, 'electerm-web'),
+                'Docker container (docker run): electerm-solo',
+            )
+        self.assertEqual(
+            manage_cli.describe(En(), ('docker', record, None, 'electerm-web', None)),
+            'Docker container (docker run): electerm-solo',
+        )
+        self.assertEqual(
+            manage_cli.describe(En(), ('docker', '/srv/a.yaml', None, 'electerm-web', None)),
+            'Docker Compose /srv/a.yaml · electerm-web',
+        )
+
     def test_unreadable_facts_are_shown_as_unknown_without_failing(self):
         fake = Fake()
         fake.version, fake.status = None, 'unknown'
@@ -148,7 +185,10 @@ class Facts(unittest.TestCase):
         self.assertIn('Container: none', lines)
         self.assertIn('Backend: unknown', lines)
         self.assertIn('CAPTCHA Plus: not installed', lines)
-        self.assertIn('Domains: Nginx configuration not readable', lines)
+        self.assertIn(
+            'Domains: Unknown (the Nginx configuration cannot be read, and the deployment has no record)',
+            lines,
+        )
         self.assertIn('State: unknown', lines)
 
     def test_a_port_published_beyond_loopback_is_shown_and_not_looked_up(self):
@@ -185,20 +225,28 @@ class Facts(unittest.TestCase):
         self.assertIn('Backend: 127.0.0.1:6000', text)
         self.assertIn('Domains: web.example.com', text)
 
-    def test_nginx_is_read_without_ever_prompting_for_a_password(self):
-        calls = []
+    def test_what_cannot_be_read_is_unknown_or_from_the_deployments_own_record(self):
+        fake = Fake('source', '/srv/web', service=None, unit='electerm-web.service')
 
-        def run(args, **kwargs):
-            calls.append(args)
-            raise common.InstallError('sudo: a password is required')
+        def facts(found, recorded):
+            with patches(
+                patch.object(nginx_sites, 'sites', lambda port: found),
+                patch.object(nginx_sites, 'recorded', lambda target: recorded),
+            ):
+                item = overview.facts(
+                    fake, run=broken, probe=lambda path, unit: ('127.0.0.1', 6000, '')
+                )
+            return overview.label(En(), item)
 
-        with patches(
-            patch.object(overview.os, 'geteuid', lambda: 1000),
-            patch.object(overview.subprocess, 'run', run),
-            patch('proxy_repair.nginx_route.nginx_master', lambda: (42, 'unit')),
-        ):
-            self.assertIsNone(overview.site_names(5577))
-        self.assertEqual(calls[0][:3], ['sudo', '-n', '--'])
+        self.assertIn(
+            'Domains: Unknown (the Nginx configuration cannot be read, and', facts(None, [])
+        )
+        text = facts(None, ['a.example', 'b.example'])
+        self.assertIn('Domains: a.example, b.example (as recorded in the deployment;', text)
+        miss = {'kind': 'http-only', 'names': ['plain.example'], 'place': '/x:1', 'directive': 'x'}
+        text = facts({'names': [], 'others': [miss]}, [])
+        self.assertIn('no HTTPS site proxies to it; sites the repair cannot handle: ', text)
+        self.assertIn('plain.example (HTTP only)', text)
 
 
 class Chooser(unittest.TestCase):

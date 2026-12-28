@@ -23,10 +23,14 @@ from manager import (
     command,
     common,
     consent,
+    deploy,
     docker_install,
     lang,
+    login_captcha,
     messages,
     preflight,
+    progress,
+    removal,
     report,
     results,
     source_install,
@@ -54,6 +58,7 @@ ACTIONS = (
     'backup',
     'restore',
     'clean-backups',
+    'recover-captcha',
 )
 
 
@@ -126,6 +131,17 @@ def parser():
         help='uninstall: also delete the extension, its settings, keys, runtime and backups',
     )
     out.add_argument('--backup', action='append', help='restore, clean-backups: the ID of a backup')
+    out.add_argument(
+        '--verbose',
+        action='store_true',
+        help='Show the output of npm, Docker, systemd and Nginx here instead of only in the operation log',
+    )
+    out.add_argument(
+        '--replace',
+        action='append',
+        choices=sorted(login_captcha.NAMES),
+        help='recover-captcha: replace only this CAPTCHA (default: all that need an outside service)',
+    )
     out.add_argument('--directory', help='create: the new deployment directory')
     out.add_argument('--port', help='create: the local port (1024-65535)')
     out.add_argument('--origin', help='create: the public https:// address, if there is one')
@@ -148,6 +164,7 @@ def handler(args):
         'backup': host_actions.run_backup,
         'restore': host_actions.run_restore,
         'clean-backups': host_actions.run_clean_backups,
+        'recover-captcha': login_captcha.run,
     }
     if args.action == 'restore-proxy':
         args.action = 'revoke-repair'
@@ -185,6 +202,18 @@ def main():
         import host_actions
 
         host_actions.leave_installed_copy()
+    if args.verbose:
+        os.environ['CAPTCHA_PLUS_VERBOSE'] = '1'
+    if args.action != 'status' and interactive():
+        # A menu of this release appends to the log it names; for one of an
+        # earlier release this run keeps a log of its own.
+        shared = os.environ.get('CAPTCHA_PLUS_LOG_APPEND') == '1'
+        progress.start(
+            command.STATE / 'logs',
+            args.action,
+            verbose=os.environ.get('CAPTCHA_PLUS_VERBOSE') == '1',
+            append_to=os.environ.get('CAPTCHA_PLUS_LOG') if shared else None,
+        )
     before = signal.signal(signal.SIGINT, interrupted)
     try:
         if args.action == 'status':
@@ -197,9 +226,14 @@ def main():
         ok = handler(args)(args)
         if ok is False:
             report.cancel()
+        progress.end()
         finish()
+        if ok is False and not (report.was_touched() or report.recorded()):
+            progress.discard()
         return 1 if ok is False else 0
     except (common.InstallError, OSError, subprocess.SubprocessError, ValueError) as exc:
+        progress.end(ok=False)
+        report.output(failed_output(exc))
         if report.status() != 'failed':
             report.fail(
                 messages.explain(exc),
@@ -210,10 +244,12 @@ def main():
             import traceback
 
             traceback.print_exc()
-        print(
-            lang.t('安装管理器：', 'Installation manager: ') + messages.explain(exc),
-            file=sys.stderr,
-        )
+        if not interactive():
+            # The update worker's log; an administrator has read the result.
+            print(
+                lang.t('安装管理器：', 'Installation manager: ') + messages.explain(exc),
+                file=sys.stderr,
+            )
         code = getattr(exc, 'code', None)
         return (
             EXIT_INSTALLER_BUSY
@@ -224,6 +260,7 @@ def main():
         )
     except KeyboardInterrupt as exc:
         # Every changing step has put back what it changed on the way here.
+        progress.end(ok=False)
         if report.status() != 'failed':
             if report.was_touched() or report.recorded():
                 report.fail(
@@ -233,19 +270,36 @@ def main():
             else:
                 report.cancel()
         finish()
+        if report.status() == 'cancelled':
+            progress.discard()
         return EXIT_INTERRUPTED
     finally:
         signal.signal(signal.SIGINT, before)
         # An accepted plan belongs to this run only.
         consent.reset()
+        progress.stop()
+
+
+def failed_output(exc):
+    """The last lines of the program whose failure ended the run, if one's did."""
+    while exc is not None:
+        if isinstance(exc, subprocess.CalledProcessError):
+            return progress.last_output()
+        exc = exc.__cause__ or exc.__context__
+    return ()
 
 
 def finish():
     """One result: for the administrator, and for the menu that started the run."""
-    log = os.environ.get('CAPTCHA_PLUS_LOG')
-    if log and report.status() != 'cancelled':
+    log = progress.path() or os.environ.get('CAPTCHA_PLUS_LOG')
+    if report.status() != 'cancelled':
+        report.fact('总用时 / Total time', progress.total())
         report.fact('操作日志 / Operation log', log)
-    print(report.render(), end='', flush=True)
+    text = report.render()
+    print(text, end='', flush=True)
+    if not os.environ.get('CAPTCHA_PLUS_LOG'):
+        # A menu logs what is shown itself.
+        progress.write(text)
     path = os.environ.get('CAPTCHA_PLUS_RESULT')
     if path:
         try:
@@ -353,9 +407,10 @@ def plan_title(args, installed):
     return lang.t(f'{zh}：{kind}', f'{en}: {args.mode} {args.action}')
 
 
-def plan_backup(plan, target, installed):
+def plan_backup(plan, target, installed, given=None):
     """The automatic backup every upgrade, rollback and reinstall starts with.
-    Returns its reason, or None when none can be made (stated in the plan)."""
+    Returns its reason, or None when none can be made (stated in the plan).
+    given: --keep-backups, for this run only; otherwise the stored setting."""
     if not installed:
         plan.note(
             'safety',
@@ -364,7 +419,12 @@ def plan_backup(plan, target, installed):
         )
         return None
     problem = backups.unavailable(target)
-    keep = backups.retention(target)
+    stored = backups.retention(target)
+    keep = given or stored
+    once_zh = once_en = ''
+    if given and given != stored:
+        once_zh = f'（--keep-backups 仅对本次有效，已保存的设置仍为 {stored}）'
+        once_en = f' (--keep-backups counts for this run only; the stored setting stays {stored})'
     if problem:
         plan.note(
             'caution',
@@ -376,9 +436,9 @@ def plan_backup(plan, target, installed):
     else:
         plan.note(
             'safety',
-            f'先创建自动备份：安全数据库及其密钥、扩展文件；保留最近 {keep} 个自动备份，手动备份不受影响 / '
+            f'先创建自动备份：安全数据库及其密钥、扩展文件；保留最近 {keep} 个自动备份{once_zh}，手动备份不受影响 / '
             f'an automatic backup is made first: security database with its key, extension files; the newest {keep} '
-            'automatic backups are kept, manual ones are never affected',
+            f'automatic backups are kept{once_en}, manual ones are never affected',
         )
     return None if problem else 'before-upgrade'
 
@@ -407,7 +467,7 @@ def settle_backup(target, made, args):
         elif made:
             backups.discard(target, made['id'])
         if getattr(args, 'healthy', False):
-            backups.prune(target)
+            backups.prune(target, getattr(args, 'keep_backups', None))
     except (common.InstallError, OSError, ValueError) as exc:
         report.record('failed', '自动备份 / Automatic backup', messages.explain(exc))
 
@@ -436,10 +496,12 @@ def run_setup(args):
         )
     plan.title = plan_title(args, installed)
     target = Target.of(args)
-    reason = plan_backup(plan, target, installed)
+    # One number for the plan, the retired extension copies and the pruning.
+    given = args.keep_backups and deploy.keep_backups(args.keep_backups)
+    reason = plan_backup(plan, target, installed, given)
     if reason and preflight.downgrade(args, installed):
         reason = 'before-rollback'
-    args.keep_backups = args.keep_backups or (backups.retention(target) if installed else None)
+    args.keep_backups = given or (backups.retention(target) if installed else None)
     if interactive():
         command.describe(plan)
     permissions = access.of(args, host)
@@ -539,6 +601,7 @@ def run_uninstall(args):
             "this deployment's management command record (electerm-captcha goes with the last one)",
         )
     settings = host_actions.plan_purge(plan, target, args.purge)
+    removal.describe_leftovers(plan, record, args.purge)
     before = results.snapshot(target)
     if not accept(args, plan, word='PURGE' if args.purge else 'UNINSTALL'):
         return False
@@ -607,10 +670,18 @@ def run_uninstall(args):
                 )
                 + messages.explain(exc),
             )
+    # Empty once the last repair is gone, whichever way it was uninstalled.
+    if now['helper'] != 'not-installed' or args.purge:
+        try:
+            removal.remove_helper_root()
+        except (common.InstallError, OSError, subprocess.SubprocessError) as exc:
+            progress.write(f'{messages.text(exc)}\n')
     host_actions.verify_official(args, target)
     purged = host_actions.finish_purge(target, settings, clean) if args.purge else True
     if consent.planned(command.REMOVE_KEY) and purged:
         uninstall_command(record)
+    if args.purge and purged:
+        removal.delete_leftovers(record)
     if not args.purge:
         report.record(
             'kept',
@@ -618,7 +689,19 @@ def run_uninstall(args):
             '安全设置及密钥、Java 运行时与备份；重新安装后可继续使用 / '
             'security settings with their key, Java runtime and backups; a new installation uses them again',
         )
+        places = [target.destination, settings, backups.store(target)]
+        report.record(
+            'kept', '保留位置 / Kept in', ', '.join(str(p) for p in places if p and is_there(p))
+        )
     return True
+
+
+def is_there(directory):
+    """Also where this user may not look, as in a volume of Docker's."""
+    try:
+        return Path(directory).is_dir()
+    except PermissionError:
+        return True
 
 
 if __name__ == '__main__':

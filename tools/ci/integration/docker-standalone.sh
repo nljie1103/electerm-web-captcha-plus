@@ -4,6 +4,7 @@
 #   install   a first installation on a new data volume; the container keeps
 #             its image, environment, volumes, networks, ports, limits, labels
 #             and restart policy, and stays outside Compose
+#   stop      docker stop waits for a slow component of the host
 #   repair    the console's one-click repair through Nginx; the proxy trust
 #             follows the container to another network gateway; authorizing
 #             again upgrades an earlier helper
@@ -83,6 +84,26 @@ facts | diff "$WORK/facts.before" - || fail 'the container changed beyond CAPTCH
 systemctl is-active --quiet "$(unit)" || fail 'host agent not running'
 pass 'same container as before, with CAPTCHA Plus; data, networks and limits kept'
 
+step 'Stopped by Docker while a component of the host needs four seconds and a shell is open'
+data=/home/electerm/data
+slow_component "$WORK/component"
+owner=$(docker exec "$name" stat -c %u:%g "$data")
+docker exec "$name" mkdir -p "$data/widgets"
+docker cp -q "$WORK/component/slow-stop" "$name:$data/widgets/slow-stop"
+docker exec --user 0 "$name" chown -R "$owner" "$data/widgets"
+work_at_stop "http://127.0.0.1:$port" "$secret" "$data/slow-stop.txt" 4000
+begin=$(date +%s%3N)
+docker stop "$name" >/dev/null
+took=$(( $(date +%s%3N) - begin ))
+[ "$(docker inspect --format '{{.State.ExitCode}}' "$name")" = 0 ] || { docker logs --tail 20 "$name"; fail 'not a clean end'; }
+docker logs "$name" 2>&1 | confirmed_stops 'docker stop'
+docker start "$name" >/dev/null
+wait_status 200 "http://127.0.0.1:$port/" 120
+[ "$(docker exec "$name" cat "$data/slow-stop.txt")" = 'began finished' ] || fail 'the component was cut off'
+[ "$took" -ge 4000 ] && [ "$took" -lt 9000 ] || fail "docker stop took $took ms"
+docker exec --user 0 "$name" rm -r "$data/widgets" "$data/slow-stop.txt"
+pass "docker stop: exit code 0 after $took ms, of ten seconds; the component finished"
+
 step 'One-click repair through Nginx'
 certs=/www/server/panel/vhost/cert/$domain
 mkdir -p "$certs"
@@ -107,7 +128,8 @@ console 'q.enqueueRepair()' >/dev/null
 result=
 for _ in $(seq 150); do
   result=$(console "const s=q.status();console.log(s.operation==='repair-ip'&&['succeeded','failed'].includes(s.state)?s.state+' '+(s.errorCode||''):'')" 2>/dev/null || true)
-  [ -n "$result" ] && break
+  # While the container restarts there is no answer, whatever Docker prints.
+  case $result in succeeded*|failed*) break;; esac
   sleep 2
 done
 [ "${result%% *}" = succeeded ] || { journal | tail -40; fail "repair: $result"; }
@@ -188,6 +210,19 @@ grep -q CI_SETTING=new <<<"$(docker inspect --format '{{json .Config.Env}}' "$na
 expect_status 204 "https://$domain/captcha-settings/proxy-check" "${probe[@]}"
 pass 'restored and restarted as it was, proxy trust included'
 
+step 'No usable sign-in CAPTCHA: replaced from the host'
+module() { docker exec "$name" node --input-type=module -e "const s=(await import('/opt/electerm-captcha-plus/settings/store.js')).openSecurityStore('/home/electerm/data/captcha-plus');$1;s.close()"; }
+policy() { module 'console.log(s.read().value.CAPTCHA_TYPE)'; }
+module "s.save(s.read().revision,{CAPTCHA_TYPE:'turnstile',TURNSTILE_SITE_KEY:'unusable-fixture-key',TURNSTILE_SECRET_KEY:'unusable-fixture-key',TURNSTILE_HOSTNAME:'localhost'})"
+docker restart "$name" >/dev/null
+wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
+install recover-captcha >"$WORK/captcha.log" 2>&1 || { cat "$WORK/captcha.log"; fail 'the recovery failed'; }
+wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
+[ "$(policy)" = altcha ] || fail "the sign-in CAPTCHA is $(policy)"
+! grep -q 'unusable-fixture-key' "$WORK/captcha.log" || fail 'a saved key is shown'
+altcha_sign_in "http://127.0.0.1:$port" "$secret" "$home/extension" || fail 'the new CAPTCHA does not let the administrator in'
+pass 'ALTCHA instead of the unusable one; the administrator signs in with it'
+
 step 'Revoke and uninstall give the container back'
 install revoke-repair >"$WORK/revoke.log" 2>&1 || { cat "$WORK/revoke.log"; fail 'revoke failed'; }
 cmp -s "/www/server/panel/vhost/nginx/$domain.conf" "$WORK/site.before" || fail 'site not restored'
@@ -200,4 +235,22 @@ mounts=$(docker inspect --format '{{range .Mounts}}{{.Destination}} {{end}}' "$n
 [ "$(docker exec "$name" cat /home/electerm/data/file)" = kept ] || fail 'data lost'
 sleep 8
 expect_status 404 "http://127.0.0.1:$port/captcha-settings/"
-pass 'the container runs as before the installation'
+# How the manager names it now: a container of its own, no Compose project and
+# no file that is not there.
+label=$(python3 - "$record" <<'PY'
+import sys
+sys.path.insert(0, '/src/scripts')
+import tui
+class Ui:
+    lang = 'en'
+    def t(self, zh, en): return en
+print(tui.deployment_label(Ui(), 'docker', sys.argv[1], None, 'electerm-web'))
+PY
+)
+grep -qF "Docker container (docker run): $name" <<<"$label" || { echo "$label"; fail 'not named as a docker run container'; }
+! grep -q 'Compose\|standalone-' <<<"$label" || { echo "$label"; fail 'a Compose project is invented'; }
+[ -e "$record" ] || grep -q 'Installation record: none' <<<"$label" || { echo "$label"; fail 'a missing record is named'; }
+pass 'the container runs as before the installation and is listed as what it is'
+
+step 'What the administrator read'
+for log in install auth again recover backup restart captcha revoke uninstall; do clean_transcript "$(cat "$WORK/$log.log")" "$log"; done

@@ -21,10 +21,21 @@ const maxSessions = 256
 const sessionFailures = 5
 const sessionWindow = 5 * minute
 const globalFailures = 20
-const digest = value => createHash('sha256').update(value).digest()
+// Passwords are compared in blocks of one size, with their length in front:
+// the time says neither how long the right one is nor where a wrong one
+// differs. Nothing is derived from a password or kept beyond the one the host
+// already holds.
+const longest = 4096
+const block = 4 + 3 * longest
+function blockOf(value) {
+  const bytes = Buffer.alloc(block)
+  bytes.writeUInt32BE(Buffer.byteLength(value))
+  bytes.write(value, 4)
+  return bytes
+}
 
 export function createConsoleSessions({ password, now = Date.now } = {}) {
-  const expected = digest(password)
+  const expected = blockOf(password)
   const sessions = new Map()
   let failures = []
   // The session cookie itself is not kept, only its digest.
@@ -48,7 +59,7 @@ export function createConsoleSessions({ password, now = Date.now } = {}) {
         recent.length >= globalFailures ? recent[recent.length - globalFailures].at + minute : 0
       )
       if (until > at) return { retryAfter: Math.ceil((until - at) / 1000) }
-      if (typeof supplied !== 'string' || supplied.length > 4096 || !timingSafeEqual(expected, digest(supplied))) {
+      if (typeof supplied !== 'string' || supplied.length > longest || !timingSafeEqual(expected, blockOf(supplied))) {
         failures.push({ key, at })
         return { ok: false }
       }

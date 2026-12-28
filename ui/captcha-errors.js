@@ -9,6 +9,13 @@ const messages = {
   'sdk-timeout': ['网络较慢，验证组件加载超时，请重试。', 'The network is slow and the verification widget did not load in time. Retry.'],
   // The vendor's script runs but its widget reports an error.
   'widget-error': ['验证组件运行异常，请重试。', 'The verification widget reported an error. Retry.'],
+  // The script is there and draws nothing, or its widget says "done" without an answer.
+  'widget-missing': ['验证组件没有显示出来，请重试。', 'The verification widget did not appear. Retry.'],
+  'widget-no-answer': ['验证组件没有返回有效结果，请重新验证。', 'The verification widget gave no usable answer. Verify again.'],
+  // GeeTest's own servers gave no challenge; which of the two, it does not say.
+  'geetest-offline': ['极验没有提供验证：可能暂时无法访问，也可能拒绝了本站的验证 ID。请重试；若仍出现，请联系管理员。', 'GeeTest offers no challenge: it cannot be reached, or it refuses this site\'s CAPTCHA ID. Retry; if it stays, contact the administrator.'],
+  // Tencent's documentation names several causes for this one code.
+  'tencent-1006': ['腾讯验证码未能取得验证配置（1006）：可能是网络或服务暂时异常，也可能是本站的验证码设置有误。请重试；若仍出现，请联系管理员。', 'Tencent could not load this CAPTCHA\'s configuration (1006). It may be a temporary network or service problem, or a setting of this site. Retry; if it stays, contact the administrator.'],
   // The server asked and got no answer: not a wrong or rejected answer.
   'captcha-unavailable': ['验证服务暂时无法响应，请稍后重试。', 'The verification service did not respond. Try again later.'],
   'captcha-rate-limited': ['验证服务请求过于频繁，请稍后重试。', 'The verification service received too many requests. Try again later.'],

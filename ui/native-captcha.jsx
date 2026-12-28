@@ -2,6 +2,7 @@ import React from './host.js'
 import { useEffect, useRef } from './host.js'
 import { turnstileRetries, turnstileSdkError } from './turnstile-errors.js'
 import { loadSdk } from './sdk-loader.js'
+import { painted, whenPainted } from './widget-painted.js'
 
 // Turnstile retries by itself after most errors. This many in a row, and the
 // visitor is told instead of watching it try.
@@ -20,10 +21,10 @@ const hcaptchaUsable = ['challenge-closed', 'challenge-expired']
 // start over with any of the three, and the only one that leaves no callback
 // of the previous challenge behind (Google keeps a registration per element
 // for the life of the document).
-export default function NativeCaptcha({ challenge, lang, mode, disabled, onProof, onError, onReady, onExpired }) {
+export default function NativeCaptcha({ challenge, lang, mode, disabled, onProof, onError, onReady, onLoaded, onExpired }) {
   const root = useRef(null)
   const callbacks = useRef({})
-  callbacks.current = { onProof, onError, onReady, onExpired }
+  callbacks.current = { onProof, onError, onReady, onLoaded, onExpired }
   useEffect(() => {
     let disposed = false
     let failed = false
@@ -31,6 +32,7 @@ export default function NativeCaptcha({ challenge, lang, mode, disabled, onProof
     let errors = 0
     let api
     let widget
+    let stopLooking = () => {}
     const parent = root.current
     const host = document.createElement('div')
     parent?.appendChild(host)
@@ -46,6 +48,7 @@ export default function NativeCaptcha({ challenge, lang, mode, disabled, onProof
     const fail = (code) => {
       if (disposed || failed || delivered) return
       failed = true
+      stopLooking()
       callbacks.current.onError(code)
       // Defer cleanup until render has returned its widget ID (some SDKs
       // invoke an error callback synchronously during render).
@@ -62,13 +65,15 @@ export default function NativeCaptcha({ challenge, lang, mode, disabled, onProof
     }
     const proof = (token) => {
       if (disposed || failed || delivered) return
-      if (typeof token !== 'string' || !token) return fail('widget-error')
+      if (typeof token !== 'string' || !token) return fail('widget-no-answer')
       delivered = true
+      stopLooking()
       callbacks.current.onProof({ token })
     }
     loadSdk(provider, { lang }).then((instance) => {
       if (disposed) return
       api = instance
+      callbacks.current.onLoaded?.()
       const compact = (parent?.parentElement?.clientWidth || 330) < 310
       const options = {
         'sitekey': challenge.sitekey,
@@ -109,13 +114,14 @@ export default function NativeCaptcha({ challenge, lang, mode, disabled, onProof
         })
       }
       widget = api.render(host, options)
-      if (!failed) callbacks.current.onReady?.()
+      if (!failed && !delivered) stopLooking = whenPainted(() => painted(host, provider), seen => callbacks.current.onReady?.(seen), () => fail('widget-missing'))
     }).catch((error) => {
       const code = ['sdk-timeout', 'sdk-unavailable'].includes(error.message) ? error.message : 'widget-error'
       fail(provider === 'turnstile' ? 'turnstile-' + code : provider === 'recaptcha' && code === 'widget-error' ? 'recaptcha-widget-error' : code)
     })
     return () => {
       disposed = true
+      stopLooking()
       remove()
       host.remove()
     }

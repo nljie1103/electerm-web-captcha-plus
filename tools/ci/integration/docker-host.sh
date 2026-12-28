@@ -496,6 +496,21 @@ step 'Tianai support follows the BaoTa assessment of the canonical path, recheck
 # root is written as that real path). Tianai must become restricted (never
 # merely warned about), and eligible again once the tree is no longer protected.
 assess() { dc exec -T -e PLUS_DEPLOYMENT=docker electerm-web node --input-type=module -e "const e=await import('/opt/electerm-captcha-plus/runtime/environment.js');const r=e.currentEnvironment();console.log(r.state+' '+(e.environmentBlock(r)||'none'))"; }
+# A new container starts about a second before the host has recorded it. That
+# moment is not a restriction: nothing is logged or audited as one.
+store() { dc exec -T electerm-web node --input-type=module -e "const s=(await import('/opt/electerm-captcha-plus/settings/store.js')).openSecurityStore('/home/electerm/data/captcha-plus');$1;s.close()"; }
+restrictions() { store "console.log(s.listAudit(undefined,100).filter(e=>e.event==='captcha-provider-restricted:tianai').length)"; }
+recreated() { # and serving, with its record written and looked at
+  dc up -d --force-recreate --quiet-pull >/dev/null 2>&1
+  wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
+  sleep 25
+}
+store "s.save(s.read().revision,{CAPTCHA_TYPE:'image,tianai'})"
+recreated
+! grep -q 'tianai-not-supported-here' <<<"$(dc logs electerm-web 2>&1)" || { dc logs --tail 20 electerm-web; fail 'a new container calls Tianai unsupported before it was recorded'; }
+[ "$(restrictions)" = 0 ] || fail 'a new container left an audit entry about a restriction'
+[ "$(assess)" = 'supported none' ] || fail "the new container was not recorded: $(assess)"
+pass 'a recreated container waits for its record: no false restriction in the log or the audit'
 mkdir -p /www/server/panel/class
 panel_data=$(realpath "$(dirname "$compose")/../..")
 printf '%s\n' 'def files_set_mode():' "    data = [[\"$panel_data\",\"\",\"root\",600,True]]" >/www/server/panel/class/jobs.py
@@ -508,6 +523,15 @@ done
 [ "$state" = 'protected_environment environment-protected' ] || { cat "$home/host/environment.json"; fail "expected a protected environment, got: $state"; }
 grep -q "\"root\": \"$panel_data\"" "$home/host/environment.json" || { cat "$home/host/environment.json"; fail 'the protected root is not recorded'; }
 pass 'inside the BaoTa tree: protected_environment, Tianai blocked'
+recreated
+for _ in $(seq 40); do [ "$(restrictions)" != 0 ] && break; sleep 2; done
+before=$(restrictions)
+[ "$before" = 1 ] || fail "a genuine restriction left $before audit entries, expected 1"
+grep -q 'tianai-not-supported-here' <<<"$(dc logs electerm-web 2>&1)" || { dc logs --tail 20 electerm-web; fail 'a genuine restriction is not logged'; }
+audit=$(store "console.log(JSON.stringify(s.listAudit(undefined,100)))")
+grep -q 'captcha-provider-restricted' <<<"$audit" || fail 'control: the audit log was not read'
+! grep -qE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' <<<"$audit" || fail 'an address in the audit log'
+pass 'a genuine restriction: logged, and one audit entry without an address'
 rm -f /www/server/panel/class/jobs.py
 for _ in $(seq 45); do
   state=$(assess 2>/dev/null || true)
@@ -516,6 +540,9 @@ for _ in $(seq 45); do
 done
 [ "$state" = 'supported none' ] || { cat "$home/host/environment.json"; fail "expected a supported environment, got: $state"; }
 pass 'no BaoTa marker: supported again after the next check, without a reinstall'
+store "s.save(s.read().revision,{CAPTCHA_TYPE:'none'})"
+dc restart electerm-web >/dev/null 2>&1
+wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
 
 step 'revoke-repair restores Nginx; uninstall removes the agent'
 bash "$src/install.sh" docker revoke-repair --compose-file "$compose" --yes >"$WORK/revoke.log" 2>&1 || { cat "$WORK/revoke.log"; fail 'revoke failed'; }

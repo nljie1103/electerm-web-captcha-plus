@@ -236,7 +236,7 @@ def prove(target, helper, condition, trust, found, add, section):
     except FAILURES as exc:
         add(section, 'error', messages.explain(exc))
         return None
-    result = {'verified': [], 'refused': [], 'untrusted': [], 'ignored': []}
+    result = {'verified': [], 'refused': [], 'untrusted': [], 'ignored': [], 'targets': {}}
     targets = {s['domain']: s['target'] for s in found['sites']}
     for domain, site in sites.items():
         if site['refused']:
@@ -244,7 +244,8 @@ def prove(target, helper, condition, trust, found, add, section):
             add(section, 'error', f'{domain}: ' + messages.code(site['refused']))
             continue
         try:
-            nginx_route.proof_check(domain, site['target'] or targets.get(domain))
+            target_now = site['target'] or targets.get(domain)
+            nginx_route.proof_check(domain, target_now)
         except nginx_route.ProofFailed as exc:
             code = exc.code or 'proxy-proof-failed'
             result['refused'].append((domain, code))
@@ -259,6 +260,7 @@ def prove(target, helper, condition, trust, found, add, section):
             )
             continue
         result['verified'].append(domain)
+        result['targets'][domain] = nginx_route.listener(target_now or {})
         add(
             section,
             'ok',

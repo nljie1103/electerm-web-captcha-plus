@@ -78,6 +78,19 @@ test('cold start waits for readiness and warms up every configured type; concurr
   assert.equal(service.state(), 'disabled')
 })
 
+test('stop settles when the process is gone, at once if there is none', async () => {
+  await createManagedTianai({ ...fakeJava() }).stop()
+  const java = fakeJava()
+  const service = createManagedTianai({ ...java })
+  await service.generate('SLIDER')
+  let gone = false
+  java.spawned[0].once('exit', () => {
+    gone = true
+  })
+  await service.stop()
+  assert.equal(gone, true)
+})
+
 test('idle sleep waits for outstanding challenges, then frees the process; the next request wakes it', async () => {
   const java = fakeJava()
   const service = createManagedTianai({ ...java, idleMs: 40, challengeTtl: 300 })

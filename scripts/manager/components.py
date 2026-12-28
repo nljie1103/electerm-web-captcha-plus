@@ -98,7 +98,39 @@ def runtime(destination):
 
 def runtime_present(destination):
     folder = runtime(destination)
-    return (folder / 'tianai-enabled').is_file() or (folder / 'jre').exists()
+    try:
+        return (folder / 'tianai-enabled').is_file() or (folder / 'jre').exists()
+    except PermissionError:
+        # It is there, but closed to this user (runtime_fault says why).
+        return True
+
+
+def runtime_fault(destination):
+    """Why a runtime that is not whole cannot be used, or repaired in place:
+    'wrong-owner', 'permissions', 'read-only' (the storage), or None when files
+    are missing or changed. Looks only; a repair builds a new runtime from the
+    verified archive and never changes the owner or mode of anything else."""
+    destination = Path(destination)
+    try:
+        if os.statvfs(destination).f_flag & os.ST_RDONLY:
+            return 'read-only'
+        owner = destination.stat().st_uid
+    except OSError:
+        return None
+    closed = False
+    path = runtime(destination)
+    for name in ('', 'jre', 'bin', 'java'):
+        path = path / name if name else path
+        try:
+            info = path.lstat()
+        except PermissionError:
+            return 'permissions'
+        except OSError:
+            break
+        if info.st_uid != owner:
+            return 'wrong-owner'
+        closed = closed or not info.st_mode & 0o100
+    return 'permissions' if closed else None
 
 
 def runtime_state(destination, deep=False):
@@ -132,6 +164,20 @@ def runtime_state(destination, deep=False):
     except (OSError, ValueError, KeyError, TypeError):
         return 'damaged'
     return 'installed'
+
+
+def carry_over(previous, stage):
+    """Copy the runtime of the replaced release into the new one, when it is
+    whole. One with a wrong owner, wrong modes or changed files is not carried
+    on: the setup step then installs it again from the verified archive."""
+    if runtime_state(previous) != 'installed':
+        return False
+    try:
+        shutil.copytree(runtime(previous), runtime(stage), symlinks=True)
+        return True
+    except (shutil.Error, OSError):
+        shutil.rmtree(runtime(stage), ignore_errors=True)
+        return False
 
 
 def runtime_running(target, info=None):

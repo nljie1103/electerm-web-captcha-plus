@@ -125,6 +125,121 @@ admin() {
   { printf '%s\n' "$CI_ADMIN_PASSWORD"; cat; } | sudo -k -S -p '' -- "$@"
 }
 
+# The units of the scenarios are ordinary ones, with systemd's own limit of
+# 90 s for a stop. Electerm Web of every supported version handles SIGTERM
+# without exiting (src/app/widgets/load-widget.js), so while it runs without
+# CAPTCHA Plus, or with a release before v0.16.0, each stop takes all of them.
+#   host_alone <unit>     a temporary limit for those phases, which are not
+#                         what is measured here
+#   ordinary_unit <unit>  from here on the unit is what an administrator has;
+#                         CAPTCHA Plus must be installed and running
+host_alone() {
+  # In the unit itself: a drop-in of the administrator rules out the grants.
+  grep -q '^TimeoutStopSec=10$' "/etc/systemd/system/$1" || admin sed -i '/^\[Service\]$/a TimeoutStopSec=10' "/etc/systemd/system/$1" </dev/null
+  admin systemctl daemon-reload </dev/null
+}
+ordinary_unit() {
+  admin sed -i '/^TimeoutStopSec=10$/d' "/etc/systemd/system/$1" </dev/null
+  admin systemctl daemon-reload </dev/null
+  [ "$(systemctl show -p TimeoutStopUSec --value "$1")" = 1min\ 30s ] || fail "$1 is not an ordinary unit"
+  ORDINARY_SINCE=$(date '+%Y-%m-%d %H:%M:%S')
+}
+# clean_stops <unit> <what>: since ordinary_unit no stop was forced, and none
+# ended before the host's components, answers and writes were finished.
+clean_stops() {
+  local journal
+  journal=$(admin journalctl -u "$1" -o cat --no-pager --since "$ORDINARY_SINCE" </dev/null)
+  # (a helper of a start that is given up ends with TERM, which is not forced)
+  ! grep -E 'timed out\. Killing|Killing process|status=9/KILL' <<<"$journal" || fail "$2: a stop was forced"
+  confirmed_stops "$2" <<<"$journal"
+  pass "$2: every stop was clean ($(grep -c '^Stopped ' <<<"$journal" || true) stops, limit 90 s)"
+}
+# confirmed_stops <what>, the host's log on stdin
+confirmed_stops() {
+  local ends
+  ends=$(grep -F 'Electerm Web stopped after SIGTERM' || true)
+  [ -n "$ends" ] || fail "$1: no stop is on record"
+  ! grep -vF 'its components, its answers and the writes of CAPTCHA Plus are finished' <<<"$ends" || fail "$1: a stop was not confirmed as clean"
+}
+# slow_component <directory>: writes a user component of the host that takes
+# its time to stop, and records in a file that it began and that it is through.
+slow_component() {
+  mkdir -p "$1/slow-stop"
+  echo '{"name":"slow-stop","version":"1.0.0","main":"main.js","electerm":{"type":"instance"}}' >"$1/slow-stop/package.json"
+  cat >"$1/slow-stop/main.js" <<'JS'
+const { appendFileSync } = require('node:fs')
+exports.widgetInfo = { name: 'Slow stop', type: 'instance' }
+exports.widgetRun = ({ file, ms }) => ({
+  instanceId: 'slow-stop-1',
+  start: async () => ({ success: true }),
+  stop: async () => {
+    appendFileSync(file, 'began ')
+    await new Promise(resolve => setTimeout(resolve, ms))
+    appendFileSync(file, 'finished')
+  }
+})
+JS
+}
+# work_at_stop <base-url> <password> <file> <milliseconds>: that component and
+# a shell run in the host; both are in use until it ends.
+work_at_stop() {
+  local log
+  log=$(mktemp)
+  SIGN_IN_PASSWORD=$2 node /it/stop-work.mjs "$1" "$3" "$4" >"$log" 2>&1 &
+  for _ in $(seq 60); do
+    ! grep -q '^ready' "$log" || return 0
+    sleep 0.5
+  done
+  cat "$log"
+  fail 'the component and the shell did not start'
+}
+# measured_restart <unit> <url>: stop and start, each with its time.
+measured_restart() {
+  local begin stopped ready
+  begin=$(date +%s%3N)
+  admin systemctl stop "$1" </dev/null
+  stopped=$(date +%s%3N)
+  [ "$(systemctl show -p Result --value "$1")" = success ] || fail "$1 did not stop cleanly: $(systemctl show -p Result,ExecMainCode,ExecMainStatus "$1" | tr '\n' ' ')"
+  admin systemctl start "$1" </dev/null
+  wait_status 200 "$2" 60 >/dev/null
+  ready=$(date +%s%3N)
+  [ $((stopped - begin)) -lt 9000 ] || fail "$1 took $((stopped - begin)) ms to stop"
+  pass "$1: stopped in $((stopped - begin)) ms, sign-in page $((ready - stopped)) ms after the start"
+}
+# outage <url> <most seconds> <what> <command...>: how long the address did not
+# answer while the command ran, asked five times a second. The command may be a
+# function that sets variables of the scenario, hence the names here.
+outage() {
+  local _url=$1 _most=$2 _what=$3 _seen _status=0 _watcher _longest
+  shift 3
+  _seen=$(mktemp)
+  (
+    while :; do
+      printf '%s %s\n' "$(date +%s%3N)" "$(curl -sk -o /dev/null -w '%{http_code}' --max-time 2 --noproxy '*' "$_url" || true)"
+      sleep 0.2
+    done
+  ) >"$_seen" 2>/dev/null &
+  _watcher=$!
+  "$@" || _status=$?
+  sleep 1
+  kill "$_watcher" 2>/dev/null || true
+  wait "$_watcher" 2>/dev/null || true
+  _longest=$(awk '{ ok = $2 == 200 } !ok && !since { since = last ? last : $1 } ok && since { if ($1 - since > most) most = $1 - since; since = 0 } ok { last = $1 } END { print most + 0 }' "$_seen")
+  rm -f "$_seen"
+  [ "$_status" = 0 ] || return "$_status"
+  [ "$_longest" -lt $((_most * 1000)) ] || fail "$_what: no answer for $_longest ms"
+  pass "$_what: the sign-in page was away for $_longest ms at most"
+}
+# clean_transcript <text> <what>: the administrator reads stages and results,
+# nothing of the programs behind them.
+clean_transcript() {
+  local foreign
+  foreign=$(tr -d '\r' <<<"$1" | grep -nE '^(npm |> |added [0-9]+ package|found [0-9]+ vuln|up to date|Created symlink|Removed .?/etc|nginx: | *(Container|Network|Volume|Image) [^ ]+ )|parsed OK|\[\+\] ' || true)
+  [ -z "$foreign" ] || { echo "$1"; fail "$2 shows foreign output: $foreign"; }
+  grep -q '^==> ' <<<"$1" || { echo "$1"; fail "$2 names no stage"; }
+  pass "$2: stages and results only"
+}
+
 # Run the official host from ~/electerm-web as a systemd service of deployer.
 # setup_host [public-origin]
 setup_host() {
@@ -153,17 +268,19 @@ WorkingDirectory=$HOME/electerm-web
 Environment=NODE_ENV=production
 ExecStart=$(command -v node) $HOME/electerm-web/src/app/app.js
 Restart=on-failure
-# Upstream Electerm Web handles SIGTERM without exiting
-# (src/app/widgets/load-widget.js), so a stop otherwise waits the default
-# 90 s before SIGKILL. The shorter timeout keeps the scenarios fast.
-TimeoutStopSec=10
 
 [Install]
 WantedBy=multi-user.target
 UNIT
-  admin systemctl daemon-reload
+  host_alone electerm-web.service
   admin systemctl enable --now electerm-web.service >/dev/null 2>&1
   wait_status 200 http://127.0.0.1:5577/
+}
+
+# altcha_sign_in <base-url> <password> <installed extension>: signs in as a
+# browser does when ALTCHA guards the sign-in; the work it asks for is done.
+altcha_sign_in() {
+  SIGN_IN_PASSWORD=$2 node /it/altcha-sign-in.mjs "$1" "$3"
 }
 
 # site_path <domain>: the file holding the site's proxied location for this

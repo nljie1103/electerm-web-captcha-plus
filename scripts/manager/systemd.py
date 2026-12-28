@@ -9,7 +9,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import common, lang
+from . import common, lang, progress
 
 
 def sudo_listing_allows(listing, command):
@@ -66,6 +66,12 @@ def unrestricted_sudo():
     )
 
 
+def ask_password(sudo):
+    """sudo asks on the terminal, and its answers stay visible there."""
+    with progress.waiting():
+        common.run(sudo, '-v')
+
+
 # Units whose stop and start this run performed with fresh, noninteractive sudo.
 _proven = {}
 
@@ -102,7 +108,7 @@ class SystemdControl:
                     os.environ.get('CAPTCHA_PLUS_NONINTERACTIVE') != '1',
                     'Noninteractive service authorization unavailable; run the installer on the host to authorize updates.',
                 )
-                common.run(self.sudo, '-v')
+                ask_password(self.sudo)
             if os.environ.get('CAPTCHA_PLUS_NONINTERACTIVE') != '1':
                 for action in ('stop', 'start'):
                     common.run(
@@ -143,7 +149,7 @@ class SystemdControl:
                     os.environ.get('CAPTCHA_PLUS_NONINTERACTIVE') != '1',
                     'Service authorization expired',
                 )
-                common.run(self.sudo, '-v')
+                ask_password(self.sudo)
             if self.passwordless:
                 # Ignore cached credentials, so the restart itself proves the
                 # passwordless rule and needs no separate verification restart.
@@ -153,6 +159,39 @@ class SystemdControl:
                 common.run(self.sudo, '-n', '--', self.binary, action, self.unit)
         else:
             common.run(self.binary, action, self.unit)
+
+
+def span(text):
+    """Seconds of a systemd time span such as "1min 30s"; None for infinity
+    or anything else."""
+    units = {'us': 1e-6, 'ms': 1e-3, 's': 1, 'min': 60, 'h': 3600, 'd': 86400}
+    parts = [re.fullmatch(r'([0-9.]+)(us|ms|s|min|h|d)', part) for part in text.split()]
+    if not parts or None in parts:
+        return None
+    return round(sum(float(p.group(1)) * units[p.group(2)] for p in parts))
+
+
+def slow_stop(unit, destination):
+    """The unit's own stop limit in seconds when the service now running will
+    use all of it, else None.
+
+    Electerm Web handles SIGTERM without exiting (upstream,
+    src/app/widgets/load-widget.js), so systemd waits and then kills it. From
+    v0.16.0 on the extension ends the process (runtime/graceful-stop.js); an
+    earlier one, or a host without it, is stopped the slow way once more. The
+    limit is the administrator's and is not changed.
+    """
+    if (destination / 'runtime' / 'graceful-stop.js').is_file():
+        return None
+    try:
+        shown = common.run(
+            'systemctl', 'show', unit, '-p', 'ActiveState', '-p', 'TimeoutStopUSec', capture=True
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    values = dict(line.split('=', 1) for line in shown.splitlines() if '=' in line)
+    limit = span(values.get('TimeoutStopUSec', ''))
+    return limit if values.get('ActiveState') == 'active' and limit and limit >= 15 else None
 
 
 def source_probe_config(host, unit):
@@ -195,6 +234,7 @@ def check_source_http(unit, config, extension=True):
             conn.close()
 
     for _ in range(30):
+        progress.tick()
         try:
             if (
                 get('/') == 200

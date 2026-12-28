@@ -11,11 +11,33 @@ the internal consistency checks it names.
 """
 
 import re
+import subprocess
 
 from . import lang
 from .common import ROOT
 
 ZH = {
+    'Compose file indented with tabs': 'Compose 文件使用了制表符缩进',
+    'Multi-document Compose file': 'Compose 文件包含多个文档（---）',
+    'Expected one block-style services: mapping': 'services: 没有写成逐行缩进的形式',
+    'Empty services mapping': 'services: 下没有服务',
+    'Service {} is not a block-style mapping': '服务 {} 没有写成逐行缩进的形式',
+    'Empty service': '服务没有内容',
+    'Service uses YAML merge keys': '服务使用了 YAML 合并键（<<）',
+    'Duplicate volumes key': '服务中有重复的 volumes',
+    'volumes: is not written as a list': 'volumes: 不是列表',
+    'volumes: is not a block-style sequence': 'volumes: 不是列表',
+    'The security database cannot be decrypted with its key': '安全数据库无法用其密钥解密',
+    'The security settings changed meanwhile; run this again': '安全设置在此期间已被修改，请重新运行',
+    'The replacement CAPTCHA did not pass its own test; nothing was changed': '用于替换的验证码没有通过自检，未做任何更改',
+    'The sign-in CAPTCHA could not be read; is the service running?': '无法读取登录验证码配置，请确认服务正在运行',
+    'Request refused': '请求被拒绝',
+    'Cannot determine the service of this deployment': '无法确定此部署的服务',
+    'The installed release cannot do this yet; upgrade CAPTCHA Plus first': '已安装的版本尚不支持此操作，请先升级 CAPTCHA Plus',
+    'Not a CAPTCHA of the sign-in of this deployment': '该平台不是此部署的登录验证码',
+    'The sign-in has no CAPTCHA; there is nothing to replace': '当前登录没有启用验证码，无需更换',
+    'The sign-in page does not offer the new CAPTCHA': '登录页没有提供新的验证码',
+    'Putting the previous sign-in CAPTCHA back...': '正在恢复原来的登录验证码……',
     # Deployment and prerequisites
     'Install first.': '请先安装 CAPTCHA Plus。',
     'CAPTCHA Plus is not installed in this deployment': '此部署没有安装 CAPTCHA Plus',
@@ -221,7 +243,7 @@ ZH = {
     'nginx.service is not running': 'nginx.service 没有运行',
     'nginx.service reports no main process ID': 'nginx.service 没有报告主进程',
     '{}, and no other Nginx is running on this host': '{}，且本机没有其他正在运行的 Nginx',
-    'Nginx runs in a container or another mount namespace, which this repair cannot manage; add the proxy proof to its configuration by hand (docs/install.md, manual reverse proxy)': 'Nginx 运行在容器或其他挂载命名空间中，此修复功能无法管理；请按 docs/install.zh-CN.md 手动加入代理证明',
+    'Nginx runs in a container or another mount namespace, which this repair cannot manage; add the proxy proof to its configuration by hand (docs/install.md, Limits and manual setup)': 'Nginx 运行在容器或其他挂载命名空间中，此修复功能无法管理；请按 docs/install.zh-CN.md 手动加入代理证明',
     'more than one Nginx is running on this host outside nginx.service': '本机在 nginx.service 之外运行着多个 Nginx',
     'nginx.service runs more than one Nginx master': 'nginx.service 运行着多个 Nginx 主进程',
     'nginx.service main process is not a root Nginx master': 'nginx.service 的主进程不是以 root 运行的 Nginx 主进程',
@@ -339,10 +361,28 @@ def code(name, language=None):
     return zh if (language or lang.current()) == 'zh' else en
 
 
+def failed_program(exc, language=None):
+    """Which program failed; its whole command line, with paths and possibly
+    values, is in the operation log only."""
+    words = [str(a) for a in (exc.cmd if isinstance(exc.cmd, (list, tuple)) else [exc.cmd])]
+    if words[1:2] == ['-c']:
+        words = words[2].split()
+    while len(words) > 1 and (words[0].endswith('sudo') or words[0].startswith('-')):
+        words = words[1:]
+    name = ' '.join([words[0].rsplit('/', 1)[-1], *(w for w in words[1:3] if w.isalpha())])
+    return lang.t(
+        f'程序 {name} 执行失败（退出码 {exc.returncode}）',
+        f'{name} failed (exit status {exc.returncode})',
+        language,
+    )
+
+
 def explain(exc, language=None):
     """What to tell the administrator about an exception."""
     if isinstance(exc, KeyboardInterrupt):
         return text('Interrupted with Ctrl+C', language)
+    if isinstance(exc, subprocess.CalledProcessError):
+        return failed_program(exc, language)
     own = getattr(exc, 'code', None)
     if own and str(exc) == own:
         return code(own, language)

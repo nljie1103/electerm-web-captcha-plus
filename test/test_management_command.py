@@ -353,6 +353,15 @@ class Commands(Home):
         base = ['--compose-file', '/srv/a.yaml', '--service', 'electerm-web']
         self.assertEqual(runs[0][0], ['docker', 'restart', *base, '--yes'])
 
+    def test_recover_captcha_is_the_installers_plan_for_one_deployment(self):
+        base = ['--compose-file', '/srv/a.yaml', '--service', 'electerm-web']
+        code, text, runs = self.cli('recover-captcha', '--lang', 'en')
+        self.assertEqual((code, runs[0][0]), (0, ['docker', 'recover-captcha', *base]))
+        code, text, runs = self.cli('recover-captcha', 'turnstile', '--lang', 'en')
+        self.assertEqual(runs[0][0], ['docker', 'recover-captcha', *base, '--replace', 'turnstile'])
+        code, text, runs = self.cli('recover-captcha', 'none', '--lang', 'en')
+        self.assertEqual((code, runs), (2, []))
+
     def test_several_deployments_need_a_choice_for_changes(self):
         items = [
             ('docker', Path('/srv/a.yaml'), None, 'electerm-web', True),

@@ -17,7 +17,7 @@ status alone.
 import json
 import os
 
-from . import lang, messages
+from . import lang, messages, progress
 
 LABELS = {
     'done': '完成 / Done',
@@ -87,6 +87,7 @@ def stage(name):
     """What the run is doing now; named if it fails."""
     assert name in STAGES
     _state['stage'] = name
+    progress.stage(name, STAGES[name])
 
 
 def touched():
@@ -100,6 +101,11 @@ def was_touched():
 
 def cancel():
     _state['status'] = 'cancelled'
+
+
+def output(lines):
+    """The last lines of the program whose failure ended the run."""
+    _state['output'] = list(lines)
 
 
 def fail(reason, rollback='not-applicable', version=None, service=None):
@@ -134,6 +140,11 @@ def render():
         ):
             if value:
                 out.append('  ' + lang.pick(label) + colon + messages.text(value))
+        if _state.get('output'):
+            out.append(
+                '  ' + lang.pick('失败程序的最后输出 / Last output of the program that failed')
+            )
+            out.extend('    | ' + line for line in _state['output'])
     if _facts:
         out.append('')
         for label, value in _facts:

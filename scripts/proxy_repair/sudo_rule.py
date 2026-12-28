@@ -5,7 +5,6 @@ import os
 import pwd
 import re
 import shutil
-import subprocess
 import tempfile
 from pathlib import Path
 
@@ -38,6 +37,16 @@ def rule(user, helper, actions=root_helper.ACTIONS):
     )
 
 
+def _plan_file(folder, private):
+    """The repair plan as a file to install from. It holds the token between
+    Nginx and this deployment, so nobody else may read it, from the first byte."""
+    path = Path(folder) / 'plan.json'
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, 'w', encoding='utf8') as out:
+        json.dump(private, out)
+    return path
+
+
 def install_authorization(helper, private, user, web):
     """Create the helper directory, code and plan; with web, also the sudo rule.
 
@@ -64,9 +73,7 @@ def install_authorization(helper, private, user, web):
     try:
         proxy_config.root_owned(helper.parent)
         with tempfile.TemporaryDirectory(prefix='captcha-plus-proxy-auth-') as work:
-            plan = Path(work) / 'plan.json'
-            plan.write_text(json.dumps(private))
-            plan.chmod(0o600)
+            plan = _plan_file(work, private)
             for name, src, mode in root_helper.HELPER_FILES:
                 common.run(
                     'sudo',
@@ -105,10 +112,8 @@ def install_authorization(helper, private, user, web):
 
 def remove_authorization(helper):
     """Undo install_authorization: the rule and the directory it created."""
-    subprocess.run(
-        common.root_command(['sudo', 'rm', '-f', '--', root_helper.policy_for(helper)]), check=False
-    )
-    subprocess.run(common.root_command(['sudo', 'rm', '-rf', '--', helper.parent]), check=False)
+    common.succeeds('sudo', 'rm', '-f', '--', root_helper.policy_for(helper))
+    common.succeeds('sudo', 'rm', '-rf', '--', helper.parent)
 
 
 def existing_rule(helper, user):
@@ -184,8 +189,6 @@ def update_plan(helper, private):
     common.require(not helper.parent.is_symlink(), 'Invalid helper directory')
     staged = helper.parent / '.plan.json.new'
     with tempfile.TemporaryDirectory(prefix='captcha-plus-proxy-plan-') as work:
-        plan = Path(work) / 'plan.json'
-        plan.write_text(json.dumps(private))
-        plan.chmod(0o600)
+        plan = _plan_file(work, private)
         common.run('sudo', 'install', '-o', 'root', '-g', 'root', '-m', '0600', plan, staged)
     common.run('sudo', 'mv', '-f', '-T', '--', staged, helper.parent / 'plan.json')

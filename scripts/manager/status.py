@@ -1,8 +1,9 @@
 """The state of a deployment as the menu shows it.
 
 collect() only looks: files, `docker inspect`, `systemctl is-active`, the
-process list and one request to the service's own loopback listener. It
-never contacts GitHub, never starts or wakes Tianai, restarts nothing and
+process list, one request to the service's own loopback listener and, after
+a proxy repair, one HTTPS request per repaired domain to this host's own
+Nginx (proxy_repair/verification.py). It never contacts GitHub, never starts or wakes Tianai, restarts nothing and
 writes nothing, so it can run every time the menu opens. What cannot be read
 is "unknown", never assumed to be fine; "verified" is used only for what was
 actually verified and recorded.
@@ -40,6 +41,8 @@ STATES = {
     'direct': ('直连模式', 'Direct connections', None),
     'verified': ('已验证', 'Verified', '32'),
     'partial': ('部分域名已验证', 'Verified for some domains', '33'),
+    'stale': ('已失效', 'No longer valid', '31'),
+    'unconfirmed': ('当前无法确认', 'Cannot be confirmed now', '33'),
     'not-verified': ('未验证', 'Not verified', '33'),
     'loaded': ('已加载', 'Loaded', '32'),
     'not-loaded': ('未加载，登录只受密码保护', 'Not loaded: password-only sign-in', '31'),
@@ -203,7 +206,8 @@ def permissions(target):
 
 
 def real_ip(target):
-    """(state, time of the recorded verification or None)."""
+    """(state now, time of the last complete verification or None, what was
+    found for every domain: [(domain, 'holds'|'lost'|'unknown'|'left')])."""
     from proxy_repair import diagnosis, verification
 
     from . import backups
@@ -215,13 +219,16 @@ def real_ip(target):
             env = docker_host.container_env(info) if info else {}
             trust = {k: env.get(k) for k in docker_host.TRUST_KEYS}
             if os.geteuid() != 0 and docker_host.trust_file(target.home).exists():
-                return 'unknown', None
+                return 'unknown', None, []
         directory = diagnosis.record_dir(target)
         record = verification.load(directory) if directory else None
-        state = verification.state(trust or {}, record)
-        return state, record['at'] if state in ('verified', 'partial', 'failed') else None
+        state, found = verification.now(trust or {}, record)
+        dated = state in ('verified', 'partial', 'failed', 'stale', 'unconfirmed')
+        known = {domain for domain, _ in found}
+        left = [(d, 'left') for d, _ in verification.left_out(record) if d not in known]
+        return state, record['at'] if dated else None, found + left if found else []
     except READ_ERRORS:
-        return 'unknown', None
+        return 'unknown', None, []
 
 
 def tianai(target, info=None, service='running'):
@@ -261,6 +268,8 @@ def collect(target):
         'extension': None,
         'listener': listener,
         'domains': None,
+        'other_sites': [],
+        'recorded_domains': [],
     }
     if installed:
         out['extension'] = answer or 'stopped'
@@ -270,12 +279,12 @@ def collect(target):
             if registration != 'extension':
                 out['extension'] = 'not-loaded'
         out['registration'] = registration
-    if listener and listener[0] == '127.0.0.1':
-        out['domains'] = overview.site_names(listener[1])
+    port = listener[1] if listener and listener[0] == '127.0.0.1' else None
+    out.update(overview.domain_facts(target, port))
     out['tianai'] = tianai(target, info, service) if installed else 'not-installed'
     if installed:
         out.update(permissions(target))
-        out['real_ip'], out['verified_at'] = real_ip(target)
+        out['real_ip'], out['verified_at'], out['real_ip_domains'] = real_ip(target)
     else:
         out.update(
             update='unauthorized',
@@ -286,6 +295,7 @@ def collect(target):
             service_name=None,
             real_ip='not-configured',
             verified_at=None,
+            real_ip_domains=[],
         )
     return out
 
@@ -301,11 +311,45 @@ def repair_text(ui, state):
     return shown(ui, state['repair'], (f'（一次性，至 {until}）', f' (single use, until {until})'))
 
 
+def answered(state, *answers):
+    """The domains with one of these answers, as one string."""
+    return ', '.join(d for d, a in state.get('real_ip_domains') or () if a in answers)
+
+
+def by_domain(state):
+    """(zh, en): every domain of the last repair with what holds for it now;
+    a site that lost the proof hides neither the good ones nor the unknown."""
+    words = (
+        ('lost', '不再发送私有证明', 'no longer sends the private proof'),
+        ('unknown', '没有应答', 'does not answer'),
+        ('holds', '仍然有效', 'still verified'),
+        ('left', '未修复', 'not repaired'),
+    )
+    found = [(answered(state, answer), zh, en) for answer, zh, en in words]
+    return (
+        '；'.join(f'{names}：{zh}' for names, zh, _ in found if names),
+        '; '.join(f'{names}: {en}' for names, _, en in found if names),
+    )
+
+
 def real_ip_text(ui, state):
-    if not state.get('verified_at'):
-        return shown(ui, state['real_ip'])
-    at = when(state['verified_at'])
-    return shown(ui, state['real_ip'], (f'（{at}）', f' ({at})'))
+    """The state now, and separately when it was last verified completely."""
+    code, at = state['real_ip'], when(state.get('verified_at'))
+    zh, en = by_domain(state)
+    detail = {
+        'verified': (
+            f'（当前有效；上次完整验证：{at}）',
+            f' (holds now; last complete check: {at})',
+        ),
+        'partial': (
+            f'（当前有效；{zh}；上次完整验证：{at}）',
+            f' (holds now; {en}; last complete check: {at})',
+        ),
+        'stale': (f'（{zh}；上次验证：{at}）', f' ({en}; last verified: {at})'),
+        'unconfirmed': (f'（{zh}；上次验证：{at}）', f' ({en}; last verified: {at})'),
+        'failed': (f'（{at}）', f' ({at})'),
+    }.get(code)
+    return shown(ui, code, detail) if at and detail else shown(ui, code)
 
 
 def tianai_text(ui, code):
@@ -363,16 +407,7 @@ def lines(ui, target, state):
             t('Nginx 修复授权：', 'Nginx Repair Authorization: ') + repair_text(ui, state),
             t('真实访客 IP：', 'Real Client IP: ') + real_ip_text(ui, state),
         ]
-    names = state['domains']
-    out.append(
-        t('关联域名：', 'Associated Domains: ')
-        + (
-            unknown + t('（无法读取 Nginx 配置）', ' (Nginx configuration not readable)')
-            if names is None
-            else f'{len(names)}'
-            + (t('（', ' (') + ', '.join(names) + t('）', ')') if names else '')
-        )
-    )
+    out.append(t('关联域名：', 'Associated Domains: ') + overview.domains_text(ui, state, '0'))
     return out
 
 
@@ -386,6 +421,27 @@ def warnings(ui, state):
             ui.t(
                 '服务正在不带 CAPTCHA Plus 的状态下运行，登录只受密码保护。请选择 1 重新注册并升级。',
                 'The service runs WITHOUT CAPTCHA Plus (password-only sign-in). Choose 1 to register it again.',
+            )
+        )
+    names = answered(state, 'lost')
+    if state['real_ip'] == 'stale':
+        out.append(
+            ui.t(
+                f'{names} 的 Nginx 站点在修复后被改动（例如面板重新生成了配置），真实访客 IP 已不可用。'
+                '请执行“组件管理 → Nginx 反向代理管理 → 立即修复”。',
+                f'The Nginx site of {names} changed after the repair (a panel may have written it again); the '
+                'real client IP is no longer available. Use Component Management → Nginx Reverse Proxy '
+                'Management → Repair Now.',
+            )
+        )
+    names = answered(state, 'unknown')
+    if state['real_ip'] in ('stale', 'unconfirmed') and names:
+        out.append(
+            ui.t(
+                f'{names} 当前没有经 HTTPS 应答，无法确认真实访客 IP 是否仍然有效。请检查 Nginx 是否运行，'
+                '再使用“检测与验证”；这不代表需要重新修复。',
+                f'{names} does not answer over HTTPS, so whether the real client IP still works is not known. '
+                'Check that Nginx runs, then use Detect and Verify; this is no reason to repair again.',
             )
         )
     return out

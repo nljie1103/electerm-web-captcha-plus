@@ -1,5 +1,5 @@
 import { isIP } from 'node:net'
-import { EXPIRED, MISCONFIGURED, probeError, probeHttp, probeSignal, RATE_LIMITED, UNAVAILABLE } from './errors.js'
+import { EXPIRED, MISCONFIGURED, probeError, probeHttp, probeSignal, RATE_LIMITED, UNAVAILABLE, siteverifyAnswer } from './errors.js'
 import { parseHostnames } from './hostnames.js'
 import { vendorRequest } from './vendor-http.js'
 
@@ -29,8 +29,9 @@ export function createHCaptcha(env, request = vendorRequest) {
         })
         const http = probeHttp(response)
         if (http) return http
-        if (!response.ok) return { result: 'inconclusive', code: 'http-' + response.status }
-        const errors = (await response.json())?.['error-codes'] || []
+        const answer = await siteverifyAnswer(response)
+        if (!answer) return { result: 'inconclusive', code: response.ok ? 'unexpected-answer' : 'http-' + response.status }
+        const errors = answer['error-codes'] || []
         if (errors.some(e => keyErrors.includes(e))) return { result: 'config', code: 'keys' }
         return errors.includes('invalid-input-response') ? { result: 'ok' } : { result: 'inconclusive', code: 'unexpected-answer' }
       } catch (e) { return probeError(e) }
@@ -51,12 +52,12 @@ export function createHCaptcha(env, request = vendorRequest) {
           redirect: 'error',
           signal: AbortSignal.timeout(8000)
         })
-        if (!response.ok) {
+        const result = await siteverifyAnswer(response)
+        if (!result) {
           if (response.status === 429) diagnose(RATE_LIMITED)
           else if (response.status >= 500) diagnose(UNAVAILABLE)
           return false
         }
-        const result = await response.json()
         if (result?.success === true) return true
         const errors = Array.isArray(result?.['error-codes']) ? result['error-codes'] : []
         if (errors.some(e => keyErrors.includes(e))) diagnose(MISCONFIGURED)

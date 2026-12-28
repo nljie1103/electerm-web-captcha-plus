@@ -282,9 +282,11 @@ class RetentionTests(unittest.TestCase):
             ('health-check-failed', job_errors.EXIT_HEALTH_CHECK),
             (None, 1),
         ):
+            state = tempfile.TemporaryDirectory()
+            self.addCleanup(state.cleanup)
             with self.subTest(code=code), patch.object(
                 sys, 'argv', ['install.py', 'source', 'upgrade']
-            ), patch.object(
+            ), patch.object(m.command, 'STATE', Path(state.name)), patch.object(
                 m.preflight, 'source', return_value=(Path('/srv/h'), Path('/srv/d'), '0.7.9')
             ), patch.object(
                 source_install, 'source', side_effect=common.InstallError('fixture', code)

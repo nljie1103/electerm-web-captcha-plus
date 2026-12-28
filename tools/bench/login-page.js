@@ -87,9 +87,10 @@ async function vendors(dir) {
   const spki = createHash('sha256').update(new X509Certificate(cert).publicKey.export({ type: 'spki', format: 'der' })).digest('base64')
   const server = https.createServer({ key: readFileSync(join(dir, 'k.pem')), cert }, (req, res) => {
     const name = String(req.headers.host).split(':')[0]
-    const body = sdks[name]?.() || ''
+    const sdk = Object.hasOwn(sdks, name) ? sdks[name] : null
+    const body = typeof sdk === 'function' ? sdk() : ''
     log.push({ url: 'https://' + name + req.url.split('?')[0], bytes: body.length })
-    res.writeHead(sdks[name] ? 200 : 404, { 'Content-Type': 'text/javascript', 'Cache-Control': 'public, max-age=3600', 'Access-Control-Allow-Origin': '*' })
+    res.writeHead(sdk ? 200 : 404, { 'Content-Type': 'text/javascript', 'Cache-Control': 'public, max-age=3600', 'Access-Control-Allow-Origin': '*' })
     res.end(body)
   }).listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -150,6 +151,8 @@ async function visit(page, url, types, logs) {
     click = await page.evaluate(() => {
       // The frame says when its widget can be used, in every version.
       addEventListener('message', (e) => {
+        // Its origin is opaque, or the page's own in old versions.
+        if (e.origin !== 'null' && e.origin !== location.origin) return
         if (e.data?.kind === 'ready') window.__marks.tianaiReady ??= performance.timeOrigin + performance.now()
       })
       window.__marks.click = performance.timeOrigin + performance.now()

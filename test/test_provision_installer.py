@@ -69,8 +69,13 @@ class ProvisionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             previous = root / 'old'
-            (previous / '.runtime/jre').mkdir(parents=True)
+            (previous / '.runtime/jre/bin').mkdir(parents=True)
             (previous / '.runtime/jre/fixture').write_text('existing runtime')
+            (previous / '.runtime/jre/bin/java').write_text('java')
+            (previous / '.runtime/jre/bin/java').chmod(0o755)
+            (previous / '.runtime/jre.manifest.json').write_text(
+                '{"files": {"bin/java": {"size": 4, "sha256": "x", "exec": true}}}'
+            )
 
             def fake_run(*args, cwd=None, **kwargs):
                 if args[0] == 'sh' and args[2].startswith('npm ci'):
@@ -84,15 +89,16 @@ class ProvisionTests(unittest.TestCase):
             def stage(returncode, place=None):
                 tianai = []
 
-                def optional(args, **kwargs):
-                    if args[:1] == ['sh']:
-                        tianai.append(args[2])
-                    return SimpleNamespace(returncode=returncode)
+                def optional(*args, **kwargs):
+                    tianai.append(args[2])
+                    return returncode == 0
 
                 out = io.StringIO()
                 assessed = place or environment.assess(root)
                 with patch.object(common, 'run', side_effect=fake_run) as run, patch.object(
-                    deploy.subprocess, 'run', side_effect=optional
+                    common, 'succeeds', side_effect=optional
+                ), patch.object(
+                    deploy.subprocess, 'run', return_value=SimpleNamespace(returncode=0)
                 ), patch.object(environment, 'assess', return_value=assessed), redirect_stdout(out):
                     result = deploy.stage_release(root / 'new', 'HEAD', previous=previous)
                 return result, tianai, run, out.getvalue()
@@ -131,9 +137,11 @@ class ProvisionTests(unittest.TestCase):
         from contextlib import redirect_stdout
 
         args = ['install.py', 'source', 'upgrade', '--systemd', 'h.service', '--online-update']
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
         with patch.object(sys, 'argv', args), patch.object(
-            source_install, 'source'
-        ) as install, patch.object(
+            m.command, 'STATE', Path(state.name)
+        ), patch.object(source_install, 'source') as install, patch.object(
             m.preflight, 'source', return_value=(Path('/srv/h'), Path('/srv/d'), '0.7.9')
         ), patch.object(
             p, 'assess', return_value={'state': None, 'ctl': None, 'user': 'u', 'settings': None}

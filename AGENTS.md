@@ -415,8 +415,10 @@ while a required tool is unavailable.
   either, and a published Release whose title or description differs from the
   notes. New notes start from `.github/releases/TEMPLATE.md`. Every CI run checks
   the template and all notes files; `check-release.py --releases` checks every
-  published Release, in the Branches workflow, whenever one is published or
-  edited and every six hours. Stable releases only: no
+  published Release: at the end of the release workflow (a Release published
+  with the workflow's own token starts no other workflow), and in the Branches
+  workflow whenever a person publishes or edits one and every six hours. Stable
+  releases only: no
   prerelease and no draft left behind unless the owner asks.
 - Never rewrite published history, move a published tag or edit an earlier
   release without the owner's explicit approval.
@@ -454,8 +456,9 @@ while a required tool is unavailable.
   3. Confirm `python3 tools/check-release.py --branches` passes: GitHub
      lists only `main` and the branches of versions newer than the latest
      published release. The Branches workflow (`.github/workflows/branches.yml`)
-     runs the same check after every branch deletion and every six hours,
-     so a branch left behind fails visibly.
+     runs the same check after every branch deletion by a person and every six
+     hours, and the release workflow after its own deletions, so a branch left
+     behind fails visibly.
 - The release workflow does this by itself after a successful, verified
   publication (`tools/clean-release-branches.sh`); a branch that still differs
   is kept and reported, never deleted blindly. Local copies of the branches

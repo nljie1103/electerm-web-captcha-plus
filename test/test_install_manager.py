@@ -183,6 +183,28 @@ class InstallTests(unittest.TestCase):
             self.assertTrue(ctl.passwordless)
             self.assertNotIn(('/usr/bin/sudo', '-v'), [call.args for call in run.call_args_list])
 
+    def test_one_slow_stop_is_announced_only_when_it_will_happen(self):
+        for text, seconds in (
+            ('1min 30s', 90), ('10s', 10), ('5min', 300), ('1h 2min', 3720),
+            ('infinity', None), ('', None), ('soon', None),
+        ):  # fmt: skip
+            self.assertEqual(systemd.span(text), seconds, text)
+        with tempfile.TemporaryDirectory() as folder:
+            destination = Path(folder)
+            for state, limit, seconds in (
+                ('active', '1min 30s', 90),
+                ('active', '10s', None),
+                ('active', 'infinity', None),
+                ('inactive', '1min 30s', None),
+            ):
+                shown = f'ActiveState={state}\nTimeoutStopUSec={limit}\n'
+                with patch.object(common, 'run', return_value=shown):
+                    self.assertEqual(systemd.slow_stop('h.service', destination), seconds)
+            (destination / 'runtime').mkdir()
+            (destination / 'runtime/graceful-stop.js').touch()
+            with patch.object(common, 'run', side_effect=AssertionError('asked')):
+                self.assertIsNone(systemd.slow_stop('h.service', destination))
+
     def test_sudo_listing_decides_like_sudoers(self):
         stop = '/usr/bin/systemctl stop electerm-web.service'
         start = '/usr/bin/systemctl start electerm-web.service'

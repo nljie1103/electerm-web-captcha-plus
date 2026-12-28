@@ -9,7 +9,7 @@
 //              enforce it (fail closed)
 //   verify     after every service start (ExecStartPost): CAPTCHA Plus must
 //              answer on its management route, or the start fails
-import { existsSync, lstatSync, readFileSync, writeFileSync, unlinkSync, realpathSync } from 'node:fs'
+import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { request } from 'node:http'
 import { parseEnv } from 'node:util'
@@ -38,28 +38,29 @@ const content = header
 // What releases before 0.9.0 generated; upgraded in place.
 const legacy = header + 'import { createExtension } from ' + JSON.stringify(entry.href) + '\nexport const extensions = [createExtension()]\n'
 
-function exists(path) {
+// The registration as it is: its text, null for anything that is not a plain
+// file of its own, undefined when there is none. Checked and read as one open
+// file.
+function registration() {
+  let file
   try {
-    lstatSync(path)
-    return true
-  } catch {
-    return false
-  }
+    file = openSync(config, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  } catch (error) { return error.code === 'ENOENT' ? undefined : null }
+  try {
+    return fstatSync(file).isFile() ? readFileSync(file, 'utf8') : null
+  } finally { closeSync(file) }
 }
 
-let state = 'absent'
-if (exists(config)) {
-  const info = lstatSync(config)
-  const text = info.isFile() && !info.isSymbolicLink() ? readFileSync(config, 'utf8') : null
-  state = text === content ? 'managed' : text === legacy ? 'legacy' : 'custom'
-}
+const text = registration()
+const state = text === undefined ? 'absent' : text === content ? 'managed' : text === legacy ? 'legacy' : 'custom'
 
 function built() {
   if (!['./form.js', './client', './settings/native.js'].every(name => existsSync(new URL(name, entry)))) throw new Error('Run npm ci in the extension directory first')
 }
 
 function write() {
-  if (state === 'legacy') writeFileSync(config, content, { mode: 0o600 })
+  // Never through a link that appeared meanwhile.
+  if (state === 'legacy') writeFileSync(config, content, { flag: constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW })
   else writeFileSync(config, content, { flag: 'wx', mode: 0o600 })
 }
 

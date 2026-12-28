@@ -145,6 +145,12 @@ export function currentEnvironment({ env = process.env, dir = hostDir, read = re
   return { mode: 'source', checkedAt: Date.now(), ...assess(directory) }
 }
 
+// A new container starts about a second before the host has recorded it: for a
+// moment nothing is known about its location, which says nothing about whether
+// Tianai is supported there.
+const unregistered = new Set(['environment-not-recorded', 'environment-stale'])
+export const awaitsRegistration = environment => environment?.mode === 'docker' && environment.state === 'unknown' && unregistered.has(environment.reason)
+
 // Why Tianai may not run in this environment, or null when it may.
 export function environmentBlock(environment) {
   if (environment?.state === 'supported') return null

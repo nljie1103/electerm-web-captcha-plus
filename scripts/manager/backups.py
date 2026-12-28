@@ -47,6 +47,7 @@ REASONS = {
     'before-upgrade': '升级前 / Before an upgrade',
     'before-rollback': '回滚前 / Before a rollback',
     'before-restore': '恢复前 / Before a restore',
+    'before-captcha-recovery': '更换登录验证码前 / Before the sign-in CAPTCHA was replaced',
     'before-update': '在线更新前（仅安全设置） / Before an online update (security settings only)',
     'retired': '旧版本留下的扩展副本（不含安全设置） / Extension copy kept by an earlier release (no security settings)',
 }
@@ -218,9 +219,11 @@ def check_pair(target, settings, image=None):
     try:
         data = json.loads(result.stdout)
     except ValueError:
+        said = [line.strip() for line in (result.stderr or '').splitlines() if line.strip()]
+        # Node.js ends a crash with its version; the reason is further up.
+        reason = [line for line in said if re.match(r'\w*Error\b', line)] or said or ['no answer']
         raise common.InstallError(
-            'The security database copy could not be checked: '
-            + ((result.stderr or '').strip().splitlines() or ['no answer'])[-1][:200]
+            'The security database copy could not be checked: ' + reason[-1][:200]
         ) from None
     return data
 
@@ -354,6 +357,14 @@ def retire(target, backup_id, directory):
     data['extension'].update(
         where='retired', path=str(directory), digest=digest, files=files, bytes=size
     )
+    write_manifest(folder, data)
+
+
+def settings_only(target, backup_id):
+    """An automatic backup of an operation that leaves the extension alone."""
+    folder = store(target) / backup_id
+    data = json.loads((folder / MANIFEST).read_text())
+    data['extension'] = {'version': None, 'where': 'none'}
     write_manifest(folder, data)
 
 
@@ -675,7 +686,9 @@ def surplus(target, keep, found=None):
         if entry['type'] != 'automatic' or entry['id'] in guarded:
             whole += entry['type'] == 'automatic' and entry['reason'] != 'before-update'
             continue
-        if entry['reason'] == 'before-update':
+        # The online update's copies, and operations that left the extension
+        # alone (settings_only): counted on their own.
+        if entry['reason'] == 'before-update' or entry['extension'].get('where') == 'none':
             settings_only += 1
             if settings_only > keep:
                 out.append(entry)

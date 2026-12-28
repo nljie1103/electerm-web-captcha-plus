@@ -203,14 +203,18 @@ the proxy address; see the known limitation in [install.md](install.md).
 
 ## Monitoring
 
-- **Console:** the page shows the current use against each global limit,
-  tracked visitors, the account backoff, whether the service is under
-  pressure, and requests received and rejected by reason for the last minute,
-  hour and 24 hours. It refreshes every 10 seconds.
+- **Console:** the page shows, from the same figures as the command below: the
+  use of each global limit, each local CAPTCHA resource and each provider in the
+  last second and the last 60 seconds, next to its limit, and the work running
+  now; temporary bans and the global pause; tracked visitors; the account
+  backoff and whether the service is under pressure. Requests received and
+  requests refused, by reason, are two separate lists for the last 60 seconds,
+  hour and 24 hours. A refused request uses nothing of a limit. It refreshes
+  every 10 seconds.
 - **Command:** `electerm-captcha limits` (or `limits status`) prints the same
   status, read-only, from `limits-status.json`, which the running extension
   writes atomically with mode 0600 in its settings directory every 30 seconds,
-  with the number of temporary bans and the state of each CAPTCHA service.
+  and the state of each CAPTCHA service.
   It never contacts the web service and changes nothing. A status older than
   90 seconds is reported as possibly stale.
 - **Audit log:** with `RATE_LIMIT_AUDIT=1` an entry `rate-limit-engaged` or

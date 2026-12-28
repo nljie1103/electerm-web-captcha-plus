@@ -1,10 +1,12 @@
 // Java runtime diagnosis: each failure has its own code (Appendix E §6, §11).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmod, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, mkdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { diagnoseCommand, excerpt, JAVA_CODES } from '../runtime/java.js'
+import { diagnoseCommand, diagnoseJava, excerpt, JAVA_CODES, readOnlyStorage, wrongOwner } from '../runtime/java.js'
+import { runtimeReasons, reasonRemedy, reasonText, supportNames } from '../settings/runtime-text.js'
+import { SUPPORT_STATES } from '../runtime/managed-tianai.js'
 
 const root = process.getuid?.() === 0
 const ok = () => ({ status: 0, stderr: 'openjdk version "21.0.13" 2026-11-17 LTS\n' })
@@ -42,6 +44,51 @@ test('a runtime directory without traversal permission is directory-traversal-de
   const { dir, java } = await fixture(t)
   await chmod(join(dir, 'jre', 'bin'), 0o600)
   assert.equal(diagnoseCommand(java, { run: ok }).code, 'directory-traversal-denied')
+})
+
+test('a runtime that belongs to another user has its own diagnosis, only where that is the reason', async (t) => {
+  const { dir, java } = await fixture(t)
+  const { uid } = await stat(java)
+  const owner = { root: dir, uid: uid + 1, container: false }
+  assert.equal(diagnoseCommand(java, { owner }).ok, true, 'usable files may belong to anyone')
+  await chmod(java, 0o600)
+  assert.deepEqual(diagnoseCommand(java, { owner }), { ok: false, code: 'runtime-wrong-owner', detail: 'owner ' + uid + ', expected ' + (uid + 1) })
+  assert.equal(diagnoseCommand(java, { owner: { ...owner, uid } }).code, 'java-permission-denied', 'its own files with changed modes')
+  // In a container everything belongs to the host's user: only a part that
+  // differs from the rest is wrong.
+  assert.equal(wrongOwner(java, { root: dir, uid: 1, container: true }), null)
+  assert.match(wrongOwner(java, { root: dir, container: true, stat: path => ({ uid: path === dir ? 1000 : 0 }) }), /^owner 0, expected 1000$/)
+  assert.equal(wrongOwner(java, { root: dir, uid: 0, container: false, stat: () => ({ uid: 1000 }) }), null, 'root is never refused because of an owner')
+  assert.equal((await stat(java)).mode & 0o777, 0o600, 'looked at, never changed')
+})
+
+test('read-only storage is told apart from a directory that may not be written', async () => {
+  const refuse = code => () => {
+    throw Object.assign(new Error(code), { code })
+  }
+  assert.equal(readOnlyStorage({ container: false, access: refuse('EROFS') }), true)
+  assert.equal(readOnlyStorage({ container: false, access: refuse('EACCES') }), false)
+  assert.equal(readOnlyStorage({ container: false, access: () => {} }), false)
+  assert.equal(readOnlyStorage({ container: true, access: refuse('EROFS') }), false, 'a container sees the extension read-only on purpose')
+  // Only a runtime that is missing there ends as such: a working one needs
+  // nothing written.
+  const missing = diagnoseJava({ env: {}, bundled: '/nowhere/java', readOnly: () => true })
+  assert.deepEqual([missing.code, missing.source], ['storage-read-only', 'bundled'])
+  assert.equal(diagnoseJava({ env: {}, bundled: '/nowhere/java', readOnly: () => false }).code, 'java-missing')
+})
+
+test('every state and reason has its words in both languages, and every fault a remedy', () => {
+  for (const state of SUPPORT_STATES) assert.equal(supportNames[state]?.length, 2, state)
+  for (const code of JAVA_CODES) assert.ok(runtimeReasons.includes(code), code)
+  for (const code of runtimeReasons) {
+    const [en, zh] = reasonText(code)
+    assert.match(zh, /[\u4e00-\u9fff]/, code)
+    assert.doesNotMatch(en + zh, /[a-z]+-[a-z]+-[a-z]+|not-in/, code)
+    const remedy = reasonRemedy(code)
+    if (!['not-in-policy', 'stopped'].includes(code)) assert.equal(remedy?.length, 2, code)
+    assert.doesNotMatch(String(remedy), /chmod|chown|777/, code)
+  }
+  assert.deepEqual(reasonText('something-new'), ['another reason', '其他原因'])
 })
 
 test('a binary for another architecture is unsupported-architecture', { skip: process.platform !== 'linux' && 'ELF only' }, async (t) => {

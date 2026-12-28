@@ -68,6 +68,6 @@ export default function useCaptchaVerification(challenge, answers, setAnswers, o
   }, [challenge, answers, progress])
 
   if (!id || progress.id !== id) return none
-  const { retry, ready, fail, refused } = controller.current
-  return { ...progress, retryPart: retry, partReady: ready, markPartFailed: fail, refused }
+  const { retry, loaded, ready, fail, refused } = controller.current
+  return { ...progress, retryPart: retry, partLoaded: loaded, partReady: ready, markPartFailed: fail, refused }
 }

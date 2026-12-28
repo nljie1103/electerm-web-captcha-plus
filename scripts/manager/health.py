@@ -21,11 +21,15 @@ from . import (
     compose_registration,
     docker_host,
     limits_status,
+    nginx_sites,
     persistence,
     signature,
     status,
 )
 from .target import READ_ERRORS
+
+# isort: split
+from proxy_repair import near_misses
 
 SECTIONS = {
     'core': ('核心服务', 'Core Services'),
@@ -59,6 +63,30 @@ PROBES = {
     'RESTRICTED': ('error', '此部署位置不支持', 'not supported in this location'),
 }
 COMMERCIAL = ('tencent', 'geetest', 'turnstile', 'hcaptcha', 'recaptcha')
+
+
+# components.runtime_fault: the cause and what puts it right.
+RUNTIME_FAULTS = {
+    None: (
+        '文件缺失或被修改，请执行“安装或修复”',
+        'files missing or changed; use Install or Repair',
+    ),
+    'wrong-owner': (
+        '属于其他用户，服务无法使用；请执行“安装或修复”，它会用已验证的安装包重建运行时，不改动其他文件的所有者',
+        'belongs to another user, so the service cannot use it; use Install or Repair: it builds the '
+        'runtime again from the verified archive and changes the owner of nothing else',
+    ),
+    'permissions': (
+        '文件权限已被更改，服务无法使用；请执行“安装或修复”，它会用已验证的安装包重建运行时，不改动其他文件的权限',
+        'its permissions were changed, so the service cannot use it; use Install or Repair: it builds '
+        'the runtime again from the verified archive and changes the permissions of nothing else',
+    ),
+    'read-only': (
+        '文件缺失或被修改，且此部署位于只读存储上；请先将存储改为可写，或移动部署，再执行“安装或修复”',
+        'files missing or changed, and this deployment is on read-only storage; make it writable or '
+        'move the deployment first, then use Install or Repair',
+    ),
+}
 
 
 class Check:
@@ -252,13 +280,9 @@ class Check:
             self.add(s, 'info', '天爱运行时：未安装', 'Tianai runtime: not installed')
         else:
             whole = components.runtime_state(target.destination, deep=True) == 'installed'
-            self.add(
-                s,
-                'ok' if whole else 'error',
-                '天爱运行时：' + ('文件完整' if whole else '文件缺失或被修改，请执行“安装或修复”'),
-                'Tianai runtime: '
-                + ('files intact' if whole else 'files missing or changed; use Install or Repair'),
-            )
+            fault = None if whole else components.runtime_fault(target.destination)
+            zh, en = ('文件完整', 'files intact') if whole else RUNTIME_FAULTS[fault]
+            self.add(s, 'ok' if whole else 'error', '天爱运行时：' + zh, 'Tianai runtime: ' + en)
             self.add(
                 s,
                 'ok' if state['tianai'] in ('running', 'sleeping') else 'info',
@@ -303,8 +327,53 @@ class Check:
 
     # Network ----------------------------------------------------------------
 
+    def nginx(self, s):
+        """Nginx itself, and the sites in front of this deployment, as far as
+        this user can see them. What cannot be seen is said to be unknown."""
+        found = self.nginx_found = nginx_sites.presence()
+        at = found['binary'] or ''
+        level, zh, en = {
+            'running': ('ok', f'Nginx：正在运行 {at}', f'Nginx: running {at}'),
+            'stopped': (
+                'warn',
+                f'Nginx：已安装但没有运行（{at}）；域名暂时无法访问，请启动 Nginx',
+                f'Nginx: installed but not running ({at}); its sites cannot be reached until it is started',
+            ),
+            'inaccessible': (
+                'info',
+                'Nginx：此主机上有 Nginx，但当前用户无权查看其状态；需要时用 sudo electerm-captcha doctor 检查',
+                'Nginx: there is one on this host, but this user may not look at it; use sudo electerm-captcha doctor if you need to',
+            ),
+            'absent': (
+                'info',
+                'Nginx：没有找到（已检查系统目录、面板目录与运行中的进程）',
+                'Nginx: not found (system and panel directories and the running processes were checked)',
+            ),
+        }[found['state']]
+        self.add(s, level, zh.rstrip(), en.rstrip())
+        state = self.state
+        if found['state'] == 'running' and state.get('domains') is None:
+            recorded = state.get('recorded_domains')
+            self.add(
+                s,
+                'info',
+                '站点：当前用户无法读取 Nginx 配置，未核对转发'
+                + (f'；部署中的记录为 {", ".join(recorded)}' if recorded else ''),
+                'Sites: this user cannot read the Nginx configuration, so the route is not verified'
+                + (f'; the deployment has {", ".join(recorded)} on record' if recorded else ''),
+            )
+        for miss in state.get('other_sites') or ():
+            (zh, en), (zh_do, en_do) = near_misses.KINDS[miss['kind']]
+            self.add(
+                s,
+                'warn',
+                f'{near_misses.label(miss)}：{zh}（{miss["place"]}）。{zh_do}',
+                f'{near_misses.label(miss)}: {en} ({miss["place"]}). To change that: {en_do}',
+            )
+
     def network(self):
         s, target, env = 'network', self.target, self.env
+        self.nginx(s)
         exposed = None
         if target.kind == 'docker' and self.info:
             ports = ((self.info.get('NetworkSettings') or {}).get('Ports') or {}).values()
@@ -361,19 +430,36 @@ class Check:
         state, at = self.state['real_ip'], self.state['verified_at']
         zh, en = self.shown(state)
         when = status.when(at)
+        each_zh, each_en = status.by_domain(self.state)
+        remedy = {
+            'configured': ('；可用“检测与验证”验证', '; use Detect and Verify'),
+            'partial': (f'；{each_zh}', f'; {each_en}'),
+            'stale': (
+                f'；{each_zh}。站点配置已被改动，请执行“立即修复”',
+                f'; {each_en}. A site was changed: use Repair Now',
+            ),
+            'unconfirmed': (
+                f'；{each_zh}。请检查 Nginx 后使用“检测与验证”；这不代表需要重新修复',
+                f'; {each_en}. Check Nginx, then use Detect and Verify; this is no reason to repair again',
+            ),
+        }.get(state, ('', ''))
         self.add(
             s,
-            {'verified': 'ok', 'failed': 'error', 'direct': 'ok', 'not-configured': 'info'}.get(
-                state, 'warn'
-            ),
+            {
+                'verified': 'ok',
+                'failed': 'error',
+                'stale': 'error',
+                'direct': 'ok',
+                'not-configured': 'info',
+            }.get(state, 'warn'),
             '真实访客 IP：'
             + zh
-            + (f'（{when}，在本机经 HTTPS 验证）' if at else '')
-            + ('；可用“检测与验证”验证' if state == 'configured' else ''),
+            + (f'（上次完整验证：{when}，在本机经 HTTPS）' if at else '')
+            + remedy[0],
             'Real client IP: '
             + en
-            + (f' ({when}, over HTTPS on this host)' if at else '')
-            + ('; use Detect and Verify' if state == 'configured' else ''),
+            + (f' (last complete check: {when}, over HTTPS on this host)' if at else '')
+            + remedy[1],
         )
         if self.summary and self.summary.get('whitelist'):
             trusted = state in ('verified', 'partial', 'direct')
@@ -409,6 +495,14 @@ class Check:
         login = summary.get('login')
         for name, label in PROVIDERS.items():
             self.provider(name, label, name in types, login)
+        if any(name in COMMERCIAL or name == 'tianai' for name in types):
+            self.add(
+                s,
+                'info',
+                '若登录验证码无法通过，请在宿主运行 electerm-captcha recover-captcha，改用本服务器自带的 ALTCHA（密码与二次验证不变）',
+                "If nobody can pass the sign-in CAPTCHA, run electerm-captcha recover-captcha on this host to use the server's own "
+                'ALTCHA instead (password and second factor stay)',
+            )
         if types:
             fallback = summary['failover']
             self.add(
@@ -552,7 +646,6 @@ def tools(ui):
         ('Docker', ['docker', '--version']),
         ('Compose', ['docker', 'compose', 'version']),
         ('systemd', ['systemctl', '--version']),
-        ('Nginx', ['nginx', '-v']),
         ('Node.js', ['node', '--version']),
     ):
         try:
@@ -561,6 +654,13 @@ def tools(ui):
         except (OSError, subprocess.SubprocessError):
             text = ui.t('未找到', 'not found')
         out.append((name, text))
+    # Its state and the reason why it may be unknown are in the check itself.
+    found = nginx_sites.presence()
+    text = found['version'] or {
+        'absent': ui.t('未找到', 'not found'),
+        'inaccessible': ui.t('当前用户无权查看', 'not visible to this user'),
+    }.get(found['state'], ui.t('版本未知', 'version unknown'))
+    out.insert(3, ('Nginx', text + (f' ({found["binary"]})' if found['binary'] else '')))
     return out
 
 

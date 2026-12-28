@@ -187,7 +187,7 @@ class Setup(Clean):
                 (backups, 'create', lambda t, r, copy_extension: calls.append('backup ' + r) or {'id': 'b1'}),
                 (backups, 'retire', lambda t, i, path: calls.append(f'retire {i} {path}')),
                 (backups, 'discard', lambda t, i: calls.append('discard ' + i)),
-                (backups, 'prune', lambda t: calls.append('prune')),
+                (backups, 'prune', lambda t, keep=None: calls.append('prune')),
                 (results, 'deployment_facts', lambda t: calls.append('facts')),
             ):  # fmt: skip
                 stack.enter_context(patch.object(obj, name, value))
@@ -276,7 +276,11 @@ class Interruption(Clean):
 
     def main(self, action):
         out = io.StringIO()
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
         with patch.object(install, 'handler', lambda args: action), patch.object(
+            install.command, 'STATE', Path(state.name)
+        ), patch.object(
             sys, 'argv', ['install.py', 'source', 'upgrade', '--host', '/srv/h']
         ), contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             return install.main(), out.getvalue()

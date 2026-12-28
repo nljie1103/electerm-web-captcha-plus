@@ -59,10 +59,11 @@ The console (CAPTCHA page → Tianai runtime, and Deployment → Deployment loca
 |:---|:---|:---|
 | `supported` | The location is supported and the runtime passed its checks | Nothing |
 | `protected_environment` | The deployment is inside a BaoTa-protected tree | Use a remote provider, or deploy outside the tree (below) |
-| `unknown` | The location could not be verified (for example no host record for this container yet) | Wait a minute for the host agent; if it stays, check that the host agent runs |
+| `pending` | A new container that the host has not recorded yet; Tianai is off meanwhile | Nothing; it takes about a second, 30 at most |
+| `unknown` | The location could not be verified (for example no host record for this container) | Check that the host agent runs |
 | `restricted` | Tianai is not selected for login | Select it on the CAPTCHA page |
 | `runtime_missing` | The bundled Java runtime is not installed | Run the installer's update (or `npm run setup`) |
-| `permission_denied` | The bundled Java or a directory on its path cannot be executed or entered | Run the installer's update; it replaces the runtime from its verified archive |
+| `permission_denied` | The bundled Java or a directory on its path cannot be executed or entered, or belongs to another user; the console says which | Run `electerm-captcha repair`; it replaces the runtime from its verified archive |
 | `integrity_failed` | The bundled runtime or the Tianai JAR differs from what was installed | Run the installer's update |
 | `unavailable` | Java does not run here (architecture, libraries, version, start failure) | See the reason shown and the [Tianai runtime](install.md#the-built-in-tianai-runtime) |
 
@@ -113,11 +114,11 @@ another Compose file: it reports the conflict in its journal and on the console 
 |:---|:---|
 | Tianai shows "Not supported: BaoTa-managed directory" | The deployment's real path is inside a protected tree. Use a remote provider or move the deployment (above). |
 | Tianai worked, then stopped after a panel restart | Typical of BaoTa's permission reset on an older release. This release keeps Tianai disabled in such trees; move the deployment out. |
-| Tianai shows "Environment not verified" on Docker | The container has no host record for its id yet. It is written right after installation and by the host agent within a minute of a new container. Check `systemctl status 'captcha-plus-agent-*'`. |
+| Tianai shows "Environment not verified" on Docker | The host has not recorded this container within 30 seconds of its start (before that the console says "Location being checked"). The host agent of this deployment is probably not running. Check `systemctl status 'captcha-plus-agent-*'`. |
 | The console reports another Compose file or host agent | Two deployments manage the same Compose project and service. Remove the one that is no longer used (`install.sh docker uninstall --compose-file OLD`) or disable its agent. |
 | The installer says the container was created from another Compose file | Follow steps 3 to 5 above. |
-| Tianai shows `integrity_failed` or `permission_denied` | Run the installer's update. It replaces the bundled runtime from its pinned, checksummed archive; it does not change permissions in place. |
-| Tianai shows `runtime_missing` after a move | The runtime was skipped in the protected location. Run the installer's update at the new location. |
+| Tianai shows "Integrity check failed" or "Permission denied", also because the runtime belongs to another user | Run `electerm-captcha repair`. It replaces the bundled runtime from its pinned, checksummed archive; it does not change owners or permissions in place. On read-only storage, make the storage writable or move the deployment first. |
+| Tianai shows "Java runtime missing" after a move | The runtime was skipped in the protected location. Run `electerm-captcha repair` at the new location. |
 | You want to use a system Java instead of the bundled one | Set `TIANAI_ALLOW_SYSTEM_JAVA=1` in the host's environment. Its origin and integrity are then your responsibility. |
 
 ## Tested Electerm Web versions
@@ -143,4 +144,4 @@ Between 6.6.6 and 6.8.9 upstream did not change its login sessions (`browser-aut
 | aaPanel | Supported | Supported | Supported |
 | Reverse proxy IP repair (console and terminal) | Supported | Supported (administered as root) | Supported (administered as root) |
 
-These are tested in disposable environments with real systemd, sudo, Nginx and Docker, on AMD64 and ARM64. For the reverse proxy repair, a real browser goes through the same flow in all four combinations of source or Docker with distribution Nginx or the BaoTa/aaPanel layout: Repair now in the console, then a CAPTCHA, sign-in, a terminal over its WebSocket, the visitor's own address and sign-out, on two domains beside a second deployment. In these automated tests BaoTa and aaPanel are represented by their directory layout and modes, site formats, Nginx build and init script; the panel application itself is not run. For v0.15.1 the source and the Docker flow were also run once on a **genuine aaPanel 8.0.9** installation in a disposable container (Debian 12, AMD64, Nginx 1.26.3 built by the panel, one site with the panel's reverse proxy and the others as its Proxy Projects). The Chinese BaoTa edition itself was not run, and no physical ARM64 device was used. Requirements and limits are in [Reverse proxy IP repair](install.md#reverse-proxy-ip-repair).
+These are tested in disposable environments with real systemd, sudo, Nginx and Docker, on AMD64 and ARM64. For the reverse proxy repair, a real browser goes through the same flow in all four combinations of source or Docker with distribution Nginx or the BaoTa/aaPanel layout: Repair now in the console, then a CAPTCHA, sign-in, a terminal over its WebSocket, the visitor's own address and sign-out, on two domains beside a second deployment. In these automated tests BaoTa and aaPanel are represented by their directory layout and modes, site formats, Nginx build and init script; the panel application itself is not run. For v0.15.1, and again while v0.16.0 was developed, the source and the Docker flow were also run once on a **genuine aaPanel 8.0.9** installation in a disposable container (Debian 12, AMD64, Nginx 1.26.3 from the panel, one site with the panel's reverse proxy and the others as its Proxy Projects). The Chinese BaoTa edition itself was not run, and no physical ARM64 device was used. Requirements and limits are in [Reverse proxy IP repair](install.md#reverse-proxy-ip-repair).

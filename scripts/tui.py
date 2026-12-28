@@ -183,6 +183,8 @@ class Menu:
             'CAPTCHA_PLUS_LANG': ui.lang,
             'PYTHONUNBUFFERED': '1',
             'CAPTCHA_PLUS_LOG': str(log),
+            # Both write at its end: the installer what its programs print.
+            'CAPTCHA_PLUS_LOG_APPEND': '1',
             'CAPTCHA_PLUS_RESULT': str(outcome),
         }
         if self.options.verbose:
@@ -191,7 +193,7 @@ class Menu:
             env['CAPTCHA_PLUS_DEBUG'] = '1'
         ui.title(title)
         try:
-            with open(log, 'w', encoding='utf8') as out:
+            with open(log, 'a', encoding='utf8', buffering=1) as out:
                 os.chmod(log, 0o600)
                 out.write('$ install.sh ' + redact(' '.join(args)) + '\n')
                 process = subprocess.Popen(
@@ -497,7 +499,7 @@ class Menu:
         while not self.needs_installation():
             state = status.collect(self.target)
             host = {'absent': None}.get(state['host_service'], state['host_service'])
-            names = state['domains']
+            names, recorded = state['domains'], state.get('recorded_domains') or ()
             choice = ui.menu(
                 ui.t('组件管理', 'Component Management'),
                 [
@@ -529,7 +531,13 @@ class Menu:
                         + status.real_ip_text(ui, state)
                         + '\n   '
                         + ui.t('关联域名：', 'Associated Domains: ')
-                        + (ui.t('未知', 'Unknown') if names is None else str(len(names))),
+                        + (
+                            str(len(names))
+                            if names is not None
+                            else f'{len(recorded)}' + ui.t('（记录）', ' (recorded)')
+                            if recorded
+                            else ui.t('未知', 'Unknown')
+                        ),
                     ),
                     ('0', ui.t('返回', 'Back')),
                 ],
@@ -670,22 +678,13 @@ class Menu:
         }
         while True:
             state = status.collect(t)
-            names = state['domains']
             choice = ui.menu(
                 title,
                 [(key, ui.t(zh, en)) for key, (_, zh, en) in actions.items()]
                 + [('0', ui.t('返回', 'Back'))],
                 [
                     ui.t('关联站点：', 'Associated Sites: ')
-                    + (
-                        ui.t(
-                            '未知（无法读取 Nginx 配置）',
-                            'Unknown (Nginx configuration not readable)',
-                        )
-                        if names is None
-                        else f'{len(names)}'
-                        + (ui.t('（', ' (') + ', '.join(names) + ui.t('）', ')') if names else '')
-                    ),
+                    + overview.domains_text(ui, state, '0'),
                     ui.t('修复器：', 'Repair Helper: ') + status.shown(ui, state['helper']),
                     ui.t('网页修复授权：', 'Web Repair Authorization: ')
                     + status.repair_text(ui, state),
@@ -1176,7 +1175,7 @@ def deployment_label(ui, kind, path, unit=None, service=None):
 
     Falls back to type and path when the deployment cannot be read.
     """
-    plain = ('Docker Compose: ' if kind == 'docker' else ui.t('源码部署：', 'Source: ')) + str(path)
+    plain = overview.named(ui, kind, path)
     try:
         item = deployment_facts(Target(kind, path, unit, service))
     except overview.READ_ERRORS:

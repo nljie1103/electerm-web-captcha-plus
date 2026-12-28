@@ -156,7 +156,7 @@ def record_permissions(target, names):
     """What an operation left as it was, looked up now."""
     plain = results.Plain()
     now = status.permissions(target)
-    real, _ = status.real_ip(target)
+    real, _, _ = status.real_ip(target)
     rows = {
         'core': ('CAPTCHA Plus 核心扩展 / CAPTCHA Plus core extension', ''),
         'update': (UPDATE, status.shown(plain, now['update'])),

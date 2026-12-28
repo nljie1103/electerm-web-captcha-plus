@@ -234,6 +234,8 @@ test('providers with different lists: every one must allow the domain', async ()
 test('credentials, rate limits, expiry and unknown answers have their own names and never an outage', async () => {
   const cases = [
     ['turnstile', { 'success': false, 'error-codes': ['invalid-input-secret'] }, 200, 'turnstile-config'],
+    ['turnstile', { 'success': false, 'error-codes': ['invalid-input-secret'] }, 400, 'turnstile-config'],
+    ['turnstile', {}, 429, 'captcha-rate-limited'],
     ['turnstile', { 'success': false, 'error-codes': ['timeout-or-duplicate'] }, 200, 'turnstile-expired'],
     ['turnstile', { 'success': false, 'error-codes': ['something-new'] }, 200, 'turnstile-rejected'],
     ['recaptcha', { tokenProperties: { valid: false, invalidReason: 'SITE_MISMATCH' } }, 200, 'recaptcha-token-invalid'],

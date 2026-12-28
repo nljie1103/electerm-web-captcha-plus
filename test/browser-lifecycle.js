@@ -24,6 +24,8 @@ const vendorScript = `
   const widget = (name, root, deliver, expire) => {
     const button = document.createElement('button')
     button.type = 'button'
+    // As large as a vendor's widget: smaller things do not count as one.
+    button.style.cssText = 'width:300px;height:60px'
     button.textContent = name + ' ready'
     vendor.live++
     vendor.rendered[name] = (vendor.rendered[name] || 0) + 1
@@ -150,7 +152,7 @@ test('commercial widgets come without a loading card of ours; local ones keep th
   for (const key of commercial) {
     await f.part(key).getByRole('button', { name: key + ' ready', exact: true }).waitFor()
     seen.push(await f.part(key).locator('.plus-verification-card').count())
-    assert.equal(await f.state(key), 'ready')
+    await f.reaches(key, 'ready')
   }
   assert.deepEqual(seen, [0, 0, 0, 0, 0])
   // Tianai waits for a click, then says it is loading, then that it failed:

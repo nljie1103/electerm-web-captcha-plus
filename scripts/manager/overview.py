@@ -15,10 +15,10 @@ domain or a name.
 """
 
 import json
-import os
 import subprocess
+from pathlib import Path
 
-from . import common, docker_host
+from . import common, docker_host, nginx_sites, standalone
 
 READ_ERRORS = (
     common.InstallError,
@@ -30,38 +30,47 @@ READ_ERRORS = (
     TypeError,
     subprocess.SubprocessError,
 )
-TIMEOUT = 10
 
 
-def site_names(port):
-    """HTTPS hostnames whose location / proxies to 127.0.0.1:<port>, or None.
+def domain_facts(target, port):
+    """What stands in front of the deployment: {'domains', 'other_sites',
+    'recorded_domains'}. domains is None when the Nginx configuration cannot
+    be read by this user; recorded_domains then says what the deployment's
+    own files name (nginx_sites.py)."""
+    found = nginx_sites.sites(port) if port else None
+    return {
+        'domains': found['names'] if found else None,
+        'other_sites': found['others'] if found else [],
+        'recorded_domains': [] if found else nginx_sites.recorded(target),
+    }
 
-    Reads the running Nginx configuration as root, or with sudo only when it
-    needs no password (sudo -n): the chooser never prompts. None means the
-    configuration could not be read, [] that no site proxies to the port.
-    """
-    try:
-        from proxy_repair import nginx_route
 
-        pid, _ = nginx_route.nginx_master()
-        found = nginx_route.proxy_config.process(pid)
-        options = (
-            nginx_route.proxy_config.master_options(found['title'], '/', '/')[2] if found else []
+def domains_text(ui, facts, none, counted=True):
+    """One wording for the menu, the status and the chooser. none: what to
+    say when Nginx was read and no site was found."""
+    names, others = facts.get('domains'), facts.get('other_sites') or ()
+    if names is None:
+        recorded = facts.get('recorded_domains')
+        if not recorded:
+            return ui.t(
+                '未知（无法读取 Nginx 配置，部署中也没有记录）',
+                'Unknown (the Nginx configuration cannot be read, and the deployment has no record)',
+            )
+        return ', '.join(recorded) + ui.t(
+            '（来自部署中的记录；当前无法读取 Nginx 配置）',
+            ' (as recorded in the deployment; the Nginx configuration cannot be read now)',
         )
-        prefix = [] if os.geteuid() == 0 else ['sudo', '-n', '--']
+    listed = ', '.join(names)
+    if counted and names:
+        listed = f'{len(names)}' + ui.t('（', ' (') + listed + ui.t('）', ')')
+    text = listed or none
+    if others:
+        from proxy_repair import near_misses
 
-        def run(*args):
-            return subprocess.run(
-                [*prefix, *args], check=True, capture_output=True, text=True, timeout=TIMEOUT
-            ).stdout
-
-        binary = run('readlink', '-e', '--', f'/proc/{pid}/exe').strip()
-        if not binary.startswith('/'):
-            return None
-        files = nginx_route.proxy_config.split_dump(run(binary, *options, '-T'))
-        return nginx_route.proxy_config.candidate_hostnames(files, port)
-    except (ImportError, *READ_ERRORS):
-        return None
+        text += ui.t('；无法自动修复的站点：', '; sites the repair cannot handle: ') + '; '.join(
+            f'{near_misses.label(m)} ({near_misses.short(ui, m)})' for m in others
+        )
+    return text
 
 
 def _container(target, run):
@@ -88,7 +97,7 @@ def _published(info, port):
 
 def facts(target, run=None, domains=None, probe=None):
     """An ordered dict of the facts above; a fact that cannot be read is absent or None."""
-    run, domains = run or common.run, domains or site_names
+    run = run or common.run
     out = {'kind': target.kind, 'path': str(target.path)}
     port = None
     if target.kind == 'docker':
@@ -132,7 +141,10 @@ def facts(target, run=None, domains=None, probe=None):
             port = None
     out['version'] = target.installed()
     out['state'] = target.state()
-    out['domains'] = domains(port) if port else None
+    if domains:
+        out['domains'] = domains(port) if port else None
+    else:
+        out.update(domain_facts(target, port))
     return out
 
 
@@ -152,21 +164,32 @@ STATES = {
 
 
 def rows(ui, item):
-    """[(key, line)] describing the deployment; key is compose, container, unit,
-    backend, version, domains or state."""
+    """[(key, line)] describing the deployment; key is compose, record,
+    container, unit, backend, version, domains or state."""
     t = ui.t
     unknown = t('未知', 'unknown')
     out = []
     if item['kind'] == 'docker':
-        out.append(
-            (
-                'compose',
-                t('Compose 项目：', 'Compose project: ')
-                + (item.get('project') or unknown)
-                + t('，服务：', ', service: ')
-                + (item.get('service') or unknown),
+        alone = standalone.is_record(item['path'])
+        if alone:
+            there = Path(item['path']).is_file()
+            out.append(
+                (
+                    'record',
+                    t('安装记录：', 'Installation record: ')
+                    + (item['path'] if there else t('无', 'none')),
+                )
             )
-        )
+        else:
+            out.append(
+                (
+                    'compose',
+                    t('Compose 项目：', 'Compose project: ')
+                    + (item.get('project') or unknown)
+                    + t('，服务：', ', service: ')
+                    + (item.get('service') or unknown),
+                )
+            )
         c = item.get('container')
         if c:
             text = f'{c.get("name") or "?"} ({c.get("id")})'
@@ -191,13 +214,9 @@ def rows(ui, item):
             + (('v' + item['version']) if item.get('version') else t('未安装', 'not installed')),
         )
     )
-    names = item.get('domains')
-    if names:
-        text = ', '.join(names)
-    elif names is None:
-        text = t('无法读取 Nginx 配置', 'Nginx configuration not readable')
-    else:
-        text = t('没有 HTTPS 站点指向此部署', 'no HTTPS site proxies to it')
+    text = domains_text(
+        ui, item, t('没有 HTTPS 站点指向此部署', 'no HTTPS site proxies to it'), counted=False
+    )
     out.append(('domains', t('域名：', 'Domains: ') + text))
     state = item.get('state') or 'unknown'
     text = t(*STATES.get(state, (state, state)))
@@ -207,9 +226,21 @@ def rows(ui, item):
     return out
 
 
+def named(ui, kind, path):
+    """One line that says what a deployment is and which: a container started
+    with `docker run` by its name (it has no Compose file, and before an
+    installation and after an uninstallation no record either)."""
+    if kind != 'docker':
+        return ui.t('源码部署：', 'Source: ') + str(path)
+    if standalone.is_record(path):
+        return ui.t('独立 Docker 容器（docker run）：', 'Docker container (docker run): ') + str(
+            Path(path).parent.name
+        )
+    return 'Docker Compose: ' + str(path)
+
+
 def title(ui, item):
-    kind = 'Docker Compose: ' if item['kind'] == 'docker' else ui.t('源码部署：', 'Source: ')
-    return kind + item['path']
+    return named(ui, item['kind'], item['path'])
 
 
 def lines(ui, item):

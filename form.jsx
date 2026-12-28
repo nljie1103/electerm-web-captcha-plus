@@ -5,12 +5,14 @@ import CaptchaGroup from './ui/captcha-group.jsx'
 import useCaptchaVerification from './ui/use-captcha-verification.js'
 import { captchaErrorText } from './ui/captcha-errors.js'
 import { captchaParts } from './ui/captcha-parts.js'
+import { returnPath } from './ui/console-return.js'
 import { loginLang, loginText } from './ui/login-i18n.js'
 import { canRefreshVerification, mfaExpiresAt, loginServiceError } from './ui/login-state.js'
 import { deadlines, postJson } from './ui/request.js'
 import { prefetchSdks } from './ui/sdk-loader.js'
 import { loadAltcha } from './ui/altcha-widget.js'
 import { preloadFrame } from './ui/tianai-frame.js'
+import useCooldown, { useVisible } from './ui/use-cooldown.js'
 import styles from './ui/login.css'
 
 // What a challenge will need, fetched as soon as the challenge is known:
@@ -69,7 +71,9 @@ export function createForm(host, early = null) {
           return 'loginFailed'
         }
         pendingPassword.current = ''
-        window.location.reload()
+        const back = returnPath(window.location.hash, url)
+        if (back) window.location.replace(back)
+        else window.location.reload()
         return ''
       } catch (error) { return error.name === 'TimeoutError' ? 'loginTimeout' : 'loginFailed' }
     }
@@ -80,8 +84,9 @@ export function createForm(host, early = null) {
     const [captchaAnswer, setCaptchaAnswer] = useState({})
     const [captchaLoading, setCaptchaLoading] = useState(false)
     const [captchaLoadFailed, setCaptchaLoadFailed] = useState(false)
-    const [retryAt, setRetryAt] = useState(0)
-    const [retrySeconds, setRetrySeconds] = useState(0)
+    const cooldown = useCooldown()
+    const retrySeconds = cooldown.seconds
+    const visible = useVisible()
     const [pending, setPending] = useState(null)
     const [emailCode, setEmailCode] = useState('')
     const [totpCode, setTotpCode] = useState('')
@@ -101,22 +106,18 @@ export function createForm(host, early = null) {
     const submitting = useRef(false)
     const refreshing = useRef(false)
     const refreshAfterCooldown = useRef(false)
+    // One request follows a refused one by itself. When that is refused as
+    // well, the next one is the visitor's.
+    const repeatedItself = useRef(false)
     const mfaDeadline = useRef(0)
 
     const t = loginText(lang)
     const captchaProgress = useCaptchaVerification(captcha, captchaAnswer, setCaptchaAnswer, () => anotherChallenge(), url)
-    const canRefresh = canRefreshVerification({ loading: captchaLoading, busy: logining, retryAt, retrySeconds, loadFailed: captchaLoadFailed, failed: captchaProgress.failed, challenge: captcha })
-    useEffect(() => {
-      const tick = () => setRetrySeconds(Math.max(0, Math.ceil((retryAt - Date.now()) / 1000)))
-      tick()
-      if (!retryAt) return
-      const timer = setInterval(tick, 250)
-      return () => clearInterval(timer)
-    }, [retryAt])
+    const canRefresh = canRefreshVerification({ loading: captchaLoading, busy: logining, retrySeconds, loadFailed: captchaLoadFailed, failed: captchaProgress.failed, challenge: captcha })
     const captchaReady = !!captcha && !captchaLoading && (!captchaEnabled || (!!captchaProgress.receipt && captchaProgress.expires > Date.now()))
 
     const refreshCaptcha = async (force = false) => {
-      if (refreshing.current || Date.now() < retryAt || (force !== true && !canRefresh)) return
+      if (refreshing.current || cooldown.active() || (force !== true && !canRefresh)) return
       refreshing.current = true
       setCaptchaLoading(true)
       setCaptchaError('')
@@ -129,9 +130,11 @@ export function createForm(host, early = null) {
         const { status, ok, data, retryAfter: seconds } = await (pendingFirst || postJson(url('/api/login/challenge'), { browser: true, refresh: true }, { timeoutMs: deadlines.challenge }))
         const busy = status === 503 && data?.error === 'server-busy'
         if (status === 429 || busy) {
-          setRetryAt(Date.now() + Math.max(1, Math.min(3600, seconds || 60)) * 1000)
+          cooldown.start(Math.min(3600, seconds || 60))
           setCaptchaError(busy ? 'serverBusy' : 'captchaRateLimited')
           setCaptchaLoadFailed(true)
+          refreshAfterCooldown.current = !repeatedItself.current
+          repeatedItself.current = true
           return
         }
         if (status === 403 && data?.error === 'hostname-not-authorized') {
@@ -143,6 +146,7 @@ export function createForm(host, early = null) {
         prefetch(data, lang)
         const tianai = captchaParts(data).find(part => part.type === 'tianai')
         if (tianai) preloadFrame(tianai)
+        repeatedItself.current = false
         setCaptcha(data)
         setCaptchaAnswer({})
       } catch (error) {
@@ -157,7 +161,7 @@ export function createForm(host, early = null) {
     // The server no longer knows the challenge on show. During a cooldown the
     // new one follows as soon as it may be asked for.
     const anotherChallenge = () => {
-      if (Date.now() < retryAt) refreshAfterCooldown.current = true
+      if (cooldown.active()) refreshAfterCooldown.current = true
       else refreshCaptcha(true)
     }
 
@@ -166,11 +170,11 @@ export function createForm(host, early = null) {
     }, [])
 
     useEffect(() => {
-      if (refreshAfterCooldown.current && !pending && !logining && !captchaLoading && retrySeconds === 0 && Date.now() >= retryAt) {
+      if (refreshAfterCooldown.current && visible && !pending && !logining && !captchaLoading && !cooldown.active()) {
         refreshAfterCooldown.current = false
         refreshCaptcha(true)
       }
-    }, [retrySeconds, retryAt, pending, logining, captchaLoading])
+    }, [retrySeconds, visible, pending, logining, captchaLoading])
 
     const restart = (expired = false) => {
       pendingPassword.current = ''
@@ -189,10 +193,10 @@ export function createForm(host, early = null) {
       const expire = () => restart(true)
       const timer = setTimeout(expire, Math.max(0, mfaDeadline.current - Date.now()))
       return () => clearTimeout(timer)
-    }, [pending, logining, retryAt])
+    }, [pending, logining])
 
     const requestEmail = async () => {
-      if (!alternative || !pending || submitting.current || Date.now() < retryAt) return
+      if (!alternative || !pending || submitting.current || cooldown.active()) return
       submitting.current = true
       setSending(true)
       setError('')
@@ -204,7 +208,7 @@ export function createForm(host, early = null) {
         } else {
           if (result === 'mfaExpired') restart(true)
           else setError(result || 'loginFailed')
-          if (result === 'tooManyAttempts') setRetryAt(Date.now() + (retryAfter.current || 1) * 1000)
+          if (result === 'tooManyAttempts') cooldown.start(retryAfter.current)
         }
       } finally {
         submitting.current = false
@@ -213,7 +217,7 @@ export function createForm(host, early = null) {
     }
 
     const handleSubmit = async () => {
-      if (logining || fetchingUser || submitting.current || Date.now() < retryAt || (pending && !mfaReady)) return
+      if (logining || fetchingUser || submitting.current || cooldown.active() || (pending && !mfaReady)) return
       // Read the native field at submit time. Browser password managers may
       // autofill without dispatching input/change events. Never gate CAPTCHA
       // readiness on a cached password value.
@@ -241,7 +245,7 @@ export function createForm(host, early = null) {
           setCaptchaAnswer({})
         } else if (result) {
           setError(result)
-          if (result === 'tooManyAttempts') setRetryAt(Date.now() + (retryAfter.current || 1) * 1000)
+          if (result === 'tooManyAttempts') cooldown.start(retryAfter.current)
           if (!pending && result === 'tooManyAttempts' && captchaConsumed.current) {
             setCaptcha(null)
             setCaptchaAnswer({})

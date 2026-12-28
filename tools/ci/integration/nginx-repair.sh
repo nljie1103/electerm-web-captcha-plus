@@ -59,6 +59,7 @@ install_authorized() {
   grep -q 'systemctl stop|start electerm-web.service' <<<"$log" || { echo "$log"; fail 'plan does not show the service permission'; }
   grep -q 'Web proxy repair: authorized' <<<"$log" || { echo "$log"; fail 'repair not authorized'; }
   expect_confirmations 1 "$log" 'install with online update and web repair'
+  clean_transcript "$log" 'install with online update and web repair'
   pass 'one plan, one confirmation; no typed domain'
   helper=$(helper_path)
   [ -x "$helper" ] || fail 'root helper not installed'
@@ -280,6 +281,9 @@ left=$(admin find /etc/sudoers.d -name '*captcha-plus*')
 wait_status 200 http://127.0.0.1:5577/ 60
 expect_status 404 "https://$domain/captcha-settings/proxy-check" "${probe[@]}" --interface 127.0.0.2
 pass 'nothing privileged left behind'
+
+[ ! -e /usr/local/lib/captcha-plus-proxy ] || fail 'the empty helper directory was left behind'
+pass 'the directory of the repair helpers went with the last one'
 
 step 'F3: reinstall asks once and repairs again'
 install_authorized
