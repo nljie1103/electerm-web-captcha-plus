@@ -260,8 +260,10 @@ test('an ordinary end of the session, and a result that is no longer true', { ti
   await page.getByText('The repair helper on the host is from an earlier release', { exact: true }).waitFor()
   const finished = { state: 'succeeded', operation: 'repair-ip', phase: 'health', finishedAt: Date.now() }
   await worker({ ...finished, proof: holds(domains) })
-  // The worker's file alone proves nothing while Electerm trusts no proxy.
-  await card.getByText(/^The last proxy repair is no longer in force \(/).waitFor()
+  // The worker's file alone proves nothing while Electerm trusts no proxy, and
+  // that alone is not a restore.
+  await card.getByText(/^Now: no proxy is trusted$/).waitFor()
+  await card.getByText(/No restore of the original configuration is on record/).waitFor()
   await service.restart(repaired)
   await page.getByRole('heading', { name: 'Your Electerm session has ended', exact: true }).waitFor()
   await page.getByRole('link', { name: 'Sign in to Electerm', exact: true }).click()
@@ -276,10 +278,19 @@ test('an ordinary end of the session, and a result that is no longer true', { ti
   await card.getByText(/^www\.fixture\.example: the site was changed after the repair/).waitFor()
   assert.equal(await card.locator('[data-repair-result=success]').count(), 0)
   // The original configuration was restored on the host.
-  await worker({ ...finished, proof: null })
+  const without = state => ({ state, at: Math.floor(Date.now() / 1000), checked: Math.floor(Date.now() / 1000), full: null, domains: [], refused: [], listed: false })
+  await worker({ ...finished, proof: without('restored') })
   await card.getByText(/^The last proxy repair is no longer in force \(/).waitFor()
   await card.getByText(/^Now: the original proxy configuration has been restored/).waitFor()
   assert.equal(await card.getByText(/^Proxy repair completed/).count(), 0)
+  // The trust was changed, or the host reports nothing it verified: neither is
+  // a restore, and the repair stays a thing of the past with its date.
+  await worker({ ...finished, proof: without('changed') })
+  await card.getByText(/^Now: the proxy trust was changed since and is not verified$/).waitFor()
+  await worker({ ...finished, proof: null })
+  await card.getByText(/^Now: cannot be determined$/).waitFor()
+  await card.getByText(/^Proxy repair completed \(/).waitFor()
+  assert.equal(await card.getByText(/restored|no longer in force/).count(), 0)
   // An agent of an earlier release says nothing about the proof: past success,
   // and nothing known about now.
   await worker({ ...finished, proof: undefined })
@@ -291,7 +302,7 @@ test('an ordinary end of the session, and a result that is no longer true', { ti
   await card.getByText(/^fixture\.example: cannot be confirmed now, because nobody looked/).waitFor()
   await card.getByText(/^This alone is no reason to repair again: the task service on the host does not run/).waitFor()
   // A failed repair that was undone, and one that could not be.
-  const broken = { ...finished, state: 'failed', proof: null, failedDomain: domains[1] }
+  const broken = { ...finished, state: 'failed', proof: without('off'), failedDomain: domains[1] }
   await worker({ ...broken, errorCode: 'proof-connect-failed' })
   await card.getByText(/^Proxy repair failed \(/).waitFor()
   assert.equal(await card.locator('[data-repair-now]').count(), 0)
@@ -327,8 +338,12 @@ test('the result of a repair on a phone, in Chinese', { timeout: 180000 }, async
 // The outcome of the repair is history and keeps its date. What holds now is
 // said beside it, for every domain, also for those a repair left out.
 const states = [
-  { answers: ['holds', 'holds'], now: 'verified', type: 'success', text: 'Now: verified on every domain' },
+  { answers: ['holds', 'holds'], now: 'verified', type: 'success', text: 'Now: verified on every domain (' },
+  // The second one is new and gave no answer yet; both were known before.
+  { answers: ['holds', 'unknown'], full: 1, now: 'unconfirmed', type: 'warning', text: 'Now: 1 verified, 1 not confirmed' },
   { answers: ['holds', 'unknown'], now: 'unconfirmed', type: 'warning', text: 'Now: 1 verified, 1 not confirmed' },
+  { answers: ['holds', 'unchecked'], full: 1, now: 'unconfirmed', type: 'warning', text: 'Now: 1 verified, 1 not checked yet' },
+  { answers: ['holds'], left: ['shop.fixture.example'], full: 0, now: 'partial', type: 'warning', text: 'Now: 1 verified, 1 not repaired', title: 'Proxy repair completed for some domains only' },
   { answers: ['unknown', 'unknown'], now: 'unconfirmed', type: 'warning', text: 'Now: 2 not confirmed' },
   { answers: ['holds', 'lost'], now: 'lost', type: 'warning', text: 'Now: 1 verified, 1 no longer in force' },
   { answers: ['lost', 'unknown'], now: 'lost', type: 'warning', text: 'Now: 1 not confirmed, 1 no longer in force' },
@@ -336,7 +351,8 @@ const states = [
 ]
 const line = {
   holds: /: verified over HTTPS on this host/,
-  unknown: /: cannot be confirmed now; it gave no answer over HTTPS/,
+  unknown: /: cannot be confirmed now, Nginx answers with HTTP 502/,
+  unchecked: /: its site was found in Nginx and not checked yet/,
   lost: /: the site was changed after the repair.*Repair again/
 }
 for (const kind of ['source', 'docker']) {
@@ -346,7 +362,7 @@ for (const kind of ['source', 'docker']) {
     const { page, section, comeBack } = await browse(t, service)
     const finishedAt = Date.now() - 3600e3
     const wrong = []
-    const check = async (where, { answers, left = [], now, type, text, title = 'Proxy repair completed' }) => {
+    const check = async (where, { answers, left = [], full = answers.length, now, type, text, title = 'Proxy repair completed' }) => {
       const result = where.locator('[data-repair-result]')
       const seen = (await result.innerText()).replace(/\s+/g, ' ')
       const name = answers.join(' + ') + (left.length ? ' + left out' : '')
@@ -360,11 +376,12 @@ for (const kind of ['source', 'docker']) {
         ...left.map(domain => [seen.includes(domain + ': not repaired, left as it was.'), domain + ' left out']),
         [!answers.includes('unknown') || /no reason to repair again: check that Nginx runs/.test(seen), 'what to do'],
         [answers.includes('lost') || !/Repair again/.test(seen), 'no repair asked for'],
-        [/checked \d/.test(seen), 'when it was looked at']
+        [/checked \d/.test(seen), 'when it was looked at'],
+        [full === 0 ? /never verified together/.test(seen) : /Last complete verification: \d/.test(seen) && seen.includes(', then only for ' + domains.slice(0, full).join(', ')) === (full < answers.length + left.length), 'the last complete verification']
       ]
       wrong.push(...expected.filter(([ok]) => !ok).map(([, what]) => name + ': ' + what))
     }
-    const report = ({ answers, left = [] }) => ({ state: 'succeeded', operation: 'repair-ip', phase: 'health', finishedAt, deployment: kind, notRepaired: left.map(domain => [domain, 'nginx-route-unsupported']), proof: { at: Math.floor(finishedAt / 1000), checked: Math.floor(Date.now() / 1000), domains: answers.map((answer, i) => [domains[i], answer]), refused: left.map(domain => [domain, 'nginx-route-unsupported']) } })
+    const report = ({ answers, left = [], full = answers.length }) => ({ state: 'succeeded', operation: 'repair-ip', phase: 'health', finishedAt, deployment: kind, notRepaired: left.map(domain => [domain, 'nginx-route-unsupported']), proof: { state: 'in-force', at: Math.floor(finishedAt / 1000), checked: Math.floor(Date.now() / 1000), full: full ? { at: Math.floor(finishedAt / 1000), domains: domains.slice(0, full) } : null, listed: true, domains: answers.map((answer, i) => [domains[i], answer, ...(answer === 'unknown' ? ['http-502'] : [])]), refused: left.map(domain => [domain, 'nginx-route-unsupported']) } })
     // On the first page of the console, and in Access protection.
     for (const state of states) {
       await worker(report(state))

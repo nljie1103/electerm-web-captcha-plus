@@ -3,6 +3,7 @@
 import React from 'react'
 import { Alert, Table, Tag } from 'antd'
 import { canonicalText, hostnameAdminText, sources, states, vendorListText } from '../../hostname-text.js'
+import { browserHostname, hostnameView } from '../../hostname-view.js'
 import { providers } from '../../../ui/provider-names.js'
 import { useConsole } from '../context.js'
 
@@ -11,8 +12,8 @@ const colors = { expected: 'green', unauthorized: 'red', unknown: 'orange' }
 
 export default function HostnamesSection() {
   const { activeSection, data, lang, policy, t } = useConsole()
-  const report = data.hostnames
-  const rows = Object.entries(report?.providers || {}).map(([id, row]) => ({ key: id, id, ...row }))
+  const report = hostnameView(data.hostnames, browserHostname(window.location))
+  const rows = Object.entries(report.providers).map(([id, row]) => ({ key: id, id, ...row }))
   if (!rows.length) return null
   const time = at => new Date(at).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US')
   const refused = rows.filter(row => row.state === 'unauthorized')
@@ -29,11 +30,11 @@ export default function HostnamesSection() {
         : failoverOn ? t('Only during a confirmed outage', '仅在确认平台故障期间') : t('Turned off', '未开启')
   return (
     <section className="plus-security-section" hidden={activeSection !== 'captcha'}>
-      <div className="plus-security-heading"><h3>{t('Login hostnames', '登录域名')}</h3><Tag color={refused.length ? 'red' : undecided.length ? 'orange' : 'green'}>{report.current || '—'}</Tag></div>
+      <div className="plus-security-heading"><h3>{t('Login hostnames', '登录域名')}</h3><Tag color={refused.length ? 'red' : undecided.length ? 'orange' : 'green'}>{report.current || t('Unknown', '未知')}</Tag></div>
       {refused.length > 0 && <Alert type="error" showIcon message={refused.map(row => t(...(names[row.id] || [row.id, row.id]))).join(', ')} description={t(...hostnameAdminText)} />}
       <p className="plus-security-muted">{t(...canonicalText)}</p>
       <dl className="plus-runtime-status">
-        <dt>{t('Hostname in use now', '当前访问域名')}</dt><dd>{report.current || '—'}</dd>
+        <dt>{t('Hostname in use now', '当前访问域名')}</dt><dd>{report.current || t('Unknown', '未知')}</dd>
         <dt>{t('Canonical hostname (PUBLIC_ORIGIN)', '主登录域名（PUBLIC_ORIGIN）')}</dt><dd>{report.canonical || t('Not set', '未设置')}</dd>
       </dl>
       <Table

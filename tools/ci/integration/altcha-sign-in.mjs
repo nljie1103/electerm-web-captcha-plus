@@ -14,10 +14,16 @@ let cookies = ''
 const post = async (path, body) => {
   const response = await fetch(base + path, { method: 'POST', headers: { 'Origin': base, 'Content-Type': 'application/json', 'Cookie': cookies }, body: JSON.stringify(body) })
   cookies = [cookies, ...response.headers.getSetCookie().map(line => line.split(';')[0])].filter(Boolean).join('; ')
-  return { status: response.status, body: await response.json().catch(() => ({})) }
+  return { status: response.status, wait: Number(response.headers.get('retry-after')) || 1, body: await response.json().catch(() => ({})) }
 }
-const { body: challenge } = await post('/api/login/challenge', {})
-if (challenge.type !== 'altcha') throw new Error('the sign-in asks for ' + challenge.type)
+// Asked for too often within a second: later, as the sign-in page does.
+let asked = await post('/api/login/challenge', {})
+for (let i = 0; i < 3 && asked.status === 429; i++) {
+  await new Promise(resolve => setTimeout(resolve, asked.wait * 1000))
+  asked = await post('/api/login/challenge', {})
+}
+const challenge = asked.body
+if (challenge.type !== 'altcha') throw new Error(`the sign-in answered ${asked.status} and asks for ${challenge.type || JSON.stringify(challenge)}`)
 const solution = await solveChallenge({ challenge: challenge.challenge, deriveKey })
 const payload = Buffer.from(JSON.stringify({ challenge: challenge.challenge, solution })).toString('base64')
 const answer = await post('/api/login', { password: process.env.SIGN_IN_PASSWORD, captchaId: challenge.id, captchaAnswer: { payload } })

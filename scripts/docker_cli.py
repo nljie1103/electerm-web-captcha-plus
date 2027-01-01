@@ -15,6 +15,7 @@ import subprocess
 
 import provision_updater
 from manager import (
+    access,
     common,
     compose_registration,
     consent,
@@ -24,7 +25,9 @@ from manager import (
     messages,
     preflight,
     report,
+    results,
 )
+from manager.target import Target
 from proxy_repair import docker_job, nginx_route, repair_plan, root_helper, terminal_setup
 
 
@@ -211,8 +214,9 @@ def describe_grant(plan, found, hours, bound=True):
     )
     plan.note(
         'preserve',
-        'Nginx 站点配置：仅授权不会修改，点击“立即修复”时才修改 / '
-        'the Nginx site configuration: the permission alone changes nothing, only Repair Now does',
+        'Nginx 站点配置：本次只授权，不修改也不重载 Nginx；在网页中点击“立即修复”时才修改 / '
+        'the Nginx site configuration: this only gives the permission and neither changes nor reloads Nginx; only '
+        'Repair now in the web console does',
     )
     plan.note(
         'safety',
@@ -251,7 +255,8 @@ def run_authorize(args):
     hours = grant_hours(args)
     found = docker_job.assess(dep, args.domain)
     plan = consent.Plan(
-        '授权计划：网页 Nginx 修复（Docker） / Execution plan: authorize console proxy repair (Docker)'
+        '授权计划：仅授权在网页中修复 Nginx（Docker） / '
+        'Execution plan: only authorize the Nginx repair in the web console (Docker)'
     )
     describe_deployment(plan, dep)
     describe_grant(plan, found, hours)
@@ -274,19 +279,8 @@ def run_authorize(args):
     )
     given = grant(dep, found, hours)
     provision_updater.provision_docker_agent(dep)
-    report.record(
-        'done',
-        '网页一键修复授权（Nginx） / Console Nginx repair permission',
-        ', '.join(found['domains'])
-        + lang.t(' · 仅一次，有效至 ', ' · single use, valid until ')
-        + grant_text(given),
-    )
-    report.finish(
-        lang.t(
-            '在安全控制台的“访问防护”中点击“立即修复”。',
-            'Open Access protection in the security console and choose Repair now.',
-        )
-    )
+    access.granted(found['domains'], access.single_use(given))
+    results.after_grant(Target.of(args))
     return True
 
 

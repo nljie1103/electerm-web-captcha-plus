@@ -46,13 +46,14 @@ if [ "$DEPLOY" = source ]; then
   # throwaway authority.
   for name in $names; do echo "127.0.0.1 $name"; done | admin tee -a /etc/hosts >/dev/null
   admin systemd-run --quiet --unit=vendor-services "$(command -v node)" "$work/vendor-server.js" 443 "$work/site.crt" "$work/site.key" "$work/settings.json" 127.0.0.1 </dev/null
-  setup_host
+  setup_host "https://$domain"
   admin mkdir -p /etc/systemd/system/electerm-web.service.d </dev/null
   printf '[Service]\nEnvironment=NODE_EXTRA_CA_CERTS=%s/ca.crt\n' "$work" | admin tee /etc/systemd/system/electerm-web.service.d/90-ci-vendors.conf >/dev/null
   admin systemctl daemon-reload </dev/null
   with_tty y bash "$EXT_SRC/install.sh" source install --host "$HOST_DIR" --systemd electerm-web.service >"$work/install.log" 2>&1 || { cat "$work/install.log"; fail 'install failed'; }
   save() { node --input-type=module -e "const s=(await import('$EXT_DIR/settings/store.js')).openSecurityStore('$HOME/electerm-data/captcha-plus');s.save(s.read().revision,JSON.parse(process.argv[1]));s.close()" "$(cat "$work/settings.json")"; }
   restart() { admin systemctl restart electerm-web.service </dev/null; }
+  no_origin() { sed -i 's/^PUBLIC_ORIGIN=.*/PUBLIC_ORIGIN=/' "$HOST_DIR/.env"; }
   version() { installed_version "$EXT_DIR"; }
   port=5577 password=$(sed -n 's/^SERVER_PASS=//p' "$HOST_DIR/.env")
   # The simulator has 443 of the loopback address; the site has the others.
@@ -68,6 +69,8 @@ else
   port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
   dc() { docker compose -f "$compose" -p "$project" "$@"; }
   cleanup() {
+    # What the host agent did to the container, when something went wrong.
+    [ $? = 0 ] || { dc ps -a; journalctl --no-pager -n 30 -u 'captcha-plus-agent-*'; } || true
     systemctl list-units --all --plain --no-legend 'captcha-plus-agent-*' 2>/dev/null | awk '{print $1}' | xargs -r systemctl disable --now >/dev/null 2>&1 || true
     dc down --volumes --remove-orphans >/dev/null 2>&1 || true
   }
@@ -89,6 +92,7 @@ services:
       ENABLE_AUTH: "1"
       SERVER_PASS: "$password"
       DB_PATH: /home/electerm/data
+      PUBLIC_ORIGIN: "https://$domain"
       NODE_EXTRA_CA_CERTS: /ci/ca.crt
     volumes:
       - data:/home/electerm/data
@@ -110,6 +114,7 @@ YAML
   bash /src/install.sh docker install --compose-file "$compose" --service electerm-web --yes >"$work/install.log" 2>&1 || { cat "$work/install.log"; fail 'install failed'; }
   save() { dc exec -T electerm-web node --input-type=module -e "const s=(await import('/opt/electerm-captcha-plus/settings/store.js')).openSecurityStore('/home/electerm/data/captcha-plus');s.save(s.read().revision,JSON.parse(process.argv[1]));s.close()" "$(cat "$work/settings.json")"; }
   restart() { dc restart electerm-web >/dev/null 2>&1; }
+  no_origin() { sed -i 's/PUBLIC_ORIGIN: .*/PUBLIC_ORIGIN: ""/' "$compose"; dc up -d electerm-web >/dev/null 2>&1; }
   version() { dc exec -T electerm-web node -p 'require("/opt/electerm-captcha-plus/package.json").version'; }
 fi
 wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
@@ -146,4 +151,32 @@ for surface in vendor-login vendor-console; do
   cat "$work/$surface.log"
   [ "$(grep -c "ROW $DEPLOY ${surface#vendor-} " "$work/$surface.log")" = 5 ] || fail "$surface: not five results"
 done
+
+# Every sign-in above came with the visitor's Host. Many proxies pass on their
+# own upstream address instead (Nginx without proxy_set_header Host does).
+step "The hostname in use, with Host kept and rewritten by Nginx ($DEPLOY)"
+browser vendor-hostnames "$domain" || fail 'Host kept: the console shows something else'
+admin sed -i "s/proxy_set_header Host .*/proxy_set_header Host 127.0.0.1:$port;/" /etc/nginx/conf.d/vendors.conf </dev/null
+admin nginx -t -q </dev/null && admin systemctl reload nginx.service </dev/null
+sleep 1
+grep -q "proxy_set_header Host 127.0.0.1:$port;" /etc/nginx/conf.d/vendors.conf || fail 'control: Host is not rewritten'
+browser vendor-hostnames "$domain" || fail 'Host rewritten: the console shows something else'
+
+# Without PUBLIC_ORIGIN the deployment may have several names; each is judged
+# for itself, also one that nobody listed.
+step "An alias and an unexpected hostname through Nginx ($DEPLOY)"
+alias=alias.example.test stranger=unexpected.example.test
+admin sed -i "s/proxy_set_header Host .*/proxy_set_header Host \$host;/; s/server_name .*/server_name $domain $alias $stranger;/" /etc/nginx/conf.d/vendors.conf </dev/null
+admin nginx -t -q </dev/null && admin systemctl reload nginx.service </dev/null
+python3 - "$work/settings.json" "$domain, $alias" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f: saved = json.load(f)
+saved.update(CAPTCHA_TYPE='altcha', TURNSTILE_HOSTNAME=sys.argv[2])
+with open(sys.argv[1], 'w') as f: json.dump(saved, f)
+PY
+save
+no_origin
+restart
+wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
+browser hostnames "$domain" '' '' "$alias,$stranger" || fail 'the console judges a hostname wrongly'
 pass "ten simulated vendor cases for the $DEPLOY deployment"

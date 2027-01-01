@@ -15,7 +15,7 @@ never claimed to have been tested.
 import subprocess
 
 import proxy_config
-from manager import common, docker_host, lang, messages
+from manager import common, docker_host, lang, messages, overview
 
 from . import nginx_route, repair_plan, root_helper, verification
 
@@ -39,6 +39,21 @@ HELPER = {
     ),
     'missing': ('error', '文件缺失 / files are missing'),
 }
+
+
+SILENT = {
+    'proof-connect-failed': '在本机无法通过 HTTPS 连接到它 / it cannot be reached over HTTPS on this host',
+    'proof-tls-failed': '无法与它建立 TLS 连接 / no TLS connection to it can be made',
+    'proof-timeout': '它没有在规定时间内应答 / it does not answer in time',
+}
+
+
+def silent_text(why):
+    """verification.silence()'s reason in words, 'Chinese / English'."""
+    if (why or '').startswith('http-'):
+        status = why.removeprefix('http-')
+        return f'Nginx 返回 HTTP {status} / Nginx answers with HTTP {status}'
+    return SILENT.get(why) or '没有可用的应答 / it gives no usable answer'
 
 
 def helper_of(target):
@@ -236,8 +251,18 @@ def prove(target, helper, condition, trust, found, add, section):
     except FAILURES as exc:
         add(section, 'error', messages.explain(exc))
         return None
-    result = {'verified': [], 'refused': [], 'untrusted': [], 'ignored': [], 'targets': {}}
+    result = {'verified': [], 'refused': [], 'unanswered': [], 'silent': {}, 'gone': [], 'untrusted': [], 'ignored': [], 'targets': {}}  # fmt: skip
     targets = {s['domain']: s['target'] for s in found['sites']}
+    # Their sites lead here too, in a way the repair leaves alone; why is said
+    # with the sites above.
+    result['refused'] += list((found.get('refusals') or {}).items())
+    named = {*sites, *(domain for domain, _ in found['skipped'])}
+    for domain in overview.names_in_front(target) or ():
+        if domain not in named:
+            # Its site leads to another address of the service than the one the
+            # repair looks for; without this it would seem never to be checked.
+            result['refused'].append((domain, 'nginx-route-unsupported'))
+            add(section, 'warn', f'{domain}: ' + messages.code('nginx-route-unsupported'))
     for domain, site in sites.items():
         if site['refused']:
             result['refused'].append((domain, site['refused']))
@@ -248,14 +273,35 @@ def prove(target, helper, condition, trust, found, add, section):
             nginx_route.proof_check(domain, target_now)
         except nginx_route.ProofFailed as exc:
             code = exc.code or 'proxy-proof-failed'
+            why = verification.silence(exc)
+            if why:
+                result['unanswered'].append(domain)
+                result['silent'][domain] = why
+                # Asked there again by whoever shows the state.
+                result['targets'][domain] = nginx_route.listener(target_now or {})
+                add(
+                    section,
+                    'warn',
+                    f'{domain}: '
+                    + lang.t(
+                        '当前无法确认：',
+                        'cannot be confirmed now: ',
+                    )
+                    + lang.pick(silent_text(why))
+                    + lang.t(
+                        '。这不代表需要重新修复，请检查此站点与 Nginx 后再次检测',
+                        '. This is no reason to repair again: look at this site and Nginx, then check again',
+                    ),
+                )
+                continue
             result['refused'].append((domain, code))
             add(
                 section,
                 'error',
                 f'{domain}: '
                 + lang.t(
-                    '未通过：站点没有带上私有证明，或无法连接。执行“立即修复”可重新写入',
-                    'failed: the site does not carry the private proof or did not answer; Repair Now writes it again',
+                    '未通过：站点没有带上私有证明。可用“在终端立即修复”重新写入',
+                    'failed: the site does not carry the private proof; Repair Now from the Terminal writes it again',
                 ),
             )
             continue
@@ -271,7 +317,23 @@ def prove(target, helper, condition, trust, found, add, section):
             ),
         )
     directory = record_dir(target)
-    if directory is not None and (result['verified'] or result['refused']):
+    before = verification.load(directory) if directory is not None else None
+    if sites and verification.state(trust, before) in ('verified', 'partial'):
+        # Counted until now, and nothing asks for them from here on.
+        known = {*sites, *(domain for domain, _ in found['skipped'])}
+        result['gone'] = [d for d in before['verified'] if d not in known]
+    for domain in result['gone']:
+        add(
+            section,
+            'warn',
+            f'{domain}: '
+            + lang.t(
+                '此前已验证，但当前 Nginx 中已没有以此域名指向本部署的站点，不再计入。如非有意移除，请恢复该站点，再执行“在终端立即修复”',
+                'verified before, but no site of this Nginx leads to this deployment under this name any more; it is '
+                'no longer counted. If that was not intended, bring the site back, then use Repair Now from the Terminal',
+            ),
+        )
+    if directory is not None and any(result[k] for k in ('verified', 'refused', 'unanswered')):
         verification.save(directory, trust, result, 'check')
     add(
         section,

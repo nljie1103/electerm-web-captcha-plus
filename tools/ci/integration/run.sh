@@ -14,6 +14,8 @@
 # a site as a visitor does, with a browser on this machine (proxy-browser.js);
 # two of them also run vendor-login, the commercial CAPTCHAs with simulated
 # vendors, which can be started alone (vendor-login, docker-vendor-login).
+# docker-standalone also runs deployments, two of them on one host, which can
+# be started alone as well; source-lifecycle in the same way source-deployments.
 # docker-compose uses the local Docker engine with a uniquely named project
 # that is removed afterwards. CI_SCRATCH_DIR, a directory on a disk with more
 # space than Docker's own, takes the deployment user's files of a container
@@ -152,16 +154,20 @@ CI_ADMIN_PASSWORD=$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head
 run_one() {
   case $1 in
     docker-compose) bash "$here/docker-compose.sh" "$repo" ;;
-    docker-host|docker-standalone) docker_host "$1" ;;
+    # Two deployments on one host: no job of its own either.
+    docker-standalone) docker_host "$1"; next_one; docker_host deployments ;;
+    docker-host|deployments) docker_host "$1" ;;
     # The commercial vendors (simulated) belong to these two: no job of their own.
     docker-proxy-login) docker_host proxy-login debian-12; next_one; docker_host vendor-login debian-12 ;;
+    # Two source deployments that share a port: no job of its own.
+    source-lifecycle) in_container "$1"; next_one; in_container source-deployments ;;
     proxy-login) in_container proxy-login; next_one; in_container vendor-login ;;
     docker-vendor-login) docker_host vendor-login debian-12 ;;
     docker-proxy-login-panel) docker_host proxy-login panel ;;
     *-panel-sudo-rs) in_container "${1%-panel-sudo-rs}" panel-ubuntu-26.04 ;;
     *-sudo-rs) in_container "${1%-sudo-rs}" ubuntu-26.04 ;;
     *-panel) in_container "${1%-panel}" panel ;;
-    source-lifecycle|nginx-repair|helper-upgrade|terminal-migration|authorization-reuse|proxy-topologies|vendor-login|login-limiter) in_container "$1" ;;
+    source-deployments|nginx-repair|helper-upgrade|terminal-migration|authorization-reuse|proxy-topologies|vendor-login|login-limiter) in_container "$1" ;;
     *) echo "unknown scenario: $1" >&2; exit 2 ;;
   esac
   echo "PASS integration $1"

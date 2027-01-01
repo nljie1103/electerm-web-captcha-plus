@@ -32,11 +32,11 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 import quick_install as detect  # noqa: E402
 from manager import (  # noqa: E402
     backups,
-    command,
     common,
     components,
     deploy,
     health,
+    inventory,
     limits_status,
     logs,
     messages,
@@ -103,7 +103,11 @@ class UI:
                 self.write(RULE)
             for key, label in items:
                 self.write(f'{self.paint("36", key)}. {label}')
-            choice = self.ask(self.t('请选择', 'Select'))
+            choice = ''
+            while not choice:
+                # Enter alone chooses nothing: often it was meant for the
+                # screen before. It is no wrong choice to complain about.
+                choice = self.ask(self.t('请选择', 'Select'))
             if any(choice == key for key, _ in items):
                 return choice
             self.invalid()
@@ -124,7 +128,9 @@ class UI:
 class Menu:
     def __init__(self, ui, options):
         self.ui, self.options = ui, options
-        self.target = None
+        # One deployment for the whole session, chosen before the main menu,
+        # and what was last seen of it.
+        self.target = self.state = None
 
     # Running install.py -------------------------------------------------
 
@@ -224,10 +230,12 @@ class Menu:
                     self.ui.tty.flush()
                 return
             except KeyboardInterrupt:
+                # The terminal shows ^C where the cursor was, often in a question.
+                self.ui.tty.write('\n')
                 self.ui.warn(
                     self.ui.t(
-                        '已收到中断，正在等待安装器停止并回滚……',
-                        'Interrupted; waiting for the installer to stop and roll back...',
+                        '已收到中断，正在等待安装器停止；已开始的更改会回滚……',
+                        'Interrupted; waiting for the installer to stop. What it had begun is rolled back...',
                     )
                 )
 
@@ -267,78 +275,87 @@ class Menu:
     # Deployment selection ---------------------------------------------
 
     def detect(self):
-        """Find the deployment once, at startup: one is taken as it is, several
-        are offered with what tells them apart."""
+        """Choose the deployment once, before the main menu: the only one is
+        taken as it is, several are one numbered list of actual instances
+        (manager/inventory.py), with what tells them apart."""
         ui = self.ui
-        recorded = registered_targets()
         chosen = getattr(self.options, 'deployment', None)
         if chosen is not None:
             self.target = chosen
             return True
-        found = [('docker', p) for p in detect.compose_candidates()] + [
-            ('source', p) for p in detect.source_candidates()
-        ]
-        # Deployments recorded by the installer, also when detection misses
-        # them (Docker stopped, a path outside the usual places).
-        found += [
-            (kind, path)
-            for kind, path, _, _ in recorded
-            if (kind, path) not in found and path.exists()
-        ]
-        # One entry per deployment: a file reached under two names is still
-        # one deployment, and several domains in front of one service are
-        # shown on that entry (manager/overview.py).
-        found = list(dict.fromkeys((k, Path(command.canonical(p))) for k, p in found))
-        if len(found) == 1 and any((k, p) == found[0] for k, p, _, _ in recorded):
-            kind, path, unit, service = next(r for r in recorded if (r[0], r[1]) == found[0])
-            self.target = Target(kind, path, unit, service)
-            return True
-        if len(found) == 1:
-            kind, path = found[0]
-        else:
-            services = {(r[0], r[1]): (r[2], r[3]) for r in recorded}
-            items = [
-                (str(i + 1), deployment_label(ui, k, p, *services.get((k, p), (None, None))))
-                for i, (k, p) in enumerate(found)
+        while True:
+            entries, gone = inventory.listed()
+            if len(entries) == 1:
+                return self.take(entries[0])
+            header = [
+                ui.t('检测到多个部署，请选择：', 'Several deployments found; choose one:')
+                if entries
+                else ui.t('未检测到部署。', 'No deployment detected.'),
+                *(gone_text(ui, entry) for entry in gone),
             ]
-            items += [
-                ('m', ui.t('手动输入路径', 'Enter a path manually')),
-                ('n', ui.t('全新 Docker 部署', 'New Docker deployment')),
-                ('0', ui.t('退出', 'Exit')),
-            ]
-            header = (
-                [ui.t('检测到多个部署，请选择：', 'Several deployments found; choose one:')]
-                if found
-                else [ui.t('未检测到部署。', 'No deployment detected.')]
+            choice = ui.menu(
+                ui.t('选择部署', 'Choose a deployment'),
+                [
+                    *chooser(ui, entries),
+                    ('m', ui.t('手动输入路径', 'Enter a path manually')),
+                    ('n', ui.t('全新 Docker 部署', 'New Docker deployment')),
+                    ('0', ui.t('退出', 'Exit')),
+                ],
+                header,
             )
-            choice = ui.menu(ui.t('选择部署', 'Choose a deployment'), items, header)
             if choice == '0':
                 return False
             if choice == 'n':
                 self.create()
-                return self.detect()
-            if choice == 'm':
-                raw = Path(
-                    ui.ask(
-                        ui.t(
-                            'Compose 文件或 Electerm Web 目录',
-                            'Compose file or Electerm Web directory',
-                        )
-                    )
-                ).expanduser()
-                if not raw.exists():
-                    ui.error(ui.t('路径不存在：', 'No such path: ') + str(raw))
-                    return self.detect()
-                kind, path = ('docker' if raw.is_file() else 'source'), raw.resolve()
-            else:
-                kind, path = found[int(choice) - 1]
-        match = next((r for r in recorded if (r[0], r[1]) == (kind, path)), None)
-        if match:
-            self.target = Target(kind, path, match[2], match[3])
-            return True
-        unit = detect.choose_unit(ui.tty, path) if kind == 'source' else None
-        self.target = Target(kind, path, unit)
+                continue
+            entry = self.typed() if choice == 'm' else entries[int(choice) - 1]
+            if entry:
+                return self.take(entry)
+
+    def typed(self):
+        """The deployment of a path typed by the administrator, or None (told)."""
+        ui = self.ui
+        text = ui.ask(
+            ui.t('Compose 文件或 Electerm Web 目录', 'Compose file or Electerm Web directory')
+        )
+        if inventory.blank(text):
+            # Never the directory the command was started in: back to the list.
+            ui.error(
+                ui.t('没有输入路径，未选择部署。', 'No path was entered; no deployment is chosen.')
+            )
+            return None
+        path = Path(text).expanduser()
+        if not path.exists():
+            ui.error(ui.t('路径不存在：', 'No such path: ') + str(path))
+            return None
+        found = inventory.at('docker' if path.is_file() else 'source', path)
+        if len(found) == 1:
+            return found[0]
+        choice = ui.menu(
+            ui.t('选择部署', 'Choose a deployment'),
+            [*chooser(ui, found), ('0', ui.t('返回', 'Back'))],
+            [ui.t('此路径有多个部署，请选择：', 'This path has several deployments; choose one:')],
+        )
+        return None if choice == '0' else found[int(choice) - 1]
+
+    def take(self, entry):
+        unit = entry.unit
+        if entry.kind == 'source' and not unit and not entry.recorded:
+            unit = detect.choose_unit(self.ui.tty, entry.path)
+        self.target = Target(entry.kind, entry.path, unit or None, entry.service)
         return True
+
+    def look(self):
+        """Read the current deployment again."""
+        self.state = status.collect(self.target)
+        return self.state
+
+    def submenu(self, title, items, header=()):
+        """A screen about the current deployment, which its first line names."""
+        return self.ui.menu(title, items, [self.here(), *header])
+
+    def here(self):
+        return overview.short(self.ui, self.state or self.look())
 
     def create(self):
         """A new Docker deployment: a few facts, the same component screen, one plan."""
@@ -359,7 +376,7 @@ class Menu:
         tag = self.install_version()
         if tag is None:
             return False
-        chosen = components.choose(ui, tag)
+        chosen = components.choose(ui, tag, Path(directory).expanduser().absolute())
         if chosen is components.BACK:
             return False
         args = ['docker', 'create', '--directory', directory, '--port', port]
@@ -374,15 +391,21 @@ class Menu:
 
     def header(self, state=None):
         """The status block, also printed by `electerm-captcha status`."""
-        state = state or status.collect(self.target)
-        return status.lines(self.ui, self.target, state)
+        return status.lines(self.ui, state or self.look())
 
     def main(self):
         ui = self.ui
         if not self.detect():
             return
         while True:
-            state = status.collect(self.target)
+            if not inventory.exists(self.target.path):
+                # Never another one in its place: the next start chooses anew.
+                ui.error(
+                    ui.t('当前部署已不存在：', 'The current deployment no longer exists: ')
+                    + str(self.target.path)
+                )
+                return
+            state = self.look()
             installed = state['version']
             notes = [ui.paint('31', line) for line in status.warnings(ui, state)]
             choice = ui.menu(
@@ -442,7 +465,7 @@ class Menu:
         if tag is None:
             ui.pause()
             return
-        chosen = components.choose(ui, tag)
+        chosen = components.choose(ui, tag, t.destination)
         if chosen is components.BACK:
             return
         args = t.base('install') + components.flags(chosen)
@@ -497,15 +520,15 @@ class Menu:
     def components(self):
         ui = self.ui
         while not self.needs_installation():
-            state = status.collect(self.target)
+            state = self.look()
             host = {'absent': None}.get(state['host_service'], state['host_service'])
             names, recorded = state['domains'], state.get('recorded_domains') or ()
-            choice = ui.menu(
+            choice = self.submenu(
                 ui.t('组件管理', 'Component Management'),
                 [
                     (
                         '1',
-                        ui.t('Tianai 天爱验证码运行时', 'Tianai CAPTCHA Runtime')
+                        ui.t(*components.NAMES['tianai'])
                         + '\n   '
                         + status.tianai_text(ui, state['tianai']),
                     ),
@@ -530,7 +553,7 @@ class Menu:
                         + ui.t('真实访客 IP：', 'Real Client IP: ')
                         + status.real_ip_text(ui, state)
                         + '\n   '
-                        + ui.t('关联域名：', 'Associated Domains: ')
+                        + ui.t('登录域名：', 'Sign-in Domains: ')
                         + (
                             str(len(names))
                             if names is not None
@@ -547,59 +570,60 @@ class Menu:
             {'1': self.tianai, '2': self.online_update, '3': self.nginx}[choice]()
 
     def tianai(self):
+        """Whether the runtime can be used where the deployment is comes
+        first: only then its files, its state and a repair mean anything."""
         ui, t = self.ui, self.target
+        title = ui.t(*components.NAMES['tianai'])
         while True:
+            place = components.place(t.destination)
+            if place['state'] != 'supported':
+                if not self.tianai_unusable(title, place):
+                    return
+                continue
             ui.write(ui.t('正在核对运行时文件……', 'Checking the runtime files...'))
-            state = status.collect(t)
-            deep = components.runtime_state(t.destination, deep=True)
+            state = self.look()
+            deep = components.local_state(t.destination, deep=True, record=place)
+            # A part of the extension itself: no other Java puts it right, so
+            # the runtime alone is not offered (components.SERVICE_REMEDY).
+            fault = components.service_fault(t.destination)
+            integrity = {'installed': 'verified'}.get(deep, deep)
             summary = t.settings_summary() or {}
-            sleep = (summary.get('tianai') or {}).get('sleep')
-            minutes = (summary.get('tianai') or {}).get('idleMinutes')
-            title = ui.t('Tianai 天爱验证码运行时', 'Tianai CAPTCHA Runtime')
-            choice = ui.menu(
+            choice = self.submenu(
                 title,
                 [
-                    ('1', ui.t('安装或修复', 'Install or Repair')),
+                    *([] if fault else [('1', ui.t('安装或修复', 'Install or Repair'))]),
                     ('2', ui.t('卸载运行时', 'Uninstall Runtime')),
                     ('0', ui.t('返回', 'Back')),
                 ],
                 [
                     ui.t('安装状态：', 'Installation: ')
                     + status.shown(ui, 'not-installed' if deep == 'absent' else 'installed'),
-                    ui.t('完整性：', 'Integrity: ')
-                    + (
-                        '—'
+                    *(
+                        []
                         if deep == 'absent'
-                        else status.shown(ui, 'verified' if deep == 'installed' else 'damaged')
+                        else [
+                            ui.t('完整性：', 'Integrity: ') + status.shown(ui, integrity),
+                            ui.t('运行状态：', 'Runtime: ') + status.shown(ui, state['tianai']),
+                            ui.t('空闲休眠：', 'Idle Sleep: ') + self.idle_text(summary),
+                        ]
+                        if not fault
+                        else [ui.t('完整性：', 'Integrity: ') + status.shown(ui, integrity)]
                     ),
-                    ui.t('运行状态：', 'Runtime: ')
-                    + ('—' if deep == 'absent' else status.shown(ui, state['tianai'])),
-                    ui.t('空闲休眠：', 'Idle Sleep: ')
-                    + (
-                        ui.t('未知', 'Unknown')
-                        if sleep is None
-                        else (
-                            ui.t('已启用', 'Enabled')
-                            + (
-                                ui.t(f'（{minutes} 分钟）', f' ({minutes} minutes)')
-                                if minutes
-                                else ''
-                            )
-                        )
-                        if sleep
-                        else ui.t('已关闭，保持运行', 'Off, kept running')
+                    *(
+                        ui.paint('31', ui.t(*line))
+                        for line in (components.service_text(fault) if fault else ())
                     ),
+                    *self.external_tianai(summary),
                 ],
             )
             if choice == '0':
                 return
             if choice == '1':
-                # The same release again, with the runtime: missing or damaged
-                # files are replaced from the verified archive.
+                # The runtime alone: missing or damaged files are replaced from
+                # the verified archive, the extension stays as it is.
                 self.run(
-                    t.base('upgrade') + ['--tianai'],
+                    t.base('install-tianai'),
                     title + ' · ' + ui.t('安装或修复', 'Install or Repair'),
-                    'v' + str(t.installed()),
                 )
             elif deep == 'absent':
                 ui.warn(ui.t('没有安装天爱运行时。', 'The Tianai runtime is not installed.'))
@@ -610,12 +634,79 @@ class Menu:
                 )
             ui.pause()
 
+    def idle_text(self, summary):
+        ui, tianai = self.ui, summary.get('tianai') or {}
+        sleep, minutes = tianai.get('sleep'), tianai.get('idleMinutes')
+        if sleep is None:
+            return ui.t('未知', 'Unknown')
+        if not sleep:
+            return ui.t('已关闭，保持运行', 'Off, kept running')
+        return ui.t('已启用', 'Enabled') + (
+            ui.t(f'（{minutes} 分钟）', f' ({minutes} minutes)') if minutes else ''
+        )
+
+    def external_tianai(self, summary):
+        """A Tianai service of its own elsewhere has nothing to do with the
+        runtime on this disk."""
+        if not (summary.get('tianai') or {}).get('external'):
+            return []
+        return [
+            self.ui.t(
+                '外部天爱服务：已配置，登录使用外部服务，不使用此处的运行时。',
+                'External Tianai service: configured; sign-in uses it, not the runtime here.',
+            )
+        ]
+
+    def tianai_unusable(self, title, place):
+        """Why there is nothing to install or repair here, and the way back.
+        True when the screen is to be shown again."""
+        ui, t = self.ui, self.target
+        summary = t.settings_summary() or {}
+        tianai = summary.get('tianai') or {}
+        required = 'tianai' in ((summary.get('captcha') or {}).get('types') or ())
+        files = components.runtime_files(t.destination)
+        header = [ui.t(*line) for line in components.unsupported_text(place)]
+        if files:
+            header.append(
+                ui.t(
+                    '磁盘上有未使用的运行时文件，不影响使用，可用 2 删除。',
+                    'There are unused runtime files on the disk; they do no harm and 2 removes them.',
+                )
+            )
+        header += self.external_tianai(summary)
+        if required and not tianai.get('external'):
+            header.append(
+                ui.paint(
+                    '31',
+                    ui.t(
+                        '注意：当前登录要求内置天爱，登录可能无法完成。请在安全控制台改用其他验证码；无法登录时，'
+                        '在宿主机运行 electerm-captcha recover-captcha。',
+                        'Attention: sign-in requires the built-in Tianai, so it may not be possible to sign in. Choose '
+                        'another CAPTCHA in the security console; if nobody can sign in, run electerm-captcha '
+                        'recover-captcha on this host.',
+                    ),
+                )
+            )
+        choice = self.submenu(
+            title,
+            [
+                *([('2', ui.t('卸载运行时', 'Uninstall Runtime'))] if files else []),
+                ('0', ui.t('返回', 'Back')),
+            ],
+            header,
+        )
+        if choice == '0':
+            return False
+        self.run(t.base('remove-tianai'), title + ' · ' + ui.t('卸载运行时', 'Uninstall Runtime'))
+        ui.pause()
+        return True
+
     def online_update(self):
         ui, t = self.ui, self.target
         title = ui.t('在线更新', 'Online Update')
         while True:
             now = status.permissions(t)
-            choice = ui.menu(
+            choice = self.submenu(
                 title,
                 [
                     ('1', ui.t('启用或修复授权', 'Enable or Repair Authorization')),
@@ -671,24 +762,39 @@ class Menu:
         title = ui.t('Nginx 反向代理管理', 'Nginx Reverse Proxy Management')
         actions = {
             '1': ('verify-proxy', '检测与验证', 'Detect and Verify'),
-            '2': ('authorize-repair', '授权网页一键修复', 'Authorize Web Console One-click Repair'),
-            '3': ('repair-ip', '立即修复', 'Repair Now'),
+            '2': (
+                'authorize-repair',
+                '授权在网页中修复（仅授权）',
+                'Authorize Repair in the Web Console (permission only)',
+            ),
+            '3': ('repair-ip', '在终端立即修复', 'Repair Now from the Terminal'),
             '4': ('revoke-web-repair', '撤销网页修复授权', 'Revoke Web Repair Authorization'),
             '5': ('revoke-repair', '恢复原始代理配置', 'Restore Original Proxy Configuration'),
         }
         while True:
-            state = status.collect(t)
-            choice = ui.menu(
+            state = self.look()
+            choice = self.submenu(
                 title,
                 [(key, ui.t(zh, en)) for key, (_, zh, en) in actions.items()]
                 + [('0', ui.t('返回', 'Back'))],
                 [
-                    ui.t('关联站点：', 'Associated Sites: ')
-                    + overview.domains_text(ui, state, '0'),
+                    # Names, not deployments: they all lead to this one.
+                    ui.t('登录域名：', 'Sign-in Domains: ')
+                    + overview.domains_text(ui, state, '0', counted=True),
+                    *(
+                        [
+                            ui.t('Nginx 站点文件：', 'Nginx Site Files: ')
+                            + str(len(state['site_files']))
+                            + ui.t(' 个', '')
+                        ]
+                        if state.get('site_files')
+                        else []
+                    ),
                     ui.t('修复器：', 'Repair Helper: ') + status.shown(ui, state['helper']),
                     ui.t('网页修复授权：', 'Web Repair Authorization: ')
                     + status.repair_text(ui, state),
                     ui.t('授权方式：', 'Mechanism: ') + self.mechanism('repair'),
+                    ui.t('上次修复：', 'Last Repair: ') + status.last_repair_text(ui, state),
                     ui.t('真实访客 IP：', 'Real Client IP: ') + status.real_ip_text(ui, state),
                 ],
             )
@@ -718,7 +824,7 @@ class Menu:
     def maintenance(self):
         ui, t = self.ui, self.target
         while True:
-            choice = ui.menu(
+            choice = self.submenu(
                 ui.t('服务维护与诊断', 'Service Maintenance and Diagnostics'),
                 [
                     ('1', ui.t('全面健康与安全检查', 'Comprehensive Health and Security Check')),
@@ -744,6 +850,7 @@ class Menu:
     def limits(self):
         ui = self.ui
         ui.title(ui.t('限流与资源保护', 'Rate Limits and Resource Protection'))
+        ui.write(self.here())
         show_limits(ui, self.target)
 
     def logs(self):
@@ -757,7 +864,7 @@ class Menu:
             '6': ('tianai', '天爱运行时日志', 'Tianai Runtime Logs'),
         }
         while True:
-            choice = ui.menu(
+            choice = self.submenu(
                 ui.t('查看日志', 'View Logs'),
                 [(key, ui.t(zh, en)) for key, (_, zh, en) in names.items()]
                 + [('0', ui.t('返回', 'Back'))],
@@ -817,7 +924,7 @@ class Menu:
                         ),
                     )
                 )
-            choice = ui.menu(
+            choice = self.submenu(
                 ui.t('备份与恢复', 'Backup and Recovery'),
                 [
                     ('1', ui.t('创建备份', 'Create Backup')),
@@ -857,6 +964,7 @@ class Menu:
         problem = backups.unavailable(t)
         found = backups.entries(t)
         ui.title(title)
+        ui.write(self.here())
         if problem:
             ui.warn(messages.text(problem, ui.lang))
         if not found:
@@ -901,6 +1009,7 @@ class Menu:
         installed = 'v' + t.installed()
         title = ui.t('回滚到指定正式版本', 'Roll Back to a Specified Official Release')
         ui.title(title)
+        ui.write(self.here())
         try:
             tags = [
                 tag
@@ -946,6 +1055,7 @@ class Menu:
     def retention(self):
         ui, t = self.ui, self.target
         ui.title(ui.t('备份保留设置', 'Backup Retention Settings'))
+        ui.write(self.here())
         ui.write(
             ui.t(
                 '升级、回滚与恢复前自动创建的备份只保留最近的若干个（默认 2）。手动备份不受影响。',
@@ -1012,7 +1122,7 @@ class Menu:
         """True when a complete uninstall removed the deployment from the menu."""
         ui, t = self.ui, self.target
         while True:
-            choice = ui.menu(
+            choice = self.submenu(
                 ui.t('卸载', 'Uninstallation'),
                 [
                     (
@@ -1162,30 +1272,32 @@ def show_log(ui, target, source, lines, follow):
     return True
 
 
-def deployment_facts(target):
-    """overview.facts of a deployment, or None when nothing could be read."""
-    try:
-        return overview.facts(target)
-    except overview.READ_ERRORS:
-        return None
-
-
 def deployment_label(ui, kind, path, unit=None, service=None):
     """A chooser entry that tells deployments apart (manager/overview.py).
 
     Falls back to type and path when the deployment cannot be read.
     """
-    plain = overview.named(ui, kind, path)
     try:
-        item = deployment_facts(Target(kind, path, unit, service))
+        return overview.label(ui, overview.read(Target(kind, path, unit, service)))
     except overview.READ_ERRORS:
-        item = None
-    return overview.label(ui, item) if item else plain
+        name = service or unit
+        return overview.named(ui, kind, path) + (f' · {name}' if name else '')
 
 
-def registered_targets():
-    """(kind, path, unit, service) of the deployments the installer recorded."""
-    return [(e['kind'], Path(e['path']), e['unit'], e['service']) for e in command.load()]
+def chooser(ui, entries, numbers=None):
+    """[(number, entry)] for a menu; numbers: those of a longer list."""
+    return [
+        (str(number), deployment_label(ui, e.kind, e.path, e.unit, e.service))
+        for number, e in zip(numbers or range(1, len(entries) + 1), entries)
+    ]
+
+
+def gone_text(ui, entry):
+    """A record whose files are no longer there: told, never offered."""
+    name = f' · {entry.name}' if entry.name else ''
+    return ui.t('记录中的部署已不存在：', 'A recorded deployment no longer exists: ') + (
+        f'{overview.named(ui, entry.kind, entry.path)}{name}'
+    )
 
 
 def load_config():

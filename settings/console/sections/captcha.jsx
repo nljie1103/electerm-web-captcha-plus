@@ -9,11 +9,23 @@ import { useConsole } from '../context.js'
 
 export default function CaptchaSection() {
   const { activeSection, beginCaptchaTest, busy, call, captchaTest, clearCaptchaTest, commercialTest, data, hideRevealed, invalidTianai, lang, policy, providerTitle, renderProvider, selectedProviders, selectedTianai, setPatch, setTestMessage, setTestProvider, t, testMessage, testProvider, testWindow, update } = useConsole()
+  const temporaryNames = providers.filter(([id]) => data.temporaryCaptcha?.providers.includes(id)).map(([, en, cn]) => t(en, cn))
   return (
     <>
       <section className="plus-security-section" hidden={activeSection !== 'captcha'}>
         <div className="plus-security-heading"><h3>{t('Human verification', '人机验证码')}</h3><Tag>{selectedProviders.length ? t(selectedProviders.length + ' selected', '已选择 ' + selectedProviders.length + ' 种') : t('Off', '未启用')}</Tag></div>
         <p className="plus-security-muted">{t('All selected providers must pass. No selection disables CAPTCHA.', '支持多选，所选平台必须全部通过；不选择则关闭验证码。')}</p>
+        {data.temporaryCaptcha && (
+          <Alert
+            type="warning"
+            showIcon
+            message={t('Temporary change in force', '临时更改生效中')}
+            description={t(
+              temporaryNames.join(', ') + ' switched off in the host terminal until ' + new Date(data.temporaryCaptcha.expiresAt).toLocaleString() + ', then switched on again by itself. Saving another selection here replaces that: nothing comes back by itself any more.',
+              '已在宿主终端临时停用 ' + temporaryNames.join('、') + '，' + new Date(data.temporaryCaptcha.expiresAt).toLocaleString() + ' 自动恢复。在此保存其他选择会取代临时更改，届时不再自动恢复。'
+            )}
+          />
+        )}
         <Select
           mode="multiple"
           aria-label={t('CAPTCHA providers', '验证码平台')}
@@ -42,8 +54,8 @@ export default function CaptchaSection() {
         />
         {selectedProviders.includes('slider') && <Alert type="warning" showIcon message={t('Legacy slider is for compatibility only; prefer Tianai or a commercial CAPTCHA.', '旧滑块仅用于兼容，建议优先使用天爱或商业验证码。')} />}
         {selectedProviders.includes('tianai') && data.tianaiService?.available && <Alert type="info" showIcon message={data.tianaiService.mode === 'embedded' ? t('Built-in Tianai · starts automatically', '内置天爱 · 自动启动，无需额外部署') : t('External Tianai service', '外部天爱服务')} />}
-        {selectedProviders.includes('tianai') && ['protected_environment', 'unknown'].includes(data.tianaiService?.support?.state) && <Alert type="warning" showIcon message={t('Built-in Tianai is not supported in this location', '内置天爱不支持当前位置')} description={data.tianaiService.support.state === 'protected_environment' ? t('BaoTa resets permissions in this directory tree, so Tianai stays disabled here. Choose another CAPTCHA, or move Electerm Web outside the BaoTa-managed directory.', '宝塔会重置此目录树的权限，天爱在此保持禁用。请选择其他验证码，或将 Electerm Web 移到宝塔管理目录之外。') : t('The location of this deployment could not be verified, so Tianai stays disabled. Choose another CAPTCHA.', '无法确认此部署的位置，天爱保持禁用。请选择其他验证码。')} />}
-        {selectedProviders.includes('tianai') && !data.tianaiService?.available && !['protected_environment', 'unknown'].includes(data.tianaiService?.support?.state) && <Alert type="error" showIcon message={t('Tianai service not configured', '天爱 Java 服务未配置')} description={t('Install Java 21+ or run npm run setup in the extension directory before enabling Tianai.', '启用天爱前，请安装 Java 21+，或在扩展目录运行 npm run setup。')} />}
+        {selectedProviders.includes('tianai') && ['protected_environment', 'unknown'].includes(data.tianaiService?.support?.state) && <Alert type="warning" showIcon message={data.tianaiService.support.state === 'protected_environment' ? t('The built-in Tianai is not supported in this deployment directory', '当前部署目录不支持内置天爱') : t('Whether this deployment directory supports the built-in Tianai cannot be determined', '无法确认当前部署目录是否支持内置天爱')} description={data.tianaiService.support.state === 'protected_environment' ? t('BaoTa/aaPanel regularly resets the file permissions in this directory, so the bundled Java may stop working. Choose another CAPTCHA; the others are not affected.', '宝塔会定期重设此目录的文件权限，可能导致内置 Java 无法运行。请改用其他验证码，其他验证码不受此限制。') : t('The built-in Tianai stays off until its location is known. Choose another CAPTCHA.', '在确认位置之前，内置天爱保持停用。请选择其他验证码。')} />}
+        {selectedProviders.includes('tianai') && !data.tianaiService?.available && !['protected_environment', 'unknown'].includes(data.tianaiService?.support?.state) && <Alert type="error" showIcon message={t('The Tianai runtime cannot be used', '天爱运行时无法使用')} description={t('Before enabling Tianai, run electerm-captcha on the host and choose Component Management → Tianai CAPTCHA Runtime → Install or Repair.', '启用天爱前，请在宿主机运行 electerm-captcha，选择“组件管理 → 天爱验证码运行时 → 安装或修复”。')} />}
         {selectedProviders.includes('tianai') && (
           <div className="plus-security-subsection">
             <h4>{t('Tianai challenge types', '天爱验证码类型')}</h4>

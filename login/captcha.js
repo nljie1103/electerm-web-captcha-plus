@@ -17,13 +17,11 @@ import { createAltcha } from '../captcha/altcha.js'
 import { generateCharacterCaptcha, verifyCharacterCaptcha } from '../captcha/character.js'
 import { generateCharacterCaptchaJs } from '../captcha/character-js.js'
 import { EXPIRED, MISCONFIGURED, ProviderUnavailable, RATE_LIMITED, UNAVAILABLE } from '../captcha/errors.js'
-import { createGeeTest, createTencent, validateTencentConfig } from '../captcha/cloud.js'
-import { createHCaptcha } from '../captcha/hcaptcha.js'
+import { createTencent } from '../captcha/cloud.js'
+import { cloudTypes, createCloudAdapter } from '../captcha/configuration.js'
 import { HOSTNAME_NOT_AUTHORIZED, hostnameState, originHostname } from '../captcha/hostnames.js'
-import { createRecaptcha } from '../captcha/recaptcha.js'
 import { parseTianaiMode, parseTianaiTypes } from '../captcha/tianai-policy.js'
 import { createTianai } from '../captcha/tianai.js'
-import { createTurnstile } from '../captcha/turnstile.js'
 import { parseCaptchaTypes } from '../captcha/types.js'
 import { makeCaptcha } from './legacy-captcha.js'
 import { logFailure } from '../failure-log.js'
@@ -60,7 +58,6 @@ export function parseCaptchaPolicy(env) {
 }
 
 export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, type }, { captchaFactory, characterFactory = captchaFactory ? () => captchaFactory('image') : generateCharacterCaptcha, altchaProvider, cloudProvider, cloudProviders = {}, tianaiProvider, securityState = {}, clientKey = peerKey, health = null, protection = null, sessionKey = browserKey => browserKey, vendorRequest, tianaiFrame = () => null, hostnameLog = null, fallbackRenderers = { native: generateCharacterCaptcha, js: generateCharacterCaptchaJs } } = {}) {
-  const cloudTypes = new Set(['tencent', 'geetest', 'turnstile', 'hcaptcha', 'recaptcha'])
   // A page may stay open this long before its challenge as a whole ends.
   const pageLifetime = 30 * minute
   const validFor = validityMs(env)
@@ -68,13 +65,8 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
   const tianai = types.includes('tianai') ? (tianaiProvider || createTianai(env)) : null
   const adapters = new Map()
   for (const provider of types.filter(p => cloudTypes.has(p))) {
-    const supplied = cloudProviders[provider] || (types.length === 1 ? cloudProvider : null)
-    if (supplied) adapters.set(provider, supplied)
-    else if (provider === 'geetest') adapters.set(provider, createGeeTest(env, vendorRequest))
-    else if (provider === 'turnstile') adapters.set(provider, createTurnstile(env, vendorRequest))
-    else if (provider === 'hcaptcha') adapters.set(provider, createHCaptcha(env, vendorRequest))
-    else if (provider === 'recaptcha') adapters.set(provider, createRecaptcha(env, vendorRequest))
-    else validateTencentConfig(env)
+    const adapter = cloudProviders[provider] || (types.length === 1 ? cloudProvider : null) || createCloudAdapter(provider, env, vendorRequest)
+    if (adapter) adapters.set(provider, adapter)
   }
   async function getCloud(provider) {
     if (!adapters.has(provider) && provider === 'tencent') adapters.set(provider, await createTencent(env))

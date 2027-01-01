@@ -3,6 +3,8 @@
 # (SC2034: this file defines paths for the scenario scripts that source it;
 #  SC2154: the queue helpers use $settings and $domain set by those scripts.)
 
+# As in an administrator's shell: `docker exec` may start with none at all.
+umask 022
 step() { printf '\n== %s\n' "$*"; }
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 pass() { printf 'ok   %s\n' "$*"; }
@@ -205,6 +207,76 @@ measured_restart() {
   ready=$(date +%s%3N)
   [ $((stopped - begin)) -lt 9000 ] || fail "$1 took $((stopped - begin)) ms to stop"
   pass "$1: stopped in $((stopped - begin)) ms, sign-in page $((ready - stopped)) ms after the start"
+}
+# impossible_tianai <what> <extension directory> <state command> <install.sh> <arguments up to the action>...
+# Where the panel resets the directory: the built-in Tianai asked for alone,
+# again and again, in the ways a menu, an earlier menu and a script ask. Each
+# time it is refused with the reason, before anything is prepared or changed.
+# <state command> prints everything that must stay as it is.
+impossible_tianai() {
+  local what=$1 extension=$2 state=$3 script=$4 mode=$5 before out code round action
+  shift 5
+  before=$($state)
+  for round in 1 2 3; do
+    for action in 'install-tianai' 'upgrade --tianai' 'install --tianai'; do
+      code=0
+      # shellcheck disable=SC2086
+      out=$(CAPTCHA_PLUS_LANG=en bash "$script" "$mode" ${action%% *} "$@" --yes ${action#"${action%% *}"} 2>&1) || code=$?
+      [ "$code" = 1 ] || { echo "$out"; fail "$what: '$action' ended with $code"; }
+      for text in '[Not Performed] The requested operation is not possible in this deployment; nothing was changed' 'it is skipped and needs no repair'; do
+        grep -qF "$text" <<<"$out" || { echo "$out"; fail "$what: '$action' does not say: $text"; }
+      done
+      ! grep -qE 'Success|Backup|installed successfully|Execution plan' <<<"$out" || { echo "$out"; fail "$what: '$action' says something else as well"; }
+      [ "$($state)" = "$before" ] || { diff <(echo "$before") <($state) || true; fail "$what: '$action' changed the deployment (attempt $round)"; }
+    done
+  done
+  [ -z "$(find "$(dirname "$extension")" -maxdepth 1 -name '.captcha-plus-stage-*')" ] || fail "$what: something was prepared"
+  pass "$what: nine requests for it alone, each refused with status 1; nothing changed"
+}
+# damaged_service <what> <extension> <state> <install.sh> <mode> <options...>:
+# Tianai's service file belongs to the extension. While it or its checksum is
+# damaged, a request for the Java runtime alone is refused, as often as it is
+# made, and says which recovery there is; that one brings the file back and
+# keeps the Java runtime. <state command> prints what must stay as it is.
+damaged_service() {
+  local what=$1 extension=$2 state=$3 script=$4 mode=$5 jar sums java before out code words damage
+  shift 5
+  jar=$extension/runtime/tianai-service.jar sums=$extension/runtime/SHA256SUMS java=$extension/.runtime/jre/bin/java
+  cp -p "$jar" /tmp/service.kept
+  cp -p "$sums" /tmp/sums.kept
+  java=$(sha256sum <"$java")
+  for damage in 'cut off' 'no checksum'; do
+    if [ "$damage" = 'cut off' ]; then
+      truncate -s 100000 "$jar"
+      words='the Tianai service file is incomplete or was changed'
+    else
+      cp -p /tmp/service.kept "$jar"
+      : >"$sums"
+      words='the checksum of the Tianai service file is empty or malformed'
+    fi
+    before=$($state)
+    for _ in 1 2; do
+      code=0
+      out=$(CAPTCHA_PLUS_LANG=en bash "$script" "$mode" install-tianai "$@" --yes 2>&1) || code=$?
+      [ "$code" = 1 ] || { echo "$out"; fail "$what, $damage: ended with $code"; }
+      for text in '[Not Performed] The requested operation is not possible' "$words" 'electerm-captcha repair'; do
+        grep -qiF "$text" <<<"$out" || { echo "$out"; fail "$what, $damage: the refusal does not say: $text"; }
+      done
+      ! grep -qE 'Traceback|Success|Backup|Execution plan|Downloading' <<<"$out" || { echo "$out"; fail "$what, $damage: something else was said or done"; }
+      [ "$($state)" = "$before" ] || { diff <(echo "$before") <($state) || true; fail "$what, $damage: the refusal changed the deployment"; }
+    done
+    out=$(CAPTCHA_PLUS_LANG=en bash "$script" "$mode" install-tianai "$@" --yes 2>&1 || true)
+    pass "$what, $damage: refused with status 1 each time; $(grep -oiE 'the [^.]*Tianai service file[^.]*' <<<"$out" | head -1)"
+  done
+  # Both at once, for the supported recovery that follows.
+  truncate -s 100000 "$jar"
+  DAMAGED_JAVA=$java
+}
+recovered_service() { # <what> <extension>
+  cmp -s /tmp/service.kept "$2/runtime/tianai-service.jar" && cmp -s /tmp/sums.kept "$2/runtime/SHA256SUMS" || fail "$1: the service file is not the released one again"
+  [ "$(sha256sum <"$2/.runtime/jre/bin/java")" = "$DAMAGED_JAVA" ] || fail "$1: another Java"
+  rm -f /tmp/service.kept /tmp/sums.kept
+  pass "$1: the same release installed again brings the service file back and keeps the Java runtime"
 }
 # outage <url> <most seconds> <what> <command...>: how long the address did not
 # answer while the command ran, asked five times a second. The command may be a
@@ -454,3 +526,43 @@ worker_journal() {
 EXT_SRC=$HOME/captcha-plus-src
 EXT_DIR=$HOME/electerm-web-captcha-plus-installed
 HOST_DIR=$HOME/electerm-web
+
+# asked <base-url> [domain]: the CAPTCHAs the sign-in page asks a browser for,
+# in order; as a visitor of https://domain when one is given. Asked too often
+# (429), later, as the page itself does.
+asked() {
+  local host=${1#*://} origin=$1
+  [ -z "${2:-}" ] || { host=$2; origin=https://$2; }
+  { curl -sSf --max-time 20 --retry 3 --noproxy '*' -H "Host: $host" -H "Origin: $origin" -H 'Content-Type: application/json' -d '{"browser":true}' "$1/api/login/challenge" || echo '{"type":"no answer"}'; } |
+    python3 -c 'import json, sys; d = json.load(sys.stdin); print(",".join(p["type"] for p in d.get("challenges") or [d]))'
+}
+# expect_asked <types> <base-url> <what> [domain]
+expect_asked() {
+  local got
+  got=$(asked "$2" "${4:-}")
+  [ "$got" = "$1" ] || fail "$3: the sign-in page asks for $got, expected $1"
+  pass "$3: the sign-in page asks for $1"
+}
+# change_ends <settings directory> <seconds>: the temporary change in force
+# ends that many seconds from now instead of minutes later.
+change_ends() {
+  python3 - "$1/settings.sqlite" "$2" <<'PY'
+import json, sqlite3, sys, time
+db = sqlite3.connect(sys.argv[1], timeout=10)
+seq, data = db.execute('SELECT seq, data FROM captcha_changes ORDER BY seq DESC LIMIT 1').fetchone()
+change = json.loads(data)
+assert change['state'] == 'active' and change['expiresAt'], change
+change['expiresAt'] = int((time.time() + float(sys.argv[2])) * 1000)
+db.execute('UPDATE captcha_changes SET data = ? WHERE seq = ?', (json.dumps(change), seq))
+db.commit()
+PY
+}
+# change_state <settings directory>: state and who ended the last change.
+change_state() {
+  python3 - "$1/settings.sqlite" <<'PY'
+import json, sqlite3, sys
+row = sqlite3.connect(sys.argv[1], timeout=10).execute('SELECT data FROM captcha_changes ORDER BY seq DESC LIMIT 1').fetchone()
+change = json.loads(row[0]) if row else {}
+print(change.get('state', 'none'), change.get('endedBy', '-'))
+PY
+}

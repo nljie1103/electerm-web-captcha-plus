@@ -6,6 +6,7 @@ render() turns that into the one result an administrator reads:
 
   success   everything that was asked for is in place
   partial   CAPTCHA Plus is in place, something else asked for is not
+  refused   what was asked for is not possible here; nothing was changed
   failed    the operation did not complete (stage, reason, rollback, state)
   cancelled the administrator declined the plan; nothing was changed
 
@@ -23,11 +24,17 @@ LABELS = {
     'done': '完成 / Done',
     'kept': '保留 / Kept',
     'skipped': '未执行 / Not done',
+    # Asked for, and not possible in this deployment.
+    'refused': '无法执行 / Not possible',
+    # Looked at, and neither good nor bad could be seen.
+    'unknown': '无法确认 / Not known',
     'failed': '失败 / Failed',
 }
 STATUS = {
     'success': '[成功] 所有请求的操作均已完成 / [Success] All requested operations completed',
     'partial': '[部分成功] 有请求的操作没有完成 / [Partial Success] Some requested operations did not complete',
+    'refused': '[未执行] 当前部署无法执行所请求的操作，未做任何更改 / '
+    '[Not Performed] The requested operation is not possible in this deployment; nothing was changed',
     'failed': '[失败] 操作没有完成 / [Failed] The operation did not complete',
     'cancelled': '[已取消] 未做任何更改 / [Cancelled] Nothing was changed',
 }
@@ -38,6 +45,10 @@ STAGES = {
     'prepare': '下载、校验与构建新版本 / Downloading, verifying and building the release',
     'switch': '切换扩展并重启服务 / Switching the extension and restarting the service',
     'verify': '服务启动验证 / Service startup verification',
+    # The private Java runtime alone: no build of the extension, no restart.
+    'runtime': '下载、校验并自检 Java 运行时 / Downloading, verifying and testing the Java runtime',
+    'runtime-switch': '启用新的 Java 运行时，不重启服务 / Putting the new Java runtime in place, without a restart',
+    'answers': '确认服务仍正常应答 / Checking that the service still answers',
     'nginx': 'Nginx 修改与端到端验证 / Nginx change and end-to-end verification',
     'restore': '恢复备份 / Restoring the backup',
     'remove': '移除 / Removal',
@@ -60,9 +71,11 @@ def reset():
     _state.clear()
 
 
-def finish(text):
-    """A closing message shown after the results (already in one language)."""
-    _closing.append(text)
+def finish(text, only=None):
+    """A closing message shown after the results (already in one language);
+    only: with this result and no other ('success'), so that nothing after the
+    result says something else than the result."""
+    _closing.append((text, only))
 
 
 def record(outcome, text, reason=''):
@@ -76,7 +89,7 @@ def fact(label, value):
 
 
 def failed():
-    return any(outcome == 'failed' for outcome, _, _ in _entries)
+    return any(outcome in ('failed', 'refused', 'unknown') for outcome, _, _ in _entries)
 
 
 def recorded():
@@ -101,6 +114,11 @@ def was_touched():
 
 def cancel():
     _state['status'] = 'cancelled'
+
+
+def refuse(reason):
+    """What was asked for is not possible in this deployment; nothing was changed."""
+    _state.update(status='refused', reason=reason)
 
 
 def output(lines):
@@ -129,6 +147,8 @@ def render():
             f'  [{lang.pick(LABELS[outcome])}] {lang.pick(text)}'
             + (f': {messages.text(reason)}' if reason else '')
         )
+    if current == 'refused':
+        out.append('  ' + messages.text(_state.get('reason')))
     if current == 'failed':
         colon = '：' if lang.current() == 'zh' else ': '
         for label, value in (
@@ -150,8 +170,9 @@ def render():
         for label, value in _facts:
             colon = '：' if lang.current() == 'zh' else ': '
             out.append('  ' + lang.pick(label) + colon + lang.pick(value))
-    for text in _closing:
-        out.extend(['', text])
+    for text, only in _closing:
+        if only in (None, current):
+            out.extend(['', text])
     return '\n'.join(out) + '\n'
 
 

@@ -19,10 +19,22 @@
 #   partial      a site that cannot be repaired safely is left as it was; the
 #                console names it instead of reporting a plain success
 #   web          Repair now in the console; both domains used end to end
+#   silence      sites that give no usable answer, with nothing verified before
+#                (refused, broken TLS, silent, rate limited), and one new name
+#                beside two verified ones: neither a failure nor an all-clear,
+#                and no reason to repair; a site that answers without the proof is
+#   half         after a complete success only one of the proof's two visitors
+#                gets an answer: every view says unknown until both do, the
+#                dates of before stay, and looking changes nothing
 #   neighbour    untouched so far; repaired from its own console, and then
 #                neither deployment disturbs the other
 #   withdraw     both permissions withdrawn: the repaired proxy keeps working
-#   terminal     original configuration restored, then repair-ip
+#   terminal     original configuration restored, then repair-ip; with the
+#                distribution's Nginx once more with both names in one file
+# On the way the terminal's own words: authorizing says that Nginx was not
+# changed, and neither writes nor reloads it; permission, last repair and what
+# holds now are three lines of the menu; a check that gets no answer forgets
+# nothing.
 set -euo pipefail
 [ -z "${TRACE:-}" ] || set -x
 . /it/lib.sh
@@ -40,6 +52,8 @@ else
   vhosts=/etc/nginx certs=/etc/nginx/ssl
   location_file() { echo "$vhosts/sites-available/$1.conf"; }
 fi
+# Where the site's server block is: the panel's website has its proxy elsewhere.
+server_file() { if [ "$LAYOUT" = panel ]; then echo "$vhosts/$1.conf"; else location_file "$1"; fi; }
 write() { admin mkdir -p "$(dirname "$1")" </dev/null && admin tee "$1" >/dev/null; }
 certificate() {
   local work
@@ -210,7 +224,9 @@ reload() { admin nginx -t -q </dev/null && admin systemctl reload nginx.service 
 
 # --- what must hold at any time
 master() { pgrep -f '^nginx: master process' | head -1; }
-workers() { pgrep -P "$(master)" | sort | tr '\n' ' '; }
+# The workers that take connections; the ones of an earlier configuration end
+# by themselves, whenever their last connection does.
+workers() { pgrep -P "$(master)" -f '^nginx: worker process$' | sort | tr '\n' ' '; }
 at() { echo --resolve "$1:443:127.0.0.1" --resolve "$1:80:127.0.0.1"; }
 fetch() { local name=$1; shift; curl -sk --max-time 10 --noproxy '*' --resolve "$name:443:127.0.0.1" --resolve "$name:80:127.0.0.1" "$@"; }
 http() { fetch "$1" -o /dev/null -w '%{http_code} %{redirect_url}' "http://$1/"; }
@@ -254,6 +270,40 @@ permissions() { # <update> <repair> <what>, in the host's words and in the conso
   pass "$3: online update $1, console repair $2"
 }
 
+# only_granted <master and workers before> <next|no next>: what an authorization
+# says of itself, and that Nginx runs on as it did.
+only_granted() {
+  local log="$HOME/manage.log"
+  grep -q 'Repair in the web console is authorized; the Nginx configuration was not changed' "$log" || { cat "$log"; fail 'the result does not say that this is only a permission'; }
+  ! grep -qE 'Verified over HTTPS|\[Success\].*repaired' "$log" || { cat "$log"; fail 'an authorization claims a repair'; }
+  if [ "$2" = next ]; then grep -q 'Next: open the security console → Access protection → Repair now' "$log"
+  else ! grep -q 'Next: open the security console' "$log"; fi || { cat "$log"; fail "the next step ($2)"; }
+  [ "$(master) $(workers)" = "$1" ] || fail 'authorizing reloaded Nginx'
+  # Nobody who looks now may be told otherwise: where the host's service itself
+  # has to see the permission, the installer ends only after that. No waiting here.
+  [ "$DEPLOY" = docker ] || [ "$(field main capabilities.repair)" = usable ] || { host_log; fail 'said to be authorized before the host service saw it'; }
+  pass "authorized: said to be only that, Nginx untouched, $2 step"
+}
+# screen <regular expression ...>: lines of the menu's Nginx page, looked at
+# now; the page itself, in Chinese, goes to the log.
+nginx_page() { # <language> <first words of its title>
+  ANSWER_MENU='2,3,0,0,0' with_tty '' "$(command -v electerm-captcha || echo "$HOME/.local/bin/electerm-captcha")" --lang "$1" --no-color --deployment "$(file_of_deployment)" 2>&1 |
+    tr -d '\r' | awk -v title="== $2" '!done && index($0, title)==1{on=1} on; on && /^0\. /{on=0; done=1}'
+}
+screen() {
+  local out text
+  out=$(nginx_page en 'Nginx Reverse Proxy Management') || { echo "$out"; fail 'the menu failed'; }
+  for text in "$@" '2\. Authorize Repair in the Web Console \(permission only\)' '3\. Repair Now from the Terminal'; do
+    [ -z "$text" ] || grep -qE "^$text\$" <<<"$out" || { echo "$out"; fail "the menu does not show: $text"; }
+  done
+  nginx_page zh 'Nginx 反向代理管理' | sed 's/^/    | /'
+  pass "menu: $(grep -E '^(Web Repair|Last Repair|Real Client)' <<<"$out" | tr '\n' '|')"
+}
+[ "$DEPLOY" = docker ] && used_up=Consumed || used_up=Valid
+# A panel closes its site files to the user of a source deployment.
+seen_files() { [ "$DEPLOY$LAYOUT" = sourcepanel ] || echo "Nginx Site Files: $1"; }
+stamp='[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}'
+
 step "Two deployments, three domains and an unrelated site on one Nginx ($DEPLOY, $LAYOUT)"
 deploy
 certificate
@@ -293,8 +343,13 @@ if [ "$LAYOUT" = panel ]; then
   admin chmod go-w "$foreign" </dev/null
   pass "refused with the file and the command: $foreign"
 fi
+screen 'Web Repair Authorization: Unauthorized' 'Last Repair: none on record' 'Real Client IP: Not configured' "$(seen_files 2)"
+nginx_before="$(master) $(workers)"
 manage main authorize-repair
+only_granted "$nginx_before" next
 named_in_plan "$first" "$second"
+grep -q "Only authorize\|only authorize" "$HOME/manage.log" || { cat "$HOME/manage.log"; fail 'the plan does not say that it only authorizes'; }
+screen 'Web Repair Authorization: Valid.*' 'Last Repair: none on record' 'Real Client IP: Not configured' "$(seen_files 2)"
 permissions false true 'only console repair authorized'
 manage main authorize-update
 permissions true true 'both authorized'
@@ -321,6 +376,7 @@ as_before broken || fail 'the sites were not restored'
 [ "$(trust main)" = "$trust_before" ] || fail 'the proxy trust was not restored'
 admin nginx -t -q </dev/null || fail 'invalid Nginx configuration left behind'
 browser main report "$domain" '' failed || fail 'the console does not report the failure'
+screen "Last Repair: $stamp from the web console failed, rolled back \(.+\)" 'Real Client IP: Not configured'
 write "$first" <"$HOME/first.original"
 reload
 used main "$domain" '' 'after the rollback'
@@ -341,12 +397,20 @@ as_before || fail 'the original sites were not restored'
 browser main report "$domain" '' undone || fail 'the console still reports the undone repair as a success'
 undisturbed 'a partial repair'
 
-# looked <domain:answer ...>: the host's service has looked again and found this
+# looked <domain:answer ...>: the host's service, started again, has asked the
+# sites itself and found this; what it had written before does not count
 looked() {
-  local got=
+  local since
+  since=$(date +%s)000 # the console's queue counts in milliseconds
   admin systemctl restart 'captcha-plus-update-*.service' 'captcha-plus-agent-*.service' </dev/null >/dev/null 2>&1 || true
+  noticed "$1" "$since"
+}
+# noticed <domain:answer ...> [since]: the same without a restart, which would
+# make it forget what it saw last
+noticed() {
+  local got=
   for _ in $(seq 40); do
-    got=$({ status_json main 2>/dev/null || true; } | node -e "let t='';process.stdin.on('data',d=>t+=d).on('end',()=>{let v;try{v=JSON.parse(t).proof.domains.map(d=>d.domain+':'+d.answer).join(' ')}catch{};console.log(v||'')})")
+    got=$({ status_json main 2>/dev/null || true; } | node -e "let t='';process.stdin.on('data',d=>t+=d).on('end',()=>{let v;try{const {checked,domains}=JSON.parse(t).proof;v=checked>=process.argv[1]?domains.map(d=>d.domain+':'+d.answer).join(' '):'only what it saw before'}catch{};console.log(v||'')})" "${2:-0}")
     [ "$got" = "$1" ] && return
     sleep 1
   done
@@ -368,6 +432,7 @@ master_before=$(master) workers_before=$(workers)
 outage "http://127.0.0.1:$(port main)/" 45 'a console repair' browser main repair "$domain" '' succeeded || fail 'the repair in the console did not go as it should'
 settled main succeeded
 browser main report "$domain" "$(visitor)" succeeded || fail 'the console does not report the repair'
+screen "Web Repair Authorization: $used_up" "Last Repair: $stamp from the web console completed" 'Real Client IP: Verified \(holds now; last complete check: .+\)'
 for file in "$first" "$second"; do admin grep -q 'captcha-plus-nginx' "$file" </dev/null || fail "$file was not repaired"; done
 admin nginx -t -q </dev/null || fail 'invalid Nginx configuration'
 [ "$(master)" = "$master_before" ] && [ "$(workers)" != "$workers_before" ] || fail 'Nginx was not reloaded in place'
@@ -389,7 +454,7 @@ write "$second" <"$HOME/second.original"
 reload
 looked "$domain:holds $alias:lost"
 browser main report "$domain" "$(visitor)" lost "$alias" || fail 'the console does not tell the outcome from what holds now'
-told "$alias: no longer sends the private proof; $domain: still verified"
+told "1 verified, 1 no longer in force ($alias: no longer sends the private proof; $domain: holds now"
 sed "s#127.0.0.1:$(port main)#127.0.0.1:9#" "$HOME/second.repaired" | write "$second"
 reload
 # The workers of before the reload may still take this request or the next.
@@ -401,7 +466,21 @@ done
 [ "$code" = 502 ] || fail "control: the site still answers with $code"
 looked "$domain:holds $alias:unknown"
 browser main report "$domain" "$(visitor)" unknown "$alias" || fail 'the console does not tell the outcome from what holds now'
-told "$alias: does not answer; $domain: still verified"
+told "1 verified, 1 not confirmed ($alias: Nginx answers with HTTP 502; $domain: holds now"
+# The site leads here again, and its TLS answers nobody.
+sed "s#server_name $alias;#&\n    ssl_reject_handshake on;#" "$HOME/second.repaired" | write "$second"
+reload || fail 'control: the site without TLS is not valid'
+sleep 1
+! fetch "$alias" -o /dev/null "https://$alias/" || fail 'control: the site still answers'
+sites_now=$(admin cat "$first" "$second" </dev/null | sha256sum)
+check=$(cli_check) || { echo "$check"; fail 'Detect and Verify failed'; }
+for text in "$domain: verified" "$alias: cannot be confirmed now" 'This is no reason to repair again'; do
+  grep -qF "$text" <<<"$check" || { echo "$check"; fail "Detect and Verify does not say: $text"; }
+done
+! grep -qE 'NOT repaired|Repair Now.*writes it again' <<<"$check" || { echo "$check"; fail 'a missing answer asks for a repair'; }
+[ "$(admin cat "$first" "$second" </dev/null | sha256sum)" = "$sites_now" ] || fail 'a check changed a site'
+told "1 verified, 1 not confirmed ($alias: no TLS connection to it can be made; $domain: holds now"
+screen "Last Repair: $stamp from the web console completed" "Real Client IP: 1 verified, 1 not confirmed \($alias: no TLS connection to it can be made; $domain: holds now; last complete check: $stamp\)"
 write "$second" <"$HOME/second.repaired"
 reload
 looked "$domain:holds $alias:holds"
@@ -409,6 +488,204 @@ browser main report "$domain" "$(visitor)" succeeded || fail 'the console does n
 told 'Verified (holds now'
 undisturbed 'a site written again'
 pass 'the date and outcome of the repair stay; what holds now is said for each domain; no repair was needed for a missing answer'
+
+step 'No usable answer from any site, and nothing verified before'
+# The repair is in place and its trust configured; only the record is missing,
+# as after an earlier release that kept none.
+admin mv "$(verified_file)" "$HOME/verified.kept"
+identity_before=$(identity main) trust_now=$(trust main)
+server_a=$(server_file "$domain") server_b=$(server_file "$alias")
+admin cat "$server_a" </dev/null >"$HOME/a.repaired"
+admin cat "$server_b" </dev/null >"$HOME/b.repaired"
+both() { # <sed expression>: the two repaired sites, changed the same way
+  sed "$1" "$HOME/a.repaired" | write "$server_a"
+  sed "$1" "$HOME/b.repaired" | write "$server_b"
+}
+repaired_again() {
+  both ''
+  reload
+}
+sites_sum() { admin cat "$first" "$second" "$server_a" "$server_b" </dev/null | sha256sum; }
+# silent <why>: what the check, the terminal and a new permission say
+silent() {
+  local text nginx_before sites_now
+  sites_now=$(sites_sum)
+  check=$(cli_check) || { echo "$check"; fail "Detect and Verify failed ($1)"; }
+  nginx_before="$(master) $(workers)"
+  for text in "$domain" "$alias"; do
+    grep -qF "$text: cannot be confirmed now: $1. This is no reason to repair again" <<<"$check" || { echo "$check"; fail "Detect and Verify does not say why ($1): $text"; }
+  done
+  ! grep -qE 'writes it again|\[Failed\]' <<<"$check" || { echo "$check"; fail "a missing answer is called a failure ($1)"; }
+  told "Cannot be confirmed now ($domain, $alias: $1)"
+  manage main authorize-repair
+  only_granted "$nginx_before" 'no next'
+  grep -qF "$domain, $alias cannot be confirmed now: check that the site and Nginx can be reached" "$HOME/manage.log" || { cat "$HOME/manage.log"; fail "the permission's result does not say what to do ($1)"; }
+  [ "$(sites_sum)" = "$sites_now" ] || fail "a check or a permission changed a site ($1)"
+  [ "$(identity main) $(trust main)" = "$identity_before $trust_now" ] || fail "a check or a permission restarted the deployment or changed its trust ($1)"
+}
+both "s#server_name [^;]*;#&\n    ssl_reject_handshake on;#"
+reload || fail 'control: sites without TLS are not valid'
+silent 'no TLS connection to it can be made'
+looked "$domain:unknown $alias:unknown"
+[ "$(field main proof.state) $(field main proof.full.at)" = 'in-force ' ] || fail "the console is told: $(field main proof.state), last complete check $(field main proof.full.at)"
+# Written, and not in force yet: nothing listens there.
+both 's#443 ssl;#8443 ssl;#'
+silent 'it cannot be reached over HTTPS on this host'
+# One request a minute: the rest is refused, or kept waiting.
+limited() { # <parameters of limit_req>
+  both "s#server_name [^;]*;#&\n    limit_req zone=ci_rate $1;\n    limit_req_status 429;#"
+  { echo 'limit_req_zone $server_name zone=ci_rate:1m rate=1r/m;'; admin cat "$server_a" </dev/null; } >"$HOME/a.limited"
+  write "$server_a" <"$HOME/a.limited"
+  reload || fail 'control: the rate limit is not valid'
+  sleep 1
+}
+limited ''
+fetch "$domain" -o /dev/null "https://$domain/" || true
+fetch "$alias" -o /dev/null "https://$alias/" || true
+[ "$(proof "$domain") $(proof "$alias")" = '429 429' ] || fail "control: the limit answers $(proof "$domain") $(proof "$alias")"
+silent 'Nginx answers with HTTP 429'
+limited 'burst=50'
+fetch "$domain" -o /dev/null --max-time 1 "https://$domain/" || true
+fetch "$alias" -o /dev/null --max-time 1 "https://$alias/" || true
+silent 'it does not answer in time'
+repaired_again
+admin mv "$HOME/verified.kept" "$(verified_file)"
+undisturbed 'sites without an answer'
+pass 'four reasons, each named for both sites: no failure, no repair advised, nothing changed by a check or a permission'
+
+step 'A new name beside two verified ones'
+fresh=new.example.test
+check=$(cli_check) || { echo "$check"; fail 'Detect and Verify failed'; }
+looked "$domain:holds $alias:holds"
+site "$fresh" "$(port main)"
+admin cat "$(location_file "$fresh")" </dev/null >"$HOME/fresh.original"
+sed "s#server_name $fresh;#&\n    ssl_reject_handshake on;#" "$HOME/fresh.original" | write "$(location_file "$fresh")"
+reload || fail 'control: the new site is not valid'
+check=$(cli_check) || { echo "$check"; fail 'Detect and Verify failed'; }
+grep -qF "$fresh: cannot be confirmed now" <<<"$check" || { echo "$check"; fail 'the new site is not named'; }
+looked "$domain:holds $alias:holds $fresh:unknown"
+told "2 verified, 1 not confirmed ($fresh: no TLS connection to it can be made; $domain, $alias: holds now; last complete check: "
+told ", then only for $domain, $alias)"
+browser main report "$domain" "$(visitor)" newcomer "$fresh" || fail 'the console gives an all-clear, or does not name the new site'
+# It answers, and does not carry the proof: that is what a repair is for.
+write "$(location_file "$fresh")" <"$HOME/fresh.original"
+reload
+looked "$domain:holds $alias:holds"
+[ "$(field main proof.refused.0.domain) $(field main proof.refused.0.code)" = "$fresh proxy-proof-failed" ] || fail "left out: $(field main proof.refused.0.domain)"
+told "2 verified, 1 not repaired ($fresh: does not carry the private proof; needs a repair; $domain, $alias: holds now"
+browser main report "$domain" "$(visitor)" without "$fresh" || fail 'the console does not say what the new site needs'
+# Taken away again: no longer in question.
+admin rm -f "$vhosts/sites-enabled/$fresh.conf" "$(location_file "$fresh")" </dev/null
+reload
+check=$(cli_check) || { echo "$check"; fail 'Detect and Verify failed'; }
+looked "$domain:holds $alias:holds"
+browser main report "$domain" "$(visitor)" succeeded || fail 'the console does not see that all of them hold'
+# Two other names in place of the two, both silent, and nothing was restored.
+both "s#server_name $domain;#server_name old-a.example.test;#; s#server_name $alias;#server_name old-b.example.test;#; s#server_name [^;]*;#&\n    ssl_reject_handshake on;#"
+reload || fail 'control: the renamed sites are not valid'
+check=$(cli_check) || { echo "$check"; fail 'Detect and Verify failed'; }
+looked 'old-a.example.test:unknown old-b.example.test:unknown'
+[ "$(field main proof.state)" = in-force ] || fail "the console is told: $(field main proof.state)"
+told 'Cannot be confirmed now (old-a.example.test, old-b.example.test: no TLS connection to it can be made; last complete check: '
+told ", then only for $domain, $alias)"
+repaired_again
+check=$(cli_check) || { echo "$check"; fail 'Detect and Verify failed'; }
+looked "$domain:holds $alias:holds"
+told 'Verified (holds now'
+undisturbed 'a new name'
+pass 'every name once with its state; the last complete check keeps its date and its names'
+
+step 'Only the first of the two visitors of the proof gets an answer'
+# Both sites passed. One goes on sending the proof to the visitor it names, and
+# Nginx answers the other one, who completes the proof, with an error.
+looked "$domain:holds $alias:holds"
+full_before=$(field main proof.full.at) identity_before=$(identity main) trust_now=$(trust main)
+[ -n "$full_before" ] || fail 'control: no complete verification on record'
+second_visitor() { # <address> <directive>: what this one gets from the site on stdin
+  sed "s#server_name [^;]*;#&\n    if (\$remote_addr = $1) { $2 }#"
+}
+answers() { # <domain> <first> <second>: once the new workers have taken over
+  local got=
+  for _ in $(seq 40); do
+    got="$(proof "$1") $(proof "$1" 127.0.0.3)"
+    [ "$got" = "$2 $3" ] && return
+    sleep 0.5
+  done
+  fail "control: $1 answers the two visitors with $got, not $2 $3"
+}
+doctor() { "$(command -v electerm-captcha || echo "$HOME/.local/bin/electerm-captcha")" --lang en --deployment "$(file_of_deployment)" doctor </dev/null 2>&1 || true; }
+# half <status>: every view, after one check, each time without writing anything
+half() {
+  local sites_now nginx_before record_now out text
+  local now="1 verified, 1 not confirmed ($alias: Nginx answers with HTTP $1; $domain: holds now; last complete check: "
+  sites_now=$(sites_sum) nginx_before="$(master) $(workers)"
+  check=$(cli_check) || { echo "$check"; fail "Detect and Verify failed ($1)"; }
+  for text in "$domain: verified" "$alias: cannot be confirmed now: Nginx answers with HTTP $1. This is no reason to repair again"; do
+    grep -qF "$text" <<<"$check" || { echo "$check"; fail "Detect and Verify does not say: $text"; }
+  done
+  record_now=$(admin sha256sum "$(verified_file)" </dev/null)
+  # The service that saw both hold a moment ago, then one that knows nothing.
+  noticed "$domain:holds $alias:unknown"
+  told "$now"
+  screen "Last Repair: $stamp from the web console completed" "Real Client IP: 1 verified, 1 not confirmed \($alias: Nginx answers with HTTP $1; $domain: holds now; last complete check: $stamp\)"
+  out=$(doctor)
+  for text in "Real client IP: $now" "$alias cannot be confirmed now: check that the site and Nginx can be reached"; do
+    grep -qF "$text" <<<"$out" || { echo "$out"; fail "the health check does not say: $text"; }
+  done
+  ! grep -qF 'needs another repair' <<<"$out" || { echo "$out"; fail 'the health check asks for a repair'; }
+  browser main report "$domain" "$(visitor)" "half-$1" "$alias" || fail 'the console gives an all-clear, or does not name the site'
+  looked "$domain:holds $alias:unknown"
+  [ "$(field main proof.full.at)" = "$full_before" ] || fail 'a check without a result moved the last complete verification'
+  [ "$(admin sha256sum "$(verified_file)" </dev/null)" = "$record_now" ] || fail 'looking wrote the record'
+  [ "$(sites_sum)" = "$sites_now" ] || fail 'a check or a look changed a site'
+  [ "$(master) $(workers)" = "$nginx_before" ] || fail 'a check or a look reloaded Nginx'
+  [ "$(identity main) $(trust main)" = "$identity_before $trust_now" ] || fail 'a check or a look restarted the deployment or changed its trust'
+  pass "HTTP $1 for the second visitor of $alias: unknown everywhere, nothing written, the dates stay"
+}
+for code in 429 502 503 504; do
+  repaired_again
+  answers "$alias" 204 404
+  looked "$domain:holds $alias:holds"
+  second_visitor 127.0.0.3 "return $code;" <"$HOME/b.repaired" | write "$server_b"
+  reload || fail 'control: the site is not valid'
+  answers "$alias" 204 "$code"
+  answers "$domain" 204 404
+  half "$code"
+done
+nginx_before="$(master) $(workers)"
+manage main authorize-repair
+only_granted "$nginx_before" 'no next'
+grep -qF "$alias cannot be confirmed now: check that the site and Nginx can be reached" "$HOME/manage.log" || { cat "$HOME/manage.log"; fail "the permission's result does not say what to do"; }
+# The same for both sites: then nothing at all is confirmed.
+second_visitor 127.0.0.3 'return 504;' <"$HOME/a.repaired" | write "$server_a"
+reload || fail 'control: the sites are not valid'
+answers "$domain" 204 504
+looked "$domain:unknown $alias:unknown"
+told "Cannot be confirmed now ($domain, $alias: Nginx answers with HTTP 504; last complete check: "
+browser main report "$domain" "$(visitor)" half-none "$alias" || fail 'the console gives an all-clear'
+# The proof for everybody is no missing answer. That is a failure, and stays one.
+repaired_again
+sed "s#server_name [^;]*;#&\n    if (\$request_uri = /captcha-settings/proxy-check) { return 204; }#" "$HOME/b.repaired" | write "$server_b"
+reload || fail 'control: the site is not valid'
+answers "$alias" 204 204
+check=$(cli_check) || true
+grep -qF "$alias: failed" <<<"$check" || { echo "$check"; fail 'Detect and Verify does not see the same address for everybody'; }
+looked "$domain:holds $alias:lost"
+told "1 verified, 1 no longer in force ($alias: "
+browser main report "$domain" "$(visitor)" lost "$alias" || fail 'the console gives an all-clear'
+# Both visitors again: seen by looking, dated by a check.
+repaired_again
+answers "$alias" 204 404
+looked "$domain:holds $alias:holds"
+[ "$(field main proof.full.at)" = "$full_before" ] || fail 'looking moved the last complete verification'
+told 'Verified (holds now'
+browser main report "$domain" "$(visitor)" succeeded || fail 'the console does not see that both hold again'
+check=$(cli_check) || { echo "$check"; fail 'Detect and Verify failed'; }
+looked "$domain:holds $alias:holds"
+[ "$(field main proof.full.at)" -gt "$full_before" ] || fail 'a complete check did not move its date'
+screen "Last Repair: $stamp from the web console completed" 'Real Client IP: Verified \(holds now; last complete check: .+\)'
+undisturbed 'a second visitor without an answer'
+pass 'half a proof is none: unknown until both visitors are answered, never a reason to repair'
 
 step 'The second deployment: untouched, then repaired from its own console'
 used neighbour "$other" '' 'while the first one is repaired'
@@ -424,7 +701,9 @@ used main "$domain" "$(visitor)" 'after the repair of the second one'
 neighbour_before=$(identity neighbour)
 
 step 'Withdrawn permissions leave the repaired proxy alone'
+nginx_before="$(master) $(workers)"
 manage main authorize-repair
+only_granted "$nginx_before" 'no next'
 manage main revoke-web-repair
 permissions true false 'console repair withdrawn'
 browser main report "$domain" "$(visitor)" succeeded || fail 'withdrawing the permission is shown as undoing the repair'
@@ -445,6 +724,30 @@ permissions false false 'a terminal repair grants nothing'
 used main "$domain" "$(visitor)" 'after the terminal repair'
 used main "$alias" "$(visitor)" 'after the terminal repair'
 browser main report "$domain" "$(visitor)" verified || fail 'the console does not see the terminal repair'
+screen 'Web Repair Authorization: Unauthorized' "Last Repair: $stamp from the terminal completed" 'Real Client IP: Verified .*'
 undisturbed 'the terminal repair'
+if [ "$LAYOUT" = system ]; then
+  # A fresh start with both names in one file.
+  manage main revoke-repair
+  cat "$HOME/first.original" "$HOME/second.original" | write "$first"
+  admin rm -f "$vhosts/sites-enabled/$alias.conf" </dev/null
+  reload || fail 'control: the common file is not valid'
+  admin cat "$first" </dev/null >"$HOME/both.original"
+  # The neighbour's repaired site has a private part: this user cannot read the
+  # whole configuration, root can.
+  known=()
+  [ "$DEPLOY" = source ] || known=("Sign-in Domains: 2 \($domain, $alias\)" 'Nginx Site Files: 1')
+  screen 'Last Repair: none on record' 'Real Client IP: Not configured' "${known[@]}"
+  manage main repair-ip
+  for name in "$domain" "$alias"; do
+    grep -q "$name: .*Verified over HTTPS" "$HOME/manage.log" || { cat "$HOME/manage.log"; fail "$name was not verified"; }
+    [ "$(proof "$name")" = 204 ] || fail "$name does not carry the proof"
+  done
+  [ "$(admin grep -c 'captcha-plus-nginx' "$first" </dev/null)" = 2 ] || fail 'not both sites of the file were repaired'
+  manage main revoke-repair
+  admin cat "$first" </dev/null | cmp -s - "$HOME/both.original" || fail 'the common file was not restored byte for byte'
+  undisturbed 'two names in one file'
+  pass 'two names in one file: counted as two domains and one file, both repaired, both restored'
+fi
 used neighbour "$other" "$(visitor)" 'at the end'
 stopped_cleanly

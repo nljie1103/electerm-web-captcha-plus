@@ -10,6 +10,7 @@ never that it could not be looked at.
 
 import contextlib
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -108,7 +109,7 @@ def _dump():
     """{file: text} from the running Nginx itself, as root or without a password."""
     from proxy_repair import nginx_route
 
-    pid, _ = nginx_route.nginx_master()
+    pid, _ = nginx_route.nginx_master(ask=False)
     found = nginx_route.proxy_config.process(pid)
     options = nginx_route.proxy_config.master_options(found['title'], '/', '/')[2] if found else []
     result = command('readlink', '-e', '--', f'/proc/{pid}/exe', sudo=True)
@@ -146,22 +147,105 @@ def configuration():
     return None
 
 
-def sites(port):
-    """{'names': HTTPS hostnames whose location / proxies to 127.0.0.1:<port>,
-    'others': sites that do so in a way the repair does not handle}, or None
-    when the configuration cannot be read."""
+def plain_files():
+    """configuration() from the files alone, or None: for the host's task
+    service, which looks again and again and must never try sudo."""
     try:
-        from proxy_repair import near_misses, nginx_route
+        return _files()
+    except (ImportError, *READ_ERRORS):
+        return None
 
-        files = configuration()
+
+AUTHORITY = re.compile(r'(?:https?://)?(\[[0-9A-Fa-f:.]+\]|[^\s/:\[\]]+):(\d{1,5})(?:/.*)?\Z')
+
+
+def _targets(http, reaches):
+    """(every proxy_pass value that reaches the deployment and nothing else, as
+    proxy_config.backends finds them for 127.0.0.1, but for any address; the
+    upstreams that spread visitors over it and others)."""
+    import proxy_config
+
+    def authorities(node):
+        for child in node['children'] or []:
+            words = child['args']
+            if words[0] in ('proxy_pass', 'server') and child['children'] is None and words[1:]:
+                yield words[1]
+            yield from authorities(child)
+
+    def mine(value):
+        found = AUTHORITY.match(value)
+        return bool(found) and reaches(found[1].strip('[]'), int(found[2]))
+
+    hosts, shared = set(), set()
+    for value in authorities(http):
+        if mine(value):
+            hosts.add(value.split('://')[-1].split('/')[0])
+    for block in http['children']:
+        if block['args'][0] == 'upstream' and len(block['args']) == 2 and block['children']:
+            servers = proxy_config.directives(block, 'server')
+            reached = [len(d['args']) > 1 and mine(d['args'][1]) for d in servers]
+            if any(reached):
+                (hosts if all(reached) else shared).add(block['args'][1])
+    exact = {'http://' + host + end for host in hosts for end in ('', '/')}
+    return exact, {'http://' + name for name in shared}
+
+
+def sites(reaches, read=None):
+    """{'names': HTTPS hostnames whose location / proxies to the deployment,
+    'files': the files their server blocks are in, 'others': sites that do so
+    in a way the repair does not handle}, or None
+    when the configuration cannot be read. reaches(host, port): whether that
+    is an address of this deployment (overview.reaches). read: how to read it,
+    configuration unless given."""
+    try:
+        import proxy_config
+        from proxy_repair import near_misses
+
+        files = (read or configuration)()
         if files is None:
             return None
+        http = proxy_config.resolve(files)
+        targets, shared = _targets(http, reaches)
+        found = {
+            (name.lower(), server['file'])
+            for servers in proxy_config.tls_sockets(http).values()
+            for server, _ in servers
+            if proxy_config.proxied_locations(server, targets)
+            for d in proxy_config.directives(server, 'server_name')
+            for name in d['args'][1:]
+            if proxy_config.DOMAIN_RE.fullmatch(name.lower())
+        }
+        names = {name for name, _ in found}
         return {
-            'names': nginx_route.proxy_config.candidate_hostnames(files, port),
-            'others': near_misses.find(files, port),
+            'names': sorted(names),
+            'files': sorted({str(file) for _, file in found}),
+            'others': near_misses.find_among(files, targets, names, shared),
         }
     except (ImportError, *READ_ERRORS):
         return None
+
+
+def environment(target):
+    """The service's own settings: a source host's .env, a container's environment."""
+    if target.kind == 'source':
+        from proxy_repair import env_file
+
+        return env_file.parse_env((target.path / '.env').read_text())
+    from . import docker_host
+
+    return docker_host.container_env(target.container())
+
+
+def in_question(target, names):
+    """Those of names people can sign in under: PUBLIC_ORIGIN keeps sign-in to
+    its own hostname, so another site that leads here is not one of them."""
+    from proxy_repair import repair_plan
+
+    try:
+        origin = repair_plan.origin_hostname(environment(target))
+    except (AttributeError, TypeError, *READ_ERRORS):
+        origin = None
+    return [n for n in names if n == origin] if origin else list(names)
 
 
 def recorded(target):
@@ -170,15 +254,9 @@ def recorded(target):
     last verification. What was true then, not what Nginx does now."""
     names = []
     try:
-        from proxy_repair import diagnosis, env_file, repair_plan, verification
+        from proxy_repair import diagnosis, repair_plan, verification
 
-        if target.kind == 'source':
-            env = env_file.parse_env((target.path / '.env').read_text())
-        else:
-            from . import docker_host
-
-            env = docker_host.container_env(target.container())
-        names.append(repair_plan.origin_hostname(env))
+        names.append(repair_plan.origin_hostname(environment(target)))
         if target.kind == 'source':
             with contextlib.suppress(*READ_ERRORS):
                 names += repair_plan.domains(repair_plan.read_plan(target.settings_dir()))

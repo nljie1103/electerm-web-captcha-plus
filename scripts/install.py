@@ -11,6 +11,7 @@ import os
 import signal
 import subprocess
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 # Sibling modules resolve the same way when run as a script or loaded by path.
@@ -22,12 +23,14 @@ from manager import (
     backups,
     command,
     common,
+    components,
     consent,
     deploy,
     docker_install,
     lang,
     login_captcha,
     messages,
+    overview,
     preflight,
     progress,
     removal,
@@ -54,12 +57,27 @@ ACTIONS = (
     'revoke-web-repair',
     'revoke-repair',
     'restore-proxy',
+    'install-tianai',
     'remove-tianai',
     'backup',
     'restore',
     'clean-backups',
-    'recover-captcha',
+    *login_captcha.ACTIONS,
 )
+
+
+def given(text):
+    """The value of an option that names something. An empty one, from a
+    variable that is not set, must not be taken for an option left out: that
+    one is looked for, starting in the current directory."""
+    if not text.strip():
+        raise argparse.ArgumentTypeError(
+            lang.t(
+                '值为空（变量可能没有设置）；未做任何更改',
+                'the value is empty (perhaps a variable that is not set); nothing was changed',
+            )
+        )
+    return text
 
 
 def parser():
@@ -68,9 +86,12 @@ def parser():
     out.add_argument('action', choices=ACTIONS)
     out.add_argument(
         '--domain',
+        type=given,
         help='Exact public hostname for local Nginx IP repair or one-time web authorization',
     )
-    out.add_argument('--version', help='Exact release tag; default: current checkout HEAD')
+    out.add_argument(
+        '--version', type=given, help='Exact release tag; default: current checkout HEAD'
+    )
     out.add_argument(
         '--tianai',
         action='store_true',
@@ -91,9 +112,9 @@ def parser():
         action='store_true',
         help='Explicitly authorize exact target service stop/start without a password',
     )
-    out.add_argument('--host')
-    out.add_argument('--extension-dir')
-    out.add_argument('--systemd')
+    out.add_argument('--host', type=given)
+    out.add_argument('--extension-dir', type=given)
+    out.add_argument('--systemd', type=given)
     out.add_argument('--stopped', action='store_true')
     out.add_argument(
         '--keep-backups',
@@ -104,13 +125,14 @@ def parser():
         action='store_true',
         help='Acknowledge host auth configured outside .env',
     )
-    out.add_argument('--compose-file')
+    out.add_argument('--compose-file', type=given)
     out.add_argument(
         '--container',
+        type=given,
         help='Docker: a container started with docker run, by name, instead of a Compose file',
     )
-    out.add_argument('--service')
-    out.add_argument('--project-name')
+    out.add_argument('--service', type=given)
+    out.add_argument('--project-name', type=given)
     out.add_argument(
         '--yes',
         action='store_true',
@@ -130,7 +152,9 @@ def parser():
         action='store_true',
         help='uninstall: also delete the extension, its settings, keys, runtime and backups',
     )
-    out.add_argument('--backup', action='append', help='restore, clean-backups: the ID of a backup')
+    out.add_argument(
+        '--backup', type=given, action='append', help='restore, clean-backups: the ID of a backup'
+    )
     out.add_argument(
         '--verbose',
         action='store_true',
@@ -142,9 +166,24 @@ def parser():
         choices=sorted(login_captcha.NAMES),
         help='recover-captcha: replace only this CAPTCHA (default: all that need an outside service)',
     )
-    out.add_argument('--directory', help='create: the new deployment directory')
-    out.add_argument('--port', help='create: the local port (1024-65535)')
-    out.add_argument('--origin', help='create: the public https:// address, if there is one')
+    out.add_argument(
+        '--provider',
+        action='append',
+        choices=sorted(login_captcha.NAMES),
+        help='enable-captcha, disable-captcha: the CAPTCHA; for a temporary change also several',
+    )
+    out.add_argument(
+        '--temporary',
+        metavar='MINUTES',
+        help='disable-captcha: the service puts them back after so many minutes ({}-{})'.format(
+            *login_captcha.MINUTES
+        ),
+    )
+    out.add_argument('--directory', type=given, help='create: the new deployment directory')
+    out.add_argument('--port', type=given, help='create: the local port (1024-65535)')
+    out.add_argument(
+        '--origin', type=given, help='create: the public https:// address, if there is one'
+    )
     return out
 
 
@@ -160,11 +199,12 @@ def handler(args):
         'authorize-update': host_actions.run_authorize_update,
         'disable-update': host_actions.run_disable_update,
         'verify-proxy': host_actions.run_verify_proxy,
+        'install-tianai': host_actions.run_install_tianai,
         'remove-tianai': host_actions.run_remove_tianai,
         'backup': host_actions.run_backup,
         'restore': host_actions.run_restore,
         'clean-backups': host_actions.run_clean_backups,
-        'recover-captcha': login_captcha.run,
+        **dict.fromkeys(login_captcha.ACTIONS, login_captcha.run),
     }
     if args.action == 'restore-proxy':
         args.action = 'revoke-repair'
@@ -195,7 +235,11 @@ def interrupted(_signal, _frame):
 
 
 def main():
-    args = parser().parse_args()
+    with progress.lasting_run():
+        return carry_out(parser().parse_args())
+
+
+def carry_out(args):
     consent.reset()
     report.reset()
     if args.purge:
@@ -213,6 +257,7 @@ def main():
             args.action,
             verbose=os.environ.get('CAPTCHA_PLUS_VERBOSE') == '1',
             append_to=os.environ.get('CAPTCHA_PLUS_LOG') if shared else None,
+            asks=not args.yes,
         )
     before = signal.signal(signal.SIGINT, interrupted)
     try:
@@ -231,6 +276,13 @@ def main():
         if ok is False and not (report.was_touched() or report.recorded()):
             progress.discard()
         return 1 if ok is False else 0
+    except components.Impossible as exc:
+        # Refused before anything was changed; nothing to roll back or to look up.
+        progress.end()
+        report.refuse(messages.explain(exc))
+        finish()
+        progress.discard()
+        return 1
     except (common.InstallError, OSError, subprocess.SubprocessError, ValueError) as exc:
         progress.end(ok=False)
         report.output(failed_output(exc))
@@ -269,6 +321,8 @@ def main():
                 )
             else:
                 report.cancel()
+                # Below the line the question stands on.
+                print('\n' + lang.pick(consent.CANCELLED), flush=True)
         finish()
         if report.status() == 'cancelled':
             progress.discard()
@@ -292,7 +346,8 @@ def failed_output(exc):
 def finish():
     """One result: for the administrator, and for the menu that started the run."""
     log = progress.path() or os.environ.get('CAPTCHA_PLUS_LOG')
-    if report.status() != 'cancelled':
+    # Nothing was done: no time to tell, and the log is not kept (carry_out).
+    if report.status() not in ('cancelled', 'refused'):
         report.fact('总用时 / Total time', progress.total())
         report.fact('操作日志 / Operation log', log)
     text = report.render()
@@ -347,9 +402,11 @@ def interactive():
     return os.environ.get(UNATTENDED) != '1'
 
 
-def install_command(record):
-    """Record the deployment and write the electerm-captcha launcher (never fatal)."""
+def install_command(record, first=False):
+    """Record the deployment and write the electerm-captcha launcher (never
+    fatal). first: a new installation, whose administrator is told about it."""
     label = '管理命令 / management command ' + command.NAME
+    new = first or not command.launcher_path().exists()
     try:
         path, reason = command.register(record)
     except OSError as exc:
@@ -359,20 +416,23 @@ def install_command(record):
         report.record('skipped', label, reason)
         return
     report.record('done', label, str(path))
-    zh = (
-        'Electerm Web CAPTCHA Plus 安装成功。\n'
-        '随时打开管理菜单：electerm-captcha\n'
-        '查看可用命令：electerm-captcha help'
-    )
+    if not new and command.on_path():
+        # The facts below the result name the command.
+        return
+    current = lang.current()
+    if first:
+        zh = 'Electerm Web CAPTCHA Plus 安装成功。'
+        en = 'Electerm Web CAPTCHA Plus installed successfully.'
+        # Only below a result that says the same.
+        report.finish(zh if current == 'zh' else en, only='success')
+    zh = '随时打开管理菜单：electerm-captcha\n查看可用命令：electerm-captcha help'
     en = (
-        'Electerm Web CAPTCHA Plus installed successfully.\n'
         'Open the management menu at any time: electerm-captcha\n'
         'For available commands: electerm-captcha help'
     )
     if not command.on_path():
         zh += f'\n（{path.parent} 不在 PATH 中，请使用完整路径 {path}）'
         en += f'\n({path.parent} is not on PATH; use the full path {path})'
-    current = lang.current()
     report.finish(zh if current == 'zh' else en if current == 'en' else en + '\n\n' + zh)
 
 
@@ -494,8 +554,18 @@ def run_setup(args):
             service=service,
             project=args.project_name,
         )
-    plan.title = plan_title(args, installed)
     target = Target.of(args)
+    if interactive():
+        components.refuse_impossible(
+            args, installed, preflight.target_version(args), target.destination
+        )
+    plan.title = plan_title(args, installed)
+    if interactive():
+        overview.describe(plan, target)
+    if installed:
+        login_captcha.keep_enforced(
+            plan, preflight.target_version(args), lambda: login_captcha.temporary(target, installed)
+        )
     # One number for the plan, the retired extension copies and the pruning.
     given = args.keep_backups and deploy.keep_backups(args.keep_backups)
     reason = plan_backup(plan, target, installed, given)
@@ -539,7 +609,7 @@ def apply_setup(args, target, installed, record, permissions, reason, before):
     report.record('done', CORE, version + ' · ' + lang.t(zh, en))
     settle_backup(target, made, args)
     if consent.planned(command.PLAN_KEY):
-        install_command(record)
+        install_command(record, first=not installed)
     report.stage('authorization')
     permissions.apply()
     if interactive():
@@ -571,6 +641,7 @@ def run_uninstall(args):
             service=service,
         )
     target = Target.of(args)
+    overview.describe(plan, target)
     # Only what is there is announced and reported; removing it is attempted
     # in any case, in case it could not be read.
     now = status.permissions(target)
@@ -601,12 +672,17 @@ def run_uninstall(args):
             "this deployment's management command record (electerm-captcha goes with the last one)",
         )
     settings = host_actions.plan_purge(plan, target, args.purge)
+    # A complete uninstallation deletes the settings with everything in them.
+    keeps = registered and not args.purge
+    ending = login_captcha.before_uninstall(target) if keeps else None
+    login_captcha.plan_uninstall(plan, ending)
     removal.describe_leftovers(plan, record, args.purge)
     before = results.snapshot(target)
     if not accept(args, plan, word='PURGE' if args.purge else 'UNINSTALL'):
         return False
     dep, guarded = None, False
-    with results.watched(target, before):
+    ended = login_captcha.ended_for_uninstall(target, ending) if keeps else nullcontext()
+    with results.watched(target, before), ended:
         if docker_root(args):
             import docker_cli
             import provision_updater

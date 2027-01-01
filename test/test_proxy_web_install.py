@@ -57,7 +57,9 @@ class WebRepairTests(unittest.TestCase):
                         if '=' in line and not line.startswith('#')
                     )
 
-                def answer(domain, target, path, source='127.0.0.2', headers=(), fail=fail):
+                def answer(
+                    domain, target, path, source='127.0.0.2', headers=(), seconds=10, fail=fail
+                ):
                     # 204 only for the probe's own address, as the console does.
                     proved = path.endswith('proxy-check') and source == '127.0.0.2'
                     return 204 if proved and not fail else 404, True

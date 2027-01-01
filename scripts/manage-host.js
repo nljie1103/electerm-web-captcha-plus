@@ -116,7 +116,8 @@ if (action === 'verify') {
   }
   const port = Number(env.PORT || 5577)
   const base = (env.BASE_PATH || '').replace(/^\/+|\/+$/g, '')
-  const address = ['::', '::1'].includes(env.HOST) ? '::1' : '127.0.0.1'
+  // At its own address: another deployment may have this port on 127.0.0.1.
+  const address = { '': '127.0.0.1', '0.0.0.0': '127.0.0.1', '::': '::1' }[env.HOST || ''] ?? env.HOST
   const path = (base ? '/' + base : '') + '/captcha-settings/'
   const probe = () => new Promise((resolve) => {
     const req = request({ host: address, port, path, timeout: 1500 }, (res) => {

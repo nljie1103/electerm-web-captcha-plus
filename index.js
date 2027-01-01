@@ -11,6 +11,7 @@ import { currentEnvironment, environmentBlock } from './runtime/environment.js'
 import { installGracefulStop } from './runtime/graceful-stop.js'
 import { resolve } from 'node:path'
 import { createLoginGuard, loginGuardPolicy } from './settings/login-guard.js'
+import { endDueChange, restorable, watchCaptchaChange } from './settings/captcha-change.js'
 import { addressKind } from './settings/address-kind.js'
 import { createIpSource, createIpWhitelist } from './settings/ip-whitelist.js'
 import { createHealthMonitor, createOverloadDetector, healthEventProviders, healthPolicy } from './captcha/health.js'
@@ -23,7 +24,7 @@ import { logFailure } from './failure-log.js'
 import { createProtection } from './limits/engine.js'
 import { createSessionKeys } from './limits/identity.js'
 import { limitPolicy } from './limits/policy.js'
-import { startLimitStatus } from './limits/status-file.js'
+import { startLimitStatus, writeLimitStatus } from './limits/status-file.js'
 
 const cookie = 'electerm_captcha_extension'
 // The browser session: a value this process issued (limits/identity.js), so
@@ -171,13 +172,15 @@ export function createExtension(env = process.env, options) {
   // (`electerm-captcha limits`): the engine's own and the sign-in guard's.
   const limitView = () => ({ ...protection.snapshot(), bans: guard.overview() })
   // Read by the host terminal: numbers and fixed state names (limits/status-file.js).
-  if (managedMode) {
-    startLimitStatus(bootstrap.CAPTCHA_SETTINGS_DIR, () => ({
-      ...limitView(),
-      providers: Object.fromEntries(Object.entries(health.snapshot()).map(([id, s]) => [id, { state: s.state, lastOk: s.lastOk, lastFailure: s.lastFailure }])),
-      tianai: local ? { state: local.state() } : { state: 'external' }
-    }))
-  }
+  const hostStatus = () => ({
+    ...limitView(),
+    // The CAPTCHAs this process enforces, which are not always the saved ones:
+    // a change waits for the restart, an expired one may not be written yet.
+    signIn: { revision: current.revision, captcha: parseCaptchaTypes(current.env.CAPTCHA_TYPE) },
+    providers: Object.fromEntries(Object.entries(health.snapshot()).map(([id, s]) => [id, { state: s.state, lastOk: s.lastOk, lastFailure: s.lastFailure }])),
+    tianai: local ? { state: local.state() } : { state: 'external' }
+  })
+  if (managedMode) startLimitStatus(bootstrap.CAPTCHA_SETTINGS_DIR, hostStatus)
   const base = (bootstrap.BASE_PATH || '').replace(/\/$/, '')
   // Java lookup for the console: at most once a minute (it starts a JVM).
   let javaCheck = { at: 0, value: false }
@@ -186,6 +189,33 @@ export function createExtension(env = process.env, options) {
     return javaCheck.value
   }
   const requestPolicy = new WeakMap()
+  const publish = (next) => {
+    guard.configure(next.env)
+    protection.configure(next.env)
+    current = next
+    local?.configure(tianaiRuntimeSettings(next.env))
+    if (managedMode) writeLimitStatus(bootstrap.CAPTCHA_SETTINGS_DIR, hostStatus())
+  }
+  // A temporary change from the host terminal ends in this process, without a
+  // restart: sessions stay, and challenges issued under it no longer count.
+  const readSettings = (now) => {
+    const store = openSecurityStore(bootstrap.CAPTCHA_SETTINGS_DIR)
+    try {
+      return endDueChange(store, bootstrap, now)
+    } finally { store.close() }
+  }
+  const temporary = managedMode
+    ? watchCaptchaChange({
+        read: readSettings,
+        apply({ value, revision = current.revision, change }) {
+          const effective = value ? { ...bootstrap, ...value } : { ...current.env, CAPTCHA_TYPE: restorable(change, current.env).types.join(',') }
+          if (revision === current.revision && effective.CAPTCHA_TYPE === current.env.CAPTCHA_TYPE) return
+          publish(prepare(effective, revision))
+          runtime.ready(effective).catch(e => logFailure('captcha', 'tianai-start-failed', e))
+        }
+      })
+    : null
+  temporary?.follow(managed.settings)
   const runtime = {
     revision: () => current.revision,
     prepare,
@@ -227,13 +257,15 @@ export function createExtension(env = process.env, options) {
     // Whether the console asks for the password once per session. Only an
     // explicit '0' in the active policy turns it off.
     consolePassword: () => current.env.ENABLE_CONSOLE_PASSWORD !== '0',
-    // Display only: the hostname the console itself was opened on.
-    hostnames: req => hostnameLog.report(current.env, parseCaptchaTypes(current.env.CAPTCHA_TYPE), 'https://' + req.headers.host),
+    hostnames: () => hostnameLog.report(current.env, parseCaptchaTypes(current.env.CAPTCHA_TYPE)),
+    // A temporary change that is due ends before the console reads or saves.
+    endTemporary: () => temporary?.check(),
     activate: (next) => {
-      guard.configure(next.env)
-      protection.configure(next.env)
-      current = next
-      local?.configure(tianaiRuntimeSettings(next.env))
+      publish(next)
+      // The administrator may just have made another choice of CAPTCHAs.
+      try {
+        temporary?.refresh()
+      } catch (e) { logFailure('settings', 'storage-unavailable', e) }
     }
   }
   return {
@@ -255,6 +287,7 @@ export function createExtension(env = process.env, options) {
             async challenge(req, res) {
               // All public actions pass through the host's origin check.
               res.set('Cache-Control', 'no-store')
+              temporary?.check()
               if (current.whitelist.matches(req)) return res.json({ type: 'none', ipWhitelisted: true })
               const { mfa, env } = current
               const key = browserKey(req)
@@ -272,6 +305,7 @@ export function createExtension(env = process.env, options) {
               return mfa.challenge(req, res)
             },
             async beforePassword(req, signal) {
+              temporary?.check()
               const policy = current
               const res = req.res
               const allowlisted = !!policy.whitelist.matches(req)

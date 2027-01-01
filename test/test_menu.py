@@ -111,7 +111,11 @@ class Driven(unittest.TestCase):
                 (tui.Menu, 'run', run),
                 (tui.status, 'collect', lambda target: dict(state)),
                 (tui.status, 'permissions', lambda target: dict(state)),
+                (tui.inventory, 'exists', lambda path: True),
                 (tui.os, 'geteuid', lambda: euid),
+                # The deployment is made up; its service file is judged in
+                # test_tianai_location.py.
+                (components, 'service_fault', lambda destination: None),
             ):
                 stack.enter_context(patch.object(obj, attr, value))
             with contextlib.suppress(EOFError):
@@ -170,14 +174,14 @@ class Structure(Driven):
                 'Component Management',
                 '组件管理',
                 [
-                    ('Tianai CAPTCHA Runtime', 'Tianai 天爱验证码运行时'),
+                    ('Tianai CAPTCHA Runtime', '天爱验证码运行时'),
                     ('Online Update', '在线更新'),
                     ('Nginx Reverse Proxy Management', 'Nginx 反向代理管理'),
                 ],
             ),
             ('2', '1'): (
                 'Tianai CAPTCHA Runtime',
-                'Tianai 天爱验证码运行时',
+                '天爱验证码运行时',
                 [('Install or Repair', '安装或修复'), ('Uninstall Runtime', '卸载运行时')],
             ),
             ('2', '2'): (
@@ -193,8 +197,11 @@ class Structure(Driven):
                 'Nginx 反向代理管理',
                 [
                     ('Detect and Verify', '检测与验证'),
-                    ('Authorize Web Console One-click Repair', '授权网页一键修复'),
-                    ('Repair Now', '立即修复'),
+                    (
+                        'Authorize Repair in the Web Console (permission only)',
+                        '授权在网页中修复（仅授权）',
+                    ),
+                    ('Repair Now from the Terminal', '在终端立即修复'),
                     ('Revoke Web Repair Authorization', '撤销网页修复授权'),
                     ('Restore Original Proxy Configuration', '恢复原始代理配置'),
                 ],
@@ -260,6 +267,13 @@ class Structure(Driven):
                         + [('0', ('Back', '返回')[i])],
                         path,
                     )
+                    # Which deployment it is about is its first line.
+                    head = text.split('== ' + title + ' ==', 1)[1].split('\n')[1]
+                    line = (
+                        'Current deployment: a.example and 1 more · Docker Compose · 127.0.0.1:15577 · electerm-web',
+                        '当前部署：a.example 等 2 个域名 · Docker Compose · 127.0.0.1:15577 · electerm-web',
+                    )[i]
+                    self.assertEqual(head, line, path)
                     # 0 goes back one level everywhere, and nothing was run.
                     self.assertEqual((runs, self.left), ([], []))
 
@@ -303,7 +317,7 @@ class Structure(Driven):
             self.assertNotIn(gone.lower(), text.lower())
         self.assertEqual(self.left, [])
         entries = [label for _, label in re.findall(r'^(\d)\. (.+)$', text, re.M)]
-        self.assertEqual(entries.count('Repair Now'), 1)
+        self.assertEqual(entries.count('Repair Now from the Terminal'), 1)
 
     def test_only_the_chosen_language_is_shown(self):
         answers = ['2', '1', '0', '2', '0', '3', '0', '0', '3', '4', '0', '0', '5', '0', 'x', '0']
@@ -319,7 +333,7 @@ class Structure(Driven):
         ):
             runs, text = self.drive(['0'], FakeTarget('0.14.2'), name='main-en')
         self.assertEqual(runs, [])
-        self.assertIn('Associated Domains: 2 (a.example, b.example)', text)
+        self.assertIn('Domains       a.example, b.example', text)
         self.assertIn('Tianai Runtime: Installed / Sleeping', text)
 
     def test_language_is_changed_and_kept(self):
@@ -345,6 +359,78 @@ class Structure(Driven):
         _, text = self.drive(['0'], FakeTarget('0.14.2'), state)
         self.assertIn('WITHOUT CAPTCHA Plus', text)
         self.assertIn('Not loaded: password-only sign-in', text)
+
+
+class Input(Driven):
+    def test_enter_alone_is_no_wrong_choice(self):
+        # Enter once more than "Press Enter to go back" needs: the menu that
+        # comes next asks again and neither complains nor draws itself anew.
+        runs, text = self.drive(
+            ['2', '2', '1', '', '', '  ', '0', '0', '', '0'], FakeTarget('0.14.2')
+        )
+        self.assertEqual([r[1] for r in runs], ['authorize-update'])
+        self.assertNotIn('Not a valid choice', text)
+        self.assertEqual(text.count('== Online Update =='), 2)
+        self.assertEqual(self.left, [])
+
+    def test_a_wrong_choice_is_still_one(self):
+        for wrong in ('7', 'x', '12'):
+            runs, text = self.drive(['2', wrong, '', '0', '0'], FakeTarget('0.14.2'))
+            self.assertEqual((runs, text.count('Not a valid choice')), ([], 1))
+            self.assertEqual(text.count('== Component Management =='), 2)
+
+    def test_a_label_is_complete_and_in_one_language(self):
+        _, text = self.drive(['6', '0', '2', '0', '0'], FakeTarget('0.14.2'), lang='zh')
+        # Seen as "语言置" in a copied terminal text: the menu itself writes it whole.
+        self.assertIn('\n6. 语言设置\n', text)
+        self.assertIn('== 语言设置 ==', text)
+        self.assertNotIn('Tianai', text)
+
+
+class Repair(Driven):
+    """A permission, a repair and what holds now are three different things."""
+
+    def nginx(self, lang='zh', **state):
+        _, text = self.drive(['2', '3', '0', '0', '0'], FakeTarget('0.14.2'), menu_state.installed(**state), lang=lang)  # fmt: skip
+        return text.split('== ' + ('Nginx 反向代理管理' if lang == 'zh' else 'Nginx Reverse Proxy Management') + ' ==')[1]  # fmt: skip
+
+    def test_the_menu_says_which_entry_only_gives_a_permission(self):
+        text = self.nginx()
+        self.assertIn('\n2. 授权在网页中修复（仅授权）\n3. 在终端立即修复\n', text)
+        text = self.nginx('en')
+        self.assertIn('\n2. Authorize Repair in the Web Console (permission only)\n3. Repair Now from the Terminal\n', text)  # fmt: skip
+
+    def test_three_facts_on_three_lines(self):
+        done = {'at': 1767000000, 'by': 'console', 'result': 'completed'}
+        when = status.when(1767000000)
+        # Granted and never repaired.
+        text = self.nginx(repair='valid', real_ip='not-configured')
+        for line in ('网页修复授权：有效', '上次修复：没有记录', '真实访客 IP：未配置'):
+            self.assertIn('\n' + line + '\n', text)
+        # A used or expired permission takes nothing back.
+        for state, word in (('consumed', '已使用'), ('expired', '已过期'), ('unauthorized', '未授权')):  # fmt: skip
+            text = self.nginx(
+                repair=state, last_repair=done, verified_at=1767000000,
+                real_ip_domains=[('a.example', 'holds', None), ('b.example', 'holds', None)],
+            )  # fmt: skip
+            self.assertIn('\n网页修复授权：' + word, text)
+            self.assertIn(f'\n上次修复：{when} 在网页中已完成\n', text)
+            self.assertIn('\n真实访客 IP：已验证（当前有效', text)
+        # A repair that failed, and what an earlier one achieved.
+        text = self.nginx(
+            last_repair={**done, 'by': 'terminal', 'result': 'failed', 'code': 'nginx-test-failed'},
+            verified_at=1767000000, real_ip='unconfirmed',
+            verified_names=['a.example', 'b.example'],
+            real_ip_domains=[('a.example', 'holds', None), ('b.example', 'unknown', 'http-502')],
+        )  # fmt: skip
+        self.assertRegex(text, r'上次修复：\S+ \S+ 在终端失败，已回滚（.+）\n')
+        self.assertIn(f'真实访客 IP：1 个已验证，1 个无法确认（b.example：Nginx 返回 HTTP 502；a.example：当前有效；上次完整验证：{when}）', text)  # fmt: skip
+
+    def test_domains_are_counted_as_domains(self):
+        text = self.nginx(site_files=['/etc/nginx/conf.d/both.conf'])
+        self.assertIn('\n登录域名：2 个（a.example、b.example）\nNginx 站点文件：1 个\n', text)
+        self.assertNotIn('关联站点', text)
+        self.assertIn('\nSign-in Domains: 2 (a.example, b.example)\n', self.nginx('en'))
 
 
 class Selection(Driven):
@@ -411,7 +497,7 @@ class Selection(Driven):
         self.assertNotIn('[x]', text)
         _, text = self.install(['1', '0', '0'], lang='zh')
         for line in (
-            '  1. Tianai 天爱验证码运行时',
+            '  1. 天爱验证码运行时',
             '  2. 在线更新及宿主授权',
             '  3. Nginx 反向代理管理及修复授权',
             '  4. 安装全部组件（推荐）',
@@ -499,7 +585,7 @@ class Actions(Driven):
         self.assertEqual(
             [' '.join([r[1], *r[len(target.base('x')) :]]) for r in runs],
             [
-                'upgrade --tianai',
+                'install-tianai',
                 'remove-tianai',
                 'authorize-update',
                 'disable-update',
@@ -510,8 +596,8 @@ class Actions(Driven):
                 'revoke-repair',
             ],
         )
-        # Install or Repair works on the installed release, not a newer one.
-        self.assertEqual(self.runs[0][1], 'v0.14.2')
+        # The runtime alone: no release is downloaded or installed for it.
+        self.assertIsNone(self.runs[0][1])
 
     def test_docker_nginx_management_needs_root(self):
         runs, text = self.drive(['2', '3', '3', '', '0', '0', '0'], FakeTarget('0.14.2'), euid=1000)
@@ -692,14 +778,14 @@ class Results(Driven):
 class StatusText(unittest.TestCase):
     def lines(self, lang='en', **changes):
         ui = tui.UI(Terminal([]), lang, False)
-        return '\n'.join(status.lines(ui, FakeTarget('0.14.2'), menu_state.installed(**changes)))
+        return '\n'.join(status.lines(ui, menu_state.installed(**changes)))
 
     def test_every_state_is_told_apart(self):
         for changes, words in (
-            ({'repair': 'expired'}, 'Nginx Repair Authorization: Expired'),
-            ({'repair': 'consumed'}, 'Nginx Repair Authorization: Consumed'),
-            ({'repair': 'unauthorized'}, 'Nginx Repair Authorization: Unauthorized'),
-            ({'repair': 'unknown'}, 'Nginx Repair Authorization: Unknown'),
+            ({'repair': 'expired'}, 'Nginx Web Repair Authorization: Expired'),
+            ({'repair': 'consumed'}, 'Nginx Web Repair Authorization: Consumed'),
+            ({'repair': 'unauthorized'}, 'Nginx Web Repair Authorization: Unauthorized'),
+            ({'repair': 'unknown'}, 'Nginx Web Repair Authorization: Unknown'),
             ({'update': 'unauthorized'}, 'Online Update: Unauthorized'),
             ({'host_service': 'stopped'}, 'Online Update: Authorized, host service Stopped'),
             ({'real_ip': 'configured'}, 'Real Client IP: Configured, not verified'),
@@ -708,16 +794,22 @@ class StatusText(unittest.TestCase):
             ({'tianai': 'not-installed'}, 'Tianai Runtime: Not installed'),
             ({'tianai': 'running'}, 'Tianai Runtime: Installed / Running'),
             ({'tianai': 'damaged'}, 'Tianai Runtime: Damaged'),
-            ({'service': 'stopped', 'extension': 'stopped'}, 'Service Status: Stopped'),
-            ({'extension': 'unreachable'}, 'Extension Status: Unknown'),
+            ({'service': 'stopped', 'extension': 'stopped'}, 'Service       Stopped'),
+            ({'extension': 'unreachable'}, 'Extension     Unknown'),
             ({'electerm': None}, 'Electerm Web: Unknown'),
-            ({'domains': None}, 'Associated Domains: Unknown'),
+            ({'domains': None}, 'Domains       unknown ('),
         ):
             self.assertIn(words, self.lines(**changes))
 
     def test_deployment_facts(self):
         text = self.lines('zh')
-        for words in ('操作系统：', '部署方式：', '容器：electerm-web', 'Electerm Web：6.8.6'):
+        for words in (
+            '操作系统：',
+            '部署方式    Docker Compose',
+            '后端地址    127.0.0.1:15577',
+            '容器：electerm-web',
+            'Electerm Web：6.8.6',
+        ):
             self.assertIn(words, text)
 
 

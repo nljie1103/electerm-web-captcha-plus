@@ -7,7 +7,7 @@
 Add CAPTCHA, multi-factor authentication and access controls
 to a self-hosted Electerm Web without replacing its terminal or patching its authentication source.
 
-[![Version](https://img.shields.io/badge/version-v0.16.0-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.16.0)
+[![Version](https://img.shields.io/badge/version-v0.16.1-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.16.1)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -74,7 +74,7 @@ Stable versions are published through GitHub Releases. Before every release, Git
 After reviewing and trusting the [bootstrap script](bootstrap.sh), paste this single command in your server terminal (curl required):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.0/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.1/bootstrap.sh | bash
 ```
 
 The script fetches a pinned version and opens the management menu. It first detects compatible source hosts, official Compose projects and containers read-only (a unique match is selected directly) and shows the deployment, versions, service, components and permissions. Every change first shows one complete plan and asks **once**; nothing changes before you confirm.
@@ -82,7 +82,7 @@ The script fetches a pinned version and opens the management menu. It first dete
 | Menu | Purpose |
 |:---|:---|
 | 1 Install / Upgrade | a first installation takes one answer for its components (Enter for all, `13` for Tianai and Nginx, `5` for the core extension only); an installed deployment is upgraded with components and permissions as they are |
-| 2 Component Management | the Tianai runtime, online update, Nginx reverse proxy management (detect and verify, authorize the console's repair, repair now, revoke, restore the original configuration) |
+| 2 Component Management | the Tianai runtime, online update, Nginx reverse proxy management (detect and verify, authorize the repair in the web console, repair now from the terminal, revoke, restore the original configuration) |
 | 3 Service Maintenance and Diagnostics | health and security check, restart, rate limit status, logs |
 | 4 Backup and Recovery | create and restore local backups, roll back to an official release, retention, cleaning |
 | 5 Uninstallation | standard (keeps the extension data) or complete |
@@ -203,7 +203,7 @@ Browser tests require Chromium and OpenSSL; commercial APIs use synthetic respon
 
 ## 🗺️ Roadmap
 
-Unified rate limiting and resource protection shipped in v0.12.0; see [rate limiting](docs/rate-limiting.md). v0.13.0 is a quality release that fixes security and performance issues on the sign-in path and cleans up the repository. v0.14.0 loads CAPTCHAs faster and verifies the release signature before every installation and update; see [performance](docs/performance.md) and [release signatures](docs/install.md#release-signatures). v0.14.1 repairs the reverse proxy's visitor address in more arrangements, supports containers started with `docker run` and states the [hostname rules](docs/providers.md#login-hostnames-and-several-domains) of commercial CAPTCHAs. v0.14.2 reorganizes the management menu, separates the online update and Nginx repair permissions and adds complete backup, recovery and uninstallation. v0.15.0 gives every CAPTCHA a life and a retry of its own, makes the tests of commercial CAPTCHAs work and replaces the password at every change with one per console session. v0.15.1 completes the one-click Nginx repair on panel hosts for source and Docker deployments. v0.16.0 keeps the repair and its result clear across the restart and the new sign-in, names the cause when a commercial CAPTCHA fails, and can [replace an unusable sign-in CAPTCHA](docs/install.md#no-usable-sign-in-captcha) from the host. Further plans are on the [roadmap](docs/roadmap.md).
+Unified rate limiting and resource protection shipped in v0.12.0; see [rate limiting](docs/rate-limiting.md). v0.13.0 is a quality release that fixes security and performance issues on the sign-in path and cleans up the repository. v0.14.0 loads CAPTCHAs faster and verifies the release signature before every installation and update; see [performance](docs/performance.md) and [release signatures](docs/install.md#release-signatures). v0.14.1 repairs the reverse proxy's visitor address in more arrangements, supports containers started with `docker run` and states the [hostname rules](docs/providers.md#login-hostnames-and-several-domains) of commercial CAPTCHAs. v0.14.2 reorganizes the management menu, separates the online update and Nginx repair permissions and adds complete backup, recovery and uninstallation. v0.15.0 gives every CAPTCHA a life and a retry of its own, makes the tests of commercial CAPTCHAs work and replaces the password at every change with one per console session. v0.15.1 completes the one-click Nginx repair on panel hosts for source and Docker deployments. v0.16.0 keeps the repair and its result clear across the restart and the new sign-in, names the cause when a commercial CAPTCHA fails, and can [replace an unusable sign-in CAPTCHA](docs/install.md#no-usable-sign-in-captcha) from the host. v0.16.1 shows domains and the backend address first and lets a deployment be chosen by number, repairs the replacement of a single provider, and can [switch sign-in CAPTCHAs on, off or off for a limited time](docs/install.md#sign-in-captchas-from-the-command-line) from the command line. Further plans are on the [roadmap](docs/roadmap.md).
 
 ---
 

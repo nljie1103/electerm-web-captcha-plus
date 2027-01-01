@@ -6,9 +6,9 @@
 // wake-up does not hit a cold JVM). Starts are budgeted, so a flood of
 // requests or a crashing runtime cannot spawn Java processes without bound.
 import { spawn } from 'node:child_process'
-import { createHash, randomBytes } from 'node:crypto'
-import { createReadStream, readFileSync, statSync } from 'node:fs'
-import { createRuntimeVerifier, diagnoseJava, excerpt, jar, readOnlyStorage } from './java.js'
+import { randomBytes } from 'node:crypto'
+import { readFileSync, statSync } from 'node:fs'
+import { createRuntimeVerifier, diagnoseJava, excerpt, jar, readOnlyStorage, serviceIntact } from './java.js'
 import { awaitsRegistration, currentEnvironment, environmentBlock } from './environment.js'
 import { createTianai } from '../captcha/tianai.js'
 import { ProviderUnavailable } from '../captcha/errors.js'
@@ -190,13 +190,11 @@ export function createManagedTianai({ idleMs = 15 * 60_000, sleep = true, startu
     return !!child && child.exitCode === null && !child.killed && state === 'running'
   }
   async function jarDigestOk() {
-    const stat = statSync(jar)
+    const stat = statSync(jar, { throwIfNoEntry: false })
+    if (!stat) return false
     const stamp = stat.size + ':' + stat.mtimeMs
     if (verifiedJar === stamp) return true
-    const expected = readFileSync(new URL('./SHA256SUMS', import.meta.url), 'utf8').split(/\s+/)[0]
-    const hash = createHash('sha256')
-    for await (const chunk of createReadStream(jar)) hash.update(chunk)
-    if (hash.digest('hex') !== expected) return false
+    if (!(await serviceIntact())) return false
     verifiedJar = stamp
     return true
   }

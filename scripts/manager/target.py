@@ -145,7 +145,10 @@ class Target:
     def state(self):
         try:
             if self.kind == 'docker':
-                ids = common.run(*self.compose_cmd(), 'ps', '-a', '-q', capture=True).split()
+                service = [self.service] if self.service else []
+                ids = common.run(
+                    *self.compose_cmd(), 'ps', '-a', '-q', *service, capture=True
+                ).split()
                 if not ids:
                     return 'missing'
                 return common.run(
@@ -185,12 +188,17 @@ class Target:
                 )
             info = info or self.container()
             env = docker_host.container_env(info)
-            ports = (info.get('NetworkSettings') or {}).get('Ports') or {}
-            binding = ports[f'{int(env.get("PORT") or 5577)}/tcp'][0]
+            base = (env.get('BASE_PATH') or '').strip('/')
+            base = '/' + base if base else ''
+            port = int(env.get('PORT') or 5577)
+            if (info.get('HostConfig') or {}).get('NetworkMode') == 'host':
+                return systemd.probe_address(env.get('HOST') or '', port), port, base
+            bindings = info['NetworkSettings']['Ports'][f'{port}/tcp']
+            # 127.0.0.1 where there is a choice: what Nginx proxies to.
+            binding = min(bindings, key=lambda b: b.get('HostIp') not in ('127.0.0.1', '0.0.0.0'))
             address = binding.get('HostIp') or '127.0.0.1'
             address = {'0.0.0.0': '127.0.0.1', '::': '::1'}.get(address, address)
-            base = (env.get('BASE_PATH') or '').strip('/')
-            return address, int(binding['HostPort']), '/' + base if base else ''
+            return address, int(binding['HostPort']), base
         except READ_ERRORS:
             return None
 

@@ -3,6 +3,7 @@
 import { realpathSync, existsSync } from 'node:fs'
 import { isAbsolute, resolve, relative, sep } from 'node:path'
 import { createLoginMfa } from '../login/engine.js'
+import { endDueChange } from './captcha-change.js'
 import { openSecurityStore } from './store.js'
 
 export function readManagedSettings(env, options) {
@@ -24,9 +25,11 @@ export function readManagedSettings(env, options) {
   // Never allow a saved policy to change host authentication or service addresses.
   const store = openSecurityStore(env.CAPTCHA_SETTINGS_DIR)
   try {
-    const { revision, value } = store.read()
-    const effective = { ...env, ...value }
+    // A temporary CAPTCHA change that ran out while the service was stopped
+    // ends here, before anybody can sign in with it.
+    const settings = endDueChange(store, env)
+    const effective = { ...env, ...settings.value }
     createLoginMfa(effective, options)
-    return { env: effective, revision }
+    return { env: effective, revision: settings.revision, settings }
   } finally { store.close() }
 }

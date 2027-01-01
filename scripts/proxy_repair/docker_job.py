@@ -168,6 +168,11 @@ def repair(dep, target, progress, web):
                 root_helper.helper_call(helper, 'commit', admin=True)
         except BaseException as exc:
             failures = rollback(dep, old, helper, applied, changed)
+            verification.failed(
+                docker_host.agent_dir(dep.home),
+                'console' if web else 'terminal',
+                'rollback-incomplete' if failures else getattr(exc, 'code', None) or 'interrupted',
+            )
             if failures:
                 print('Proxy repair rollback incomplete; inspect host logs and backups', flush=True)
                 if isinstance(exc, Exception):
@@ -329,7 +334,9 @@ def revoke(dep):
     changed = trust.exists() or trust.is_symlink()
     if changed:
         trust.unlink()
-    for path in (journal_path(dep.home), docker_host.agent_dir(dep.home) / verification.FILE):
-        with contextlib.suppress(FileNotFoundError):
-            path.unlink()
+    with contextlib.suppress(FileNotFoundError):
+        journal_path(dep.home).unlink()
+    agent = docker_host.agent_dir(dep.home)
+    if changed or (agent / verification.FILE).exists():
+        verification.restored(agent)
     return changed

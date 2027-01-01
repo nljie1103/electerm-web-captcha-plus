@@ -267,7 +267,7 @@ class NewDeployment(unittest.TestCase):
                 (docker_install, 'docker', install or (lambda args: None)),
                 (access.UserDockerAccess, 'apply', lambda self: None),
                 (host_actions.results, 'deployment_facts', lambda target: None),
-                (installer, 'install_command', lambda record: None),
+                (installer, 'install_command', lambda record, first: None),
             ):
                 stack.enter_context(patch.object(target, name, value))
             stack.enter_context(patch('sys.stderr', io.StringIO()))

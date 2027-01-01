@@ -156,7 +156,7 @@ class Run(unittest.TestCase):
                     self.asked = progress.quiet()
                     return 'y\n'
 
-            tty = Tty()
+            tty = self.tty = Tty()
             self.assertTrue(consent.accept(plan, tty=tty))
             self.assertFalse(tty.asked)
             self.assertTrue(progress.quiet())
@@ -170,7 +170,9 @@ class Run(unittest.TestCase):
         self.assertEqual(
             re.findall(r'still working, (.*)', shown), ['11 s', '36 s', '1 min 6 s', '2 min 7 s']
         )
-        self.assertIn('done in 2 min 7 s', shown)
+        # Before the question, on the terminal itself: through the menu this
+        # line would come after it.
+        self.assertIn('done in 2 min 7 s\n\n== x ==', self.tty.getvalue())
         self.assertIn('Total time: 2 min 7 s', shown)
 
     def test_ctrl_c_ends_the_program_and_is_reported(self):

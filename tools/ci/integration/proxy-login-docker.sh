@@ -57,6 +57,7 @@ YAML
 }
 serving() { wait_status 200 "http://127.0.0.1:$(port "$1")/" 180 >/dev/null; }
 asked() { bash /src/install.sh docker "$2" --compose-file "$(file_of "$1")" --yes >"$HOME/manage.log" 2>&1; }
+cli_check() { CAPTCHA_PLUS_LANG=en bash /src/install.sh docker verify-proxy --compose-file "$(file_of main)" 2>&1; }
 manage() {
   local which=$1 action=$2
   asked "$which" "$action" || { cat "$HOME/manage.log"; host_log; fail "$which: $action failed"; }
@@ -69,6 +70,8 @@ require_altcha() {
   docker restart "$(container "$1")" >/dev/null
   serving "$1"
 }
+# What the host keeps of the last verification.
+verified_file() { echo "$(dirname "$compose")/.captcha-plus-electerm-web/agent/proxy-verification.json"; }
 status_json() { module "$1" "const q=(await import('/opt/electerm-captcha-plus/settings/update-queue.js')).createUpdateQueue('/home/electerm/data/captcha-plus');console.log(JSON.stringify(q.status()))"; }
 # While the container restarts there is no answer, whatever Docker prints.
 field() { { status_json "$1" 2>/dev/null || true; } | node -e "let t='';process.stdin.on('data',d=>t+=d).on('end',()=>{let v;try{v=process.argv[1].split('.').reduce((o,k)=>o?.[k],JSON.parse(t))}catch{};console.log(String(v??''))})" "$2"; }

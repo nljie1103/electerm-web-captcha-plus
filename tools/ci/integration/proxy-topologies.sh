@@ -253,6 +253,12 @@ run 'repair of repaired sites' ok y repair-ip
 grep -q "$second: .*Verified over HTTPS" <<<"$log" || { echo "$log"; fail 'the second repair did not verify both domains'; }
 pass 'sites that already carry the proof can be repaired and verified again'
 admin rm -f "$second_file"
+reload
+run 'a check after a site was removed' ok '' verify-proxy
+grep -q "$second: .*verified before, but no site of this Nginx leads to this deployment" <<<"$log" && grep -q "$domain: .*verified: two sources" <<<"$log" || { echo "$log"; fail 'the check drops the removed domain without a word'; }
+run 'the check after that one' ok '' verify-proxy
+! grep -q "$second" <<<"$log" || { echo "$log"; fail 'a domain that is no longer counted is named again'; }
+pass 'a removed site is named once, then no longer counted'
 if [ "${LAYOUT:-system}" = panel ]; then admin cp /root/nginx.saved/proxy/$domain/5d1b1b3c.conf "$site"
 else admin cp /root/nginx.saved/sites-available/electerm "$site"; fi
 reload
@@ -305,12 +311,12 @@ sed 's/^/    | /' <<<"$out"
 said "$out" 'Nginx: running'
 admin tee "$site" >/dev/null <<<"$original"
 reload
-said "$(ordinary status)" 'No longer valid'
+said "$(ordinary status)" 'No longer valid' 'no longer sends the private proof'
 said "$(ordinary doctor)" 'no longer sends the private proof'
 admin systemctl stop nginx.service
 said "$(ordinary status)" 'Cannot be confirmed now'
 out=$(ordinary doctor)
-said "$out" 'installed but not running' "$domain: does not answer" 'Check Nginx' 'no reason to repair again'
+said "$out" 'installed but not running' "$domain: it cannot be reached over HTTPS on this host" 'check that the site and Nginx can be reached' 'no reason to repair again'
 admin systemctl start nginx.service
 pass 'without sudo: verified while it holds, no longer valid after a rewrite, not confirmed while Nginx stands'
 revoke

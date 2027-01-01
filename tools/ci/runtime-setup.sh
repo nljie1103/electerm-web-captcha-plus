@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The bundled Java runtime (scripts/install-runtime.js): the verified download
 # for this machine's architecture, the manifest check, idempotence, and the
-# replacement of a runtime that lost its execute bit or was changed.
+# replacement of a runtime that lost its execute bit, was changed or has no
+# usable record. A damaged service file is a matter of the release.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export TIANAI_ALLOW_SYSTEM_JAVA=
@@ -33,5 +34,28 @@ if node scripts/check-runtime.js; then
   exit 1
 fi
 npm run setup
+node scripts/check-runtime.js
+# A record that names no files proves nothing.
+echo '{"version":1,"files":{}}' > .runtime/jre.manifest.json
+code=0
+node scripts/check-runtime.js || code=$?
+test "$code" = 1
+npm run setup
+node scripts/check-runtime.js
+# Another Java runtime does not bring the service file back: both say so with a
+# status of their own, and the runtime stays as it is.
+sums=$(mktemp)
+cp -p runtime/SHA256SUMS "$sums"
+trap 'cp -p "$sums" runtime/SHA256SUMS; rm -f "$sums"' EXIT
+: > runtime/SHA256SUMS
+before=$(stat -c %i "$java")
+code=0
+node scripts/check-runtime.js || code=$?
+test "$code" = 2
+code=0
+npm run setup || code=$?
+test "$code" = 65
+test "$(stat -c %i "$java")" = "$before"
+cp -p "$sums" runtime/SHA256SUMS
 node scripts/check-runtime.js
 echo 'Bundled Java runtime: install, integrity and replacement verified'

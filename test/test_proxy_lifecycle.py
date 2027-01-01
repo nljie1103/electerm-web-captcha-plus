@@ -433,9 +433,9 @@ class AgentRecoveryTests(Workspace):
         outcome = {'verified': ['a.example'], 'refused': [], 'targets': {}}
         looks = []
 
-        def ask(domain, target):
-            looks.append(domain)
-            return answers[domain]
+        def ask(domain, target, proved):
+            looks.append((domain, proved))
+            return answers[domain], None
 
         answers = {'a.example': 'holds'}
 
@@ -458,14 +458,25 @@ class AgentRecoveryTests(Workspace):
             status = json.loads((queue / 'status.json').read_text())
             self.assertGreaterEqual(status['finishedAt'], started)
             self.assertEqual(status['proof']['domains'], [['a.example', 'holds']])
+            self.assertEqual(status['proof']['full']['domains'], ['a.example'])
             self.assertNotIn('a' * 64, json.dumps(status))
             # Not asked again at once: every heartbeat reads this.
             answers['a.example'] = 'lost'
             self.agent.source_proof(self.settings, self.command)
-            self.assertEqual(looks, ['a.example'])
-            # The proxy configuration was restored: known at once.
+            self.assertEqual(looks, [('a.example', True)])
+
+            # The trust is another one, or gone, or the original configuration was
+            # put back: three things, each known at once.
+            def state():
+                return self.agent.source_proof(self.settings, self.command)['proof']['state']
+
+            (host / '.env').write_text(''.join(f'{k}={v}\n' for k, v in {**trust, 'PLUS_TRUSTED_PROXY_TOKEN': 'b' * 64}.items()))  # fmt: skip
+            self.assertEqual(state(), 'changed')
             (host / '.env').write_text('')
-            self.assertEqual(self.agent.source_proof(self.settings, self.command), {'proof': None})
+            self.assertEqual(state(), 'off')
+            verification.restored(self.settings)
+            self.assertEqual(state(), 'restored')
+            self.assertEqual(looks, [('a.example', True)])
             (host / '.env').unlink()
             self.assertEqual(self.agent.source_proof(self.settings, self.command), {})
 

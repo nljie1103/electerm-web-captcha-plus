@@ -57,13 +57,13 @@ offline=(env https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 http_
 grep -q '^Usage: electerm-captcha' <<<"$("${offline[@]}" "$cli" help </dev/null)" || fail 'help'
 grep -q "Source $HOST_DIR · electerm-web.service: v$(installed_version "$EXT_DIR")" <<<"$("${offline[@]}" "$cli" --lang en version </dev/null)" || fail 'version'
 out=$("${offline[@]}" "$cli" --lang en status </dev/null 2>&1) || { echo "$out"; fail 'status failed'; }
-grep -q 'Service Status: Running' <<<"$out" && grep -q 'Extension Status: Loaded' <<<"$out" && grep -q 'Online Update: Authorized' <<<"$out" && grep -q 'Nginx Repair Authorization: Unauthorized' <<<"$out" || { echo "$out"; fail 'status output'; }
+grep -q '^  Service  *Running$' <<<"$out" && grep -q '^  Extension  *Loaded$' <<<"$out" && grep -q '^  Backend  *127.0.0.1:5577$' <<<"$out" && grep -q 'Online Update: Authorized' <<<"$out" && grep -q 'Nginx Web Repair Authorization: Unauthorized' <<<"$out" || { echo "$out"; fail 'status output'; }
 grep -q "Extension: $EXT_DIR" <<<"$("${offline[@]}" "$cli" --lang en config </dev/null)" || fail 'config'
 "${offline[@]}" "$cli" --lang en logs installer -n 3 </dev/null >/dev/null 2>&1 || true
 admin systemctl stop electerm-web.service </dev/null
 out=$("${offline[@]}" "$cli" --lang en status </dev/null 2>&1) || { echo "$out"; fail 'status with the service stopped failed'; }
 # A stopped Node service may end as 'failed' (its exit status on SIGTERM).
-grep -qE 'Service Status: (Stopped|Failed)' <<<"$out" || { echo "$out"; fail 'stopped service not reported'; }
+grep -qE '^  Service +(Stopped|Failed)$' <<<"$out" || { echo "$out"; fail 'stopped service not reported'; }
 "${offline[@]}" "$cli" --lang en doctor </dev/null >/tmp/doctor.log 2>&1 || { cat /tmp/doctor.log; fail 'doctor with the service stopped failed'; }
 grep -qE 'Electerm Web service: (Stopped|Failed)' /tmp/doctor.log || { cat /tmp/doctor.log; fail 'doctor does not report the stopped service'; }
 admin systemctl start electerm-web.service </dev/null
@@ -267,6 +267,72 @@ altcha_sign_in http://127.0.0.1:5577 "$password" "$EXT_DIR" || fail 'the new CAP
 policy '{"CAPTCHA_TYPE":"image"}' >/dev/null
 pass 'cancelled: nothing changed; confirmed: ALTCHA instead, saved keys kept and never shown, sign-in works with it only'
 
+step 'Only the named CAPTCHA is replaced; the others keep their place and credentials'
+# (the hostname the fixture allows for Turnstile)
+url=http://localhost:5577
+policy '{"CAPTCHA_TYPE":"hcaptcha,altcha,turnstile","HCAPTCHA_SITE_KEY":"0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0","HCAPTCHA_SECRET_KEY":"unusable-fixture-key-hcaptcha"}' >/dev/null
+admin systemctl restart electerm-web.service </dev/null
+wait_status 401 $url/captcha-settings/
+expect_asked hcaptcha,altcha,turnstile $url 'before'
+log=$(with_tty y "$cli" --lang zh recover-captcha hcaptcha 2>&1) || { echo "$log"; fail 'the recovery of one provider failed'; }
+sed 's/^/    | /' <<<"$log"
+expect_confirmations 1 "$log" 'recovery of one provider'
+! grep -q 'unusable-fixture-key' <<<"$log" || fail 'a saved key is shown'
+[ "$(policy)" = altcha,turnstile ] || fail "saved: $(policy)"
+expect_asked altcha,turnstile $url 'only hCaptcha replaced'
+
+step 'CAPTCHA parameters of the installed command: status, off, on, back'
+policy '{"CAPTCHA_TYPE":"image,altcha"}' >/dev/null
+admin systemctl restart electerm-web.service </dev/null
+wait_status 401 $url/captcha-settings/
+pid() { systemctl show -p MainPID --value electerm-web.service; }
+before=$(sha256sum "$settings/settings.sqlite") running=$(pid)
+log=$("$cli" --lang en --captcha-status </dev/null 2>&1) || { echo "$log"; fail '--captcha-status failed'; }
+sed 's/^/    | /' <<<"$log"
+grep -q 'Running service: the same as saved' <<<"$log" && grep -q '\[hcaptcha\] *off, completely configured' <<<"$log" && ! grep -q 'unusable-fixture-key' <<<"$log" || fail 'the status of the CAPTCHAs'
+# Both come from the one status file of the running service.
+log=$("$cli" --lang en limits </dev/null 2>&1) && grep -qE '^ +[^:]+: 2 / 8 / 1$' <<<"$log" || { echo "$log"; fail 'the configured limits'; }
+"$cli" --lang en --disable-captcha image </dev/null >/tmp/off.log 2>&1 && fail 'changed without a confirmation'
+"$cli" --lang en --disable-captcha image --disable-captcha altcha --temporary 5 --yes </dev/null >/tmp/off.log 2>&1 && fail 'the last CAPTCHA was switched off'
+grep -q 'the last CAPTCHA of the sign-in' /tmp/off.log || { cat /tmp/off.log; fail 'the refusal is not explained'; }
+"$cli" --lang en --enable-captcha geetest --yes </dev/null >/tmp/on.log 2>&1 && fail 'a provider without credentials was switched on'
+"$cli" --lang en --enable-captcha altcha --yes </dev/null >/tmp/on.log 2>&1 || { cat /tmp/on.log; fail 'what is on already is not a failure'; }
+[ "$(sha256sum "$settings/settings.sqlite")" = "$before" ] && [ "$(pid)" = "$running" ] || fail 'a refusal or a request for the present state changed something'
+"$cli" --lang en --disable-captcha altcha --yes </dev/null >/tmp/off.log 2>&1 || { cat /tmp/off.log; fail 'switching off failed'; }
+expect_asked image $url 'ALTCHA off'
+"$cli" --lang en --restore-captcha --yes </dev/null >/tmp/back.log 2>&1 || { cat /tmp/back.log; fail 'taking it back failed'; }
+expect_asked image,altcha $url 'back, in the original order'
+running=$(pid)
+"$cli" --lang en --restore-captcha </dev/null >/tmp/back.log 2>&1 && grep -q 'already been taken back' /tmp/back.log || { cat /tmp/back.log; fail 'a second restore'; }
+[ "$(pid)" = "$running" ] || fail 'a second restore restarted the service'
+
+step 'A temporary change ends by itself: running, restarted, or stopped at that time'
+log=$(with_tty y "$cli" --lang zh --disable-captcha image --temporary 5 2>&1) || { echo "$log"; fail 'the temporary change failed'; }
+sed 's/^/    | /' <<<"$log"
+expect_confirmations 1 "$log" 'temporary change'
+expect_asked altcha $url 'for a limited time'
+"$cli" --lang en --enable-captcha image --yes </dev/null >/tmp/on.log 2>&1 && fail 'a second change on top of a temporary one'
+altcha_sign_in $url "$password" "$EXT_DIR" || fail 'the CAPTCHA that is left does not let the administrator in'
+# A restart neither ends nor prolongs it; this one also reads the nearer end.
+change_ends "$settings" 25
+admin systemctl restart electerm-web.service </dev/null
+wait_status 401 $url/captcha-settings/
+expect_asked altcha $url 'after a restart'
+running=$(pid)
+for _ in $(seq 40); do [ "$(change_state "$settings")" = 'expired expiry' ] && break; sleep 1; done
+[ "$(change_state "$settings")" = 'expired expiry' ] || fail "the change is $(change_state "$settings")"
+expect_asked image,altcha $url 'at its end'
+[ "$(pid)" = "$running" ] || fail 'the end of a temporary change restarted the service'
+"$cli" --lang en --disable-captcha altcha --temporary 5 --yes </dev/null >/tmp/off.log 2>&1 || { cat /tmp/off.log; fail 'the temporary change failed'; }
+admin systemctl stop electerm-web.service </dev/null
+change_ends "$settings" -1
+log=$("$cli" --lang en --captcha-status </dev/null 2>&1) || true
+grep -q 'not written back yet' <<<"$log" || { echo "$log"; fail 'an overdue change is not told'; }
+admin systemctl start electerm-web.service </dev/null
+wait_status 401 $url/captcha-settings/
+expect_asked image,altcha $url 'started after its end'
+pass 'five minutes, brought forward: ended by the service itself, without a restart, and before the first sign-in after a stop'
+
 step 'Restart: only this service, CAPTCHA Plus verified afterwards'
 log=$(with_tty y bash "$EXT_SRC/install.sh" source restart --host "$HOST_DIR" --systemd electerm-web.service 2>&1) || { echo "$log"; fail 'restart failed'; }
 expect_confirmations 1 "$log" 'restart'
@@ -279,6 +345,9 @@ log=$(with_tty '' bash "$EXT_SRC/install.sh" source status --host "$HOST_DIR" 2>
 expect_confirmations 0 "$log" 'status'
 
 step 'Uninstall removes registration and the service grant (one confirmation)'
+# With a temporary change in force: nothing would end it without the extension.
+"$cli" --lang en --disable-captcha altcha --temporary 60 --yes </dev/null >/tmp/off.log 2>&1 || { cat /tmp/off.log; fail 'the temporary change failed'; }
+expect_asked image http://127.0.0.1:5577 'for an hour'
 log=$(with_tty y bash "$EXT_SRC/install.sh" source uninstall --host "$HOST_DIR" --systemd electerm-web.service 2>&1) && { echo "$log"; fail 'y accepted instead of UNINSTALL'; }
 [ -e "$HOST_DIR/config.js" ] || fail 'a cancelled uninstall changed the host'
 with_tty UNINSTALL bash "$EXT_SRC/install.sh" source uninstall --host "$HOST_DIR" --systemd electerm-web.service >/tmp/uninstall.log 2>&1 || { cat /tmp/uninstall.log; fail 'uninstall failed'; }
@@ -297,7 +366,8 @@ pass 'uninstalled; startup guard, grant and management command removed; updater 
 
 step 'Complete uninstallation: everything of the extension, nothing of Electerm Web'
 log=$(with_tty y bash "$EXT_SRC/install.sh" source install --host "$HOST_DIR" --systemd electerm-web.service --online-update 2>&1) || { echo "$log"; fail 'install over kept data failed'; }
-[ "$(policy)" = image ] || fail 'the kept settings were not used again'
+[ "$(policy)" = image,altcha ] || fail "the kept settings hold $(policy), not the original sign-in CAPTCHAs"
+expect_asked image,altcha http://127.0.0.1:5577 'installed again over kept data'
 echo kept > "$HOME/electerm-data/marker"
 env_before=$(sha256sum "$HOST_DIR/.env")
 log=$(with_tty UNINSTALL bash "$EXT_SRC/install.sh" source uninstall --purge --host "$HOST_DIR" --systemd electerm-web.service 2>&1) && { echo "$log"; fail 'UNINSTALL accepted instead of PURGE'; }

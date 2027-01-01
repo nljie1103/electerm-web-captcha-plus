@@ -10,7 +10,11 @@ export function mountUpdates(app, ctx) {
   // What the host's task service last wrote, and what this process knows
   // better: without a trusted proxy no repair is in force, whatever a task
   // that ended earlier (or a service removed since) reports.
-  const hostTask = () => ({ ...updateQueue.status(), ...(runtime.proxyTrusted() ? {} : { proof: null }) })
+  const hostTask = () => {
+    const status = updateQueue.status()
+    if (runtime.proxyTrusted() || status.proof?.state === 'restored') return status
+    return { ...status, proof: { state: 'off', at: null, checked: null, full: status.proof?.full, domains: [], refused: [], listed: false } }
+  }
   app.get(route + '/api/update', ...manage, async (_req, res) => {
     try {
       res.json({ ...await checkRelease(), agent: hostTask() })

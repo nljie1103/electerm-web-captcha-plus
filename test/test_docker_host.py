@@ -527,8 +527,9 @@ class PersistenceGuard(unittest.TestCase):
 
         def fake_run(cmd, **kwargs):
             calls.append(cmd[:2] + cmd[2:3])
-            ok = probe_ok if cmd[:2] == ['docker', 'exec'] else True
-            return type('R', (), {'returncode': 0 if ok else 1, 'stdout': '', 'stderr': ''})()
+            code = int(not probe_ok) if probe_ok in (True, False) else probe_ok
+            code = code if cmd[:2] == ['docker', 'exec'] else 0
+            return type('R', (), {'returncode': code, 'stdout': '', 'stderr': ''})()
 
         with patch.object(compose_registration, 'status', return_value=compose), patch.object(
             compose_registration, 'register'
@@ -587,9 +588,33 @@ class PersistenceGuard(unittest.TestCase):
                     self.assertEqual(written, [docker_host.trust_env('192.0.2.129', token)])
 
     def test_container_is_stopped_when_captcha_plus_does_not_answer(self):
-        _, _, calls = self.run_guard(('registered', True), [self.info(self.ours)], probe_ok=False)
+        same = [self.info(self.ours)] * 2
+        _, _, calls = self.run_guard(('registered', True), same, probe_ok=False)
         self.assertIn(['docker', 'stop', '-t'], calls)
         self.assertIsNone(self.guard.verified)
+
+    def test_a_container_restarted_while_it_is_asked_is_not_stopped(self):
+        stop, ask = ['docker', 'stop', '-t'], ['docker', 'exec', 'c1']
+        first = self.info(self.ours)
+        for after in (self.info(self.ours, 't2'), self.info(self.ours, 't1', False), None):
+            # 137: `docker exec` ends with the container.
+            _, _, calls = self.run_guard(('registered', True), [first, after], probe_ok=137)
+            self.assertEqual((calls.count(ask), stop in calls), (1, False))
+            self.assertIsNone(self.guard.verified)
+            # The next run is asked again, and counts by itself.
+            _, _, calls = self.run_guard(('registered', True), [self.info(self.ours, 't3')])
+            self.assertEqual((calls.count(ask), stop in calls), (1, False))
+            self.assertEqual(self.guard.verified, ('c1', 't3'))
+            self.guard.verified = None
+        # An answer without CAPTCHA Plus is one, whatever happens to that run.
+        runs = [first, self.info(self.ours, 't2')]
+        _, _, calls = self.run_guard(('registered', True), runs, probe_ok=2)
+        self.assertIn(stop, calls)
+        # One that ends each time before it answers is stopped in the end.
+        for n in range(docker_agent.UNANSWERED_RUNS):
+            runs = [self.info(self.ours, f'r{n}'), self.info(self.ours, f'r{n + 1}')]
+            _, _, calls = self.run_guard(('registered', True), runs, probe_ok=137)
+            self.assertEqual(stop in calls, n == docker_agent.UNANSWERED_RUNS - 1)
 
     def test_container_is_stopped_when_it_cannot_be_registered(self):
         _, recreate, calls = self.run_guard(('edited', None), [self.info([])])

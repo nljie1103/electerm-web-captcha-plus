@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { stableRelease, newerVersion, createReleaseChecker } from '../settings/updates.js'
 import { createUpdateQueue } from '../settings/update-queue.js'
 import { repairState, repairToAnnounce } from '../settings/host-job.js'
+import { repairOutcome } from '../settings/repair-outcome.js'
 
 test('only stable canonical release tags can be offered; never downgrade', () => {
   assert.equal(stableRelease({ tag_name: 'v1.2.3', draft: false, prerelease: true }), null)
@@ -67,7 +68,9 @@ test('a finished repair: when it ended, and whether its proof is known to hold',
     return q.status()
   }
   const proof = { at: 5, domains: [['a.example', 'holds'], ['b.example', 'lost'], ['bad name', 'holds'], ['c.example', 'maybe'], 'x'] }
-  assert.deepEqual(read({ finishedAt: 9000, proof }).proof, { at: 5000, checked: null, domains: [{ domain: 'a.example', answer: 'holds' }, { domain: 'b.example', answer: 'lost' }], refused: undefined })
+  // An agent of an earlier release: one date for everything, no reasons.
+  const each = (domain, answer, why = null) => ({ domain, answer, why })
+  assert.deepEqual(read({ finishedAt: 9000, proof }).proof, { state: 'in-force', at: 5000, checked: null, full: undefined, domains: [each('a.example', 'holds'), each('b.example', 'lost')], refused: undefined, listed: false })
   assert.equal(q.status().finishedAt, 9000)
   // When it was looked at, and what the last repair left out; sixteen names of any length.
   const names = Array.from({ length: 16 }, (_, i) => i + '.' + Array(4).fill('x'.repeat(58)).join('.') + '.example')
@@ -75,7 +78,16 @@ test('a finished repair: when it ended, and whether its proof is known to hold',
   assert.equal(full.checked, 9000)
   assert.deepEqual(full.domains.map(item => item.domain), names)
   assert.deepEqual(full.refused, [{ domain: 'left.example', code: 'nginx-route-unsupported' }])
-  assert.equal(read({ proof: null }).proof, null)
+  // Null was said of a restore, of another trust and of a check without any
+  // answer alike: it claims none of them.
+  assert.deepEqual([read({ proof: null }).proof].map(({ state, domains }) => [state, domains]), [['unrecorded', []]])
+  // This release: what the rest stands for, a reason for a missing answer, and
+  // the last complete verification with the domains it was true for.
+  const now = { state: 'in-force', at: 5, checked: 9, full: { at: 4, domains: ['a.example', 'bad name'] }, domains: [['a.example', 'holds'], ['b.example', 'unknown', 'http-502'], ['c.example', 'unknown', '<b>'], ['d.example', 'unchecked'], ['e.example', 'gone']], refused: [], listed: true }
+  assert.deepEqual(read({ proof: now }).proof, { state: 'in-force', at: 5000, checked: 9000, full: { at: 4000, domains: ['a.example'] }, domains: [each('a.example', 'holds'), each('b.example', 'unknown', 'http-502'), each('c.example', 'unknown'), each('d.example', 'unchecked'), each('e.example', 'gone')], refused: [], listed: true })
+  assert.equal(read({ proof: { ...now, full: null } }).proof.full, null)
+  for (const state of ['restored', 'off', 'changed', 'unrecorded']) assert.equal(read({ proof: { ...now, state, at: null, domains: [] } }).proof.state, state)
+  assert.equal(read({ proof: { ...now, state: 'fine' } }).proof, undefined)
   // An agent of an earlier release, or one with an unusable answer.
   assert.equal(read({}).proof, undefined)
   assert.equal(read({}).finishedAt, null)
@@ -83,7 +95,10 @@ test('a finished repair: when it ended, and whether its proof is known to hold',
   // The task service was removed: what it wrote last is not proof of today.
   clock += 60000
   assert.equal(read({ proof: null }).proof, undefined)
+  assert.equal(read({ proof: { ...now, state: 'restored', domains: [] } }).proof, undefined)
   assert.deepEqual(read({ proof }).proof.domains.map(item => item.answer), ['unknown', 'unknown'])
+  const old = read({ proof: now }).proof
+  assert.deepEqual([old.checked, old.listed, [...new Set(old.domains.map(item => item.answer + item.why))]], [null, false, ['unknownnull']])
 })
 
 test('which repair the console announces', () => {
@@ -115,6 +130,8 @@ test('how a repair ended and what holds now are two things, for every domain', (
   for (const [answers, now] of [
     [['holds', 'holds'], 'verified'],
     [['holds', 'unknown'], 'unconfirmed'],
+    [['holds', 'unchecked'], 'unconfirmed'],
+    [['holds', 'gone'], 'unconfirmed'],
     [['unknown', 'unknown'], 'unconfirmed'],
     [['holds', 'lost'], 'lost'],
     [['lost', 'unknown'], 'lost'],
@@ -122,7 +139,8 @@ test('how a repair ended and what holds now are two things, for every domain', (
   ]) {
     for (const [notRepaired, then] of [[[], 'completed'], [left, 'partial']]) {
       const found = repairState({ ...done, notRepaired, proof: proof(answers) })
-      assert.deepEqual([found.then, found.now], [then, now], answers.join('+'))
+      // A site that was left out is never part of an all-clear.
+      assert.deepEqual([found.then, found.now], [then, now === 'verified' && notRepaired.length ? 'partial' : now], answers.join('+'))
       // No domain is dropped, whatever the others are.
       assert.deepEqual(found.domains.map(item => item.state), [...answers, ...notRepaired.map(() => 'left')])
     }
@@ -136,16 +154,90 @@ test('how a repair ended and what holds now are two things, for every domain', (
   // Repaired later in the terminal: the site that was left out then is covered now.
   const covered = { ...done, notRepaired: [{ domain: '1.example', code: 'nginx-route-unsupported' }] }
   assert.deepEqual(repairState({ ...covered, proof: proof(['holds', 'holds'], { refused: [] }) }), { then: 'partial', now: 'verified', domains: [{ domain: '0.example', state: 'holds' }, { domain: '1.example', state: 'holds' }], silent: false })
-  // The original configuration was restored since.
-  assert.deepEqual([repairState({ ...done, proof: null })].map(({ then, now }) => [then, now]), [['completed', 'undone']])
+  // Nothing in force any more, or nothing known: four different things.
+  for (const state of ['restored', 'off', 'changed', 'unrecorded']) {
+    const none = { state, at: null, full: null, domains: [], refused: [] }
+    assert.deepEqual([repairState({ ...done, proof: none })].map(({ then, now }) => [then, now]), [['completed', state]])
+    assert.deepEqual([repairState({ ...done, state: 'failed', errorCode: 'proof-timeout', proof: none })].map(({ then, now }) => [then, now]), [['failed', null]])
+  }
   // A failure: undone, not completely undone, or made good later.
   const failed = { ...done, state: 'failed', errorCode: 'proof-connect-failed' }
-  assert.deepEqual([repairState({ ...failed, proof: null })].map(({ then, now }) => [then, now]), [['failed', null]])
-  assert.equal(repairState({ ...failed, errorCode: 'rollback-incomplete', proof: null }).then, 'stuck')
+  assert.deepEqual([repairState({ ...failed, proof: proof([]) })].map(({ then, now }) => [then, now]), [['failed', null]])
+  assert.equal(repairState({ ...failed, errorCode: 'rollback-incomplete', proof: proof([]) }).then, 'stuck')
   assert.deepEqual([repairState({ ...failed, proof: proof(['holds'], { at: at + 1 }) })].map(({ then, now }) => [then, now]), [['resolved', 'verified']])
   assert.deepEqual([repairState({ ...failed, proof: proof(['unknown'], { at: at + 1 }) })].map(({ then, now }) => [then, now]), [['resolved', 'unconfirmed']])
+  // Some of them proved since is not all of them.
+  assert.equal(repairState({ ...failed, proof: proof(['holds', 'unknown'], { at: at + 1, full: { at: at - 9, domains: ['0.example'] } }) }).then, 'failed')
+  assert.equal(repairState({ ...failed, proof: proof(['holds', 'holds'], { at: at + 1, full: { at: at + 1, domains: ['0.example', '1.example'] } }) }).then, 'resolved')
   // An earlier repair is still in force after a later one failed.
   assert.deepEqual([repairState({ ...failed, proof: proof(['holds'], { at: at - 1 }) })].map(({ then, now }) => [then, now]), [['failed', 'verified']])
+})
+
+test('the repair result in Chinese: no all-clear while a domain is missing, silent, lost or left out', () => {
+  const at = Date.UTC(2026, 11, 30, 8, 0)
+  const said = (proof, more) => {
+    const agent = { available: true, state: 'succeeded', operation: 'repair-ip', finishedAt: at, notRepaired: [], proof: proof && { state: 'in-force', at, checked: at + 3600e3, full: { at, domains: ['a.example'] }, refused: [], listed: true, ...proof }, ...more }
+    const { type, title, now, lines } = repairOutcome(agent, (en, zh) => zh, 'zh')
+    return { type, title, now: now?.text, state: now?.state, text: lines.join('\n') }
+  }
+  const a = { domain: 'a.example', answer: 'holds' }
+  const b = (answer, why) => ({ domain: 'b.example', answer, why })
+  const whole = said({ domains: [a] })
+  assert.deepEqual([whole.type, whole.state], ['success', 'verified'])
+  assert.match(whole.now, /^当前：全部域名已验证（检查时间：/)
+  assert.match(whole.text, /\n上次完整验证：[^，]+$/)
+  // Nginx could not be read: only what was checked is meant.
+  assert.match(said({ domains: [a], listed: false }).now, /已检查的域名全部已验证/)
+  // The four times and facts are told apart: the repair, the last complete
+  // verification with its scope, the check now, and each domain.
+  const silent = said({ domains: [a, b('unknown', 'proof-timeout')] })
+  assert.deepEqual([silent.type, silent.state], ['warning', 'unconfirmed'])
+  assert.match(silent.title, /^代理修复完成（/)
+  assert.match(silent.now, /^当前：1 个已验证，1 个无法确认（检查时间：/)
+  assert.match(silent.text, /^a\.example：已在宿主上经 HTTPS 验证\nb\.example：当前无法确认，它没有在规定时间内应答\n没有应答本身不代表需要重新修复/)
+  assert.match(silent.text, /上次完整验证：.+，当时只包括 a\.example$/)
+  for (const [answer, why, words, count] of [
+    ['unknown', 'proof-connect-failed', '在宿主上无法通过 HTTPS 连接到它', '1 个无法确认'],
+    ['unknown', 'proof-tls-failed', '无法与它建立 TLS 连接', '1 个无法确认'],
+    ...[429, 502, 503, 504].map(code => ['unknown', 'http-' + code, '当前无法确认，Nginx 返回 HTTP ' + code, '1 个无法确认']),
+    ['unknown', null, '没有应答', '1 个无法确认'],
+    ['unchecked', null, '尚未检查。请在宿主运行“检测与验证”', '1 个尚未检查'],
+    ['gone', null, '已没有以此域名指向本部署的站点', '1 个已没有站点'],
+    ['lost', null, '请重新修复', '1 个已失效']
+  ]) {
+    const found = said({ domains: [a, b(answer, why)] })
+    assert.equal(found.type, 'warning')
+    assert.ok(found.now.includes('1 个已验证，' + count), found.now)
+    assert.equal(found.text.split('\n').filter(line => line.startsWith('b.example：')).length, 1)
+    assert.ok(found.text.includes(words), found.text)
+    assert.equal(/需要修复|请重新修复/.test(found.text), answer === 'lost')
+  }
+  // Verified together before the repair ended; that date is no all-clear.
+  const half = said({ domains: [a, b('unknown', 'http-502')], full: { at, domains: ['a.example', 'b.example'] } })
+  assert.match(half.title, /^代理修复完成（/)
+  assert.match(half.now, /^当前：1 个已验证，1 个无法确认（检查时间：/)
+  assert.match(half.text, /\n上次完整验证：[^，]+$/)
+  const left = said({ domains: [a], refused: [{ domain: 'b.example', code: 'proxy-proof-failed' }] })
+  assert.deepEqual([left.type, left.state], ['warning', 'partial'])
+  assert.match(left.text, /b\.example：站点能够应答，但没有带上私有证明，需要修复。/)
+  assert.doesNotMatch(left.text, /已回滚/, 'nothing was rolled back')
+  assert.match(said({ domains: [b('unknown')], full: null }).text, /这些域名尚未全部通过过完整验证/)
+  // Only a restore on record is called one.
+  const none = state => said({ state, domains: [], at: at + 60e3 })
+  const restored = none('restored')
+  assert.match(restored.title, /^上一次代理修复已不再生效/)
+  assert.match(restored.now, /^当前：已恢复原始代理配置（.+）$/)
+  for (const state of ['off', 'changed', 'unrecorded']) {
+    const found = none(state)
+    assert.match(found.title, /^代理修复完成（/, state)
+    assert.doesNotMatch(found.now, /已恢复/, state)
+    assert.notEqual(found.type, 'success')
+  }
+  // A service that stopped: its last words are not today's.
+  const stopped = said({ domains: [{ ...a, answer: 'unknown' }], checked: null, listed: false }, { available: false })
+  assert.match(stopped.text, /因为没有进行检查/)
+  assert.doesNotMatch(stopped.now, /检查时间/)
+  assert.equal(said(undefined).now, '当前：无法确认')
 })
 
 test('repair queue shares exclusive update slot and accepts no arbitrary payload', (t) => {

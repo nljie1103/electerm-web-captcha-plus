@@ -13,7 +13,8 @@ const end = Date.now() + 360000
 const timer = setInterval(() => {
   if (existsSync(dir + 'answer.json')) {
     clearInterval(timer)
-    const { ok, done, error, page } = JSON.parse(readFileSync(dir + 'answer.json', 'utf8'))
+    const { ok, done, error, page, seen = [] } = JSON.parse(readFileSync(dir + 'answer.json', 'utf8'))
+    for (const line of seen) console.log('    ~ ' + line)
     if (ok) for (const line of done) console.log('ok     browser: ' + line)
     else console.error('FAIL: browser: ' + error + '\n--- page\n' + page)
     process.exitCode = ok ? 0 : 1

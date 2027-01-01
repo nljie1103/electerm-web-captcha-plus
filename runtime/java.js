@@ -192,6 +192,34 @@ export async function manifestOf(dir) {
   return { version: 1, files }
 }
 
+const sha256 = /^[0-9a-f]{64}$/
+// The record of a runtime as manifestOf writes it, or null: one that is cut
+// off, empty or of another shape proves nothing, and must not pass for a
+// runtime without a fault.
+function recordedFiles(manifest) {
+  const files = manifest?.version === 1 ? manifest.files : null
+  if (!files || typeof files !== 'object' || Array.isArray(files)) return null
+  const names = Object.keys(files)
+  const whole = names.every((name) => {
+    const item = files[name]
+    return name.split('/').every(part => part && part !== '.' && part !== '..') && item && Number.isSafeInteger(item.size) && item.size >= 0 && typeof item.exec === 'boolean' && typeof item.sha256 === 'string' && sha256.test(item.sha256)
+  })
+  return whole && names.some(name => name.endsWith('bin/' + binary)) ? files : null
+}
+
+// The service file and its checksum belong to the extension, not to the Java
+// runtime: true when the file is the released one. A checksum that is missing,
+// empty or malformed vouches for nothing.
+export async function serviceIntact({ file = jar, sums = fileURLToPath(new URL('./SHA256SUMS', import.meta.url)) } = {}) {
+  try {
+    const expected = (await readFile(sums, 'utf8')).trim().split(/\s+/)[0]
+    return sha256.test(expected) && await digest(file) === expected
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'EISDIR', 'EACCES', 'EPERM', 'EIO'].includes(error?.code)) return false
+    throw error
+  }
+}
+
 async function digest(path) {
   const hash = createHash('sha256')
   // Larger reads than the default hash the 160 MB runtime about a fifth faster.
@@ -200,20 +228,21 @@ async function digest(path) {
 }
 
 // { ok } or { ok: false, code, detail }: integrity-failed (a file is missing
-// or changed), runtime-unverified (no manifest), java-permission-denied
+// or changed), runtime-unverified (no usable manifest), java-permission-denied
 // (an executable lost its execute bit), directory-traversal-denied, or
 // runtime-wrong-owner when the file refused belongs to another user.
 export function createRuntimeVerifier({ dir = jreDir, manifest = manifestPath, owner } = {}) {
   let verified = null
   return async function verify() {
-    let expected
+    let files
     try {
-      expected = JSON.parse(await readFile(manifest, 'utf8'))
-      if (expected?.version !== 1 || !expected.files || typeof expected.files !== 'object') throw new Error('manifest')
+      files = recordedFiles(JSON.parse(await readFile(manifest, 'utf8')))
     } catch (error) {
-      return error?.code === 'EACCES' ? refusedBy(manifest, 'directory-traversal-denied', owner) : { ok: false, code: 'runtime-unverified' }
+      if (error?.code === 'EACCES') return refusedBy(manifest, 'directory-traversal-denied', owner)
+      if (error?.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error
     }
-    const names = Object.keys(expected.files).sort()
+    if (!files) return { ok: false, code: 'runtime-unverified' }
+    const names = Object.keys(files).sort()
     const stamps = []
     for (const name of names) {
       let info
@@ -222,8 +251,8 @@ export function createRuntimeVerifier({ dir = jreDir, manifest = manifestPath, o
       } catch (error) {
         return error?.code === 'EACCES' ? refusedBy(untraversable(join(dir, name)) || dir, 'directory-traversal-denied', owner) : { ok: false, code: 'integrity-failed', detail: 'missing ' + name }
       }
-      if (!info.isFile() || info.size !== expected.files[name].size) return { ok: false, code: 'integrity-failed', detail: 'changed ' + name }
-      if (expected.files[name].exec && process.platform !== 'win32') {
+      if (!info.isFile() || info.size !== files[name].size) return { ok: false, code: 'integrity-failed', detail: 'changed ' + name }
+      if (files[name].exec && process.platform !== 'win32') {
         try {
           accessSync(join(dir, name), constants.X_OK)
         } catch {
@@ -241,7 +270,7 @@ export function createRuntimeVerifier({ dir = jreDir, manifest = manifestPath, o
       } catch (error) {
         return { detail: 'unreadable ' + name, ...(error?.code === 'EACCES' ? refusedBy(join(dir, name), 'java-permission-denied', owner) : { ok: false, code: 'integrity-failed' }) }
       }
-      if (actual !== expected.files[name].sha256) return { ok: false, code: 'integrity-failed', detail: 'changed ' + name }
+      if (actual !== files[name].sha256) return { ok: false, code: 'integrity-failed', detail: 'changed ' + name }
     }
     verified = stamp
     return { ok: true }

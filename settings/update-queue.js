@@ -19,20 +19,44 @@ const mostDomains = 16
 // Domains a finished repair left as they were, each with its reason.
 const notRepaired = value => (Array.isArray(value) ? value.slice(0, mostDomains) : []).filter(item => Array.isArray(item) && domainOf(item[0]) && jobErrorCodes.includes(item[1])).map(([domain, code]) => ({ domain, code }))
 const domainOf = value => typeof value === 'string' && domainPattern.test(value) ? value : null
-// Whether the sites of the last verified repair still carry the private proof
-// (scripts/proxy_repair/verification.py). undefined: an agent that does not
-// say; null: no repair is in force, for example after it was undone. What an
-// agent that no longer runs wrote is not known to hold.
-const answers = new Set(['holds', 'lost', 'unknown'])
+// What holds now of the sites in front of the deployment, as the host's task
+// service reports it (scripts/proxy_repair/verification.py report):
+//   state    what the rest stands for, see standings
+//   at       when the domains were proved, or the configuration was restored
+//   checked  when the host looked; null: it does not look any more
+//   full     the last complete verification: { at, domains }, or null
+//   domains  [{ domain, answer, why }], answers below, each domain once
+//   refused  [{ domain, code }] of domains without the proof although their
+//            site answers, or that the repair cannot cover
+//   listed   whether the host could see every site in front of the deployment
+// undefined: nothing is known, for example because the service is of an
+// earlier release that does not say, or no longer runs.
+const standings = new Set(['in-force', 'restored', 'off', 'changed', 'unrecorded'])
+const answers = new Set(['holds', 'lost', 'unknown', 'gone', 'unchecked'])
+const reasons = new Set(['proof-connect-failed', 'proof-tls-failed', 'proof-timeout', 'http-429', 'http-502', 'http-503', 'http-504'])
+// Those proved before, those that never were, and those only seen in Nginx.
+const mostListed = 3 * mostDomains
+const seconds = value => Number.isSafeInteger(value) ? value * 1000 : null
 function proofOf(value, fresh) {
-  if (value === undefined || value === null) return fresh ? value : undefined
-  if (typeof value !== 'object' || !Number.isSafeInteger(value.at) || !Array.isArray(value.domains)) return undefined
+  // An earlier release said null for everything that is not in force, whether
+  // the configuration was restored, the trust changed or nothing was proved.
+  if (value === null) return fresh ? { state: 'unrecorded', at: null, checked: null, full: null, domains: [], refused: undefined, listed: false } : undefined
+  if (value === undefined || typeof value !== 'object') return undefined
+  const state = value.state === undefined ? 'in-force' : value.state
+  if (!standings.has(state) || !Array.isArray(value.domains) || (state === 'in-force' && seconds(value.at) === null)) return undefined
+  // What a service that no longer runs wrote last is not known to hold.
+  if (!fresh && state !== 'in-force') return undefined
+  const names = list => (Array.isArray(list) ? list.slice(0, mostListed) : []).filter(domainOf)
   return {
-    at: value.at * 1000,
-    checked: fresh && Number.isSafeInteger(value.checked) ? value.checked * 1000 : null,
-    domains: value.domains.slice(0, mostDomains).filter(item => Array.isArray(item) && domainOf(item[0]) && answers.has(item[1])).map(([domain, answer]) => ({ domain, answer: fresh ? answer : 'unknown' })),
+    state,
+    at: seconds(value.at),
+    checked: fresh ? seconds(value.checked) : null,
+    // undefined: an earlier release has one date for everything.
+    full: value.full === undefined ? undefined : seconds(value.full?.at) === null ? null : { at: seconds(value.full.at), domains: names(value.full.domains) },
+    domains: value.domains.slice(0, mostListed).filter(item => Array.isArray(item) && domainOf(item[0]) && answers.has(item[1])).map(([domain, answer, why]) => ({ domain, answer: fresh ? answer : 'unknown', why: fresh && reasons.has(why) ? why : null })),
     // undefined: an agent of an earlier release does not name them here.
-    refused: Array.isArray(value.refused) ? notRepaired(value.refused) : undefined
+    refused: Array.isArray(value.refused) ? notRepaired(value.refused) : undefined,
+    listed: fresh && value.listed === true
   }
 }
 function privateDirectory(path) {

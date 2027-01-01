@@ -1,19 +1,22 @@
 import { createHash } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
-import { mkdir, mkdtemp, readdir, rename, rm, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { Readable, Transform } from 'node:stream'
 import { execFileSync } from 'node:child_process'
 import { say } from './say.js'
-import { bundledJava, createRuntimeVerifier, diagnoseCommand, findJava, manifestOf, manifestPath, runtimeDir, jar } from '../runtime/java.js'
+import { bundledJava, createRuntimeVerifier, diagnoseCommand, findJava, manifestOf, manifestPath, runtimeDir, serviceIntact } from '../runtime/java.js'
 // Idempotent: a bundled runtime that runs and matches its manifest is kept as
 // it is. Otherwise the pinned, checksummed Temurin archive is installed again
 // (the previous runtime is restored if the new one does not run). Nothing here
 // changes the mode of an existing file: a runtime whose permissions were
 // changed by another tool is replaced from the verified archive.
-const expected = (await readFile(new URL('../runtime/SHA256SUMS', import.meta.url), 'utf8')).split(/\s+/)[0]
-if (createHash('sha256').update(await readFile(jar)).digest('hex') !== expected) throw new Error('Tianai JAR integrity check failed')
+if (!(await serviceIntact())) {
+  // Part of the extension: no Java runtime puts it right (sysexits: bad data).
+  say('Tianai: its service file (runtime/tianai-service.jar) or the checksum in runtime/SHA256SUMS is missing or damaged; no Java runtime was installed. Install the same release of CAPTCHA Plus again: electerm-captcha repair', '天爱：服务文件 runtime/tianai-service.jar 或 runtime/SHA256SUMS 中的校验值缺失或已损坏，未安装 Java 运行时。请重新安装当前版本的 CAPTCHA Plus：electerm-captcha repair')
+  process.exit(65)
+}
 const bundledReady = async () => diagnoseCommand(bundledJava).ok && (await createRuntimeVerifier()()).ok
 if (await bundledReady()) {
   say('Tianai: Java runtime ready', '天爱：Java 运行时已就绪')

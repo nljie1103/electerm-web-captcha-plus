@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -21,7 +22,7 @@ import docker_agent  # noqa: E402
 import host_actions  # noqa: E402
 import provision_updater as p  # noqa: E402
 from job_errors import JobError  # noqa: E402
-from manager import access, common, consent, docker_host, preflight, report  # noqa: E402
+from manager import access, common, consent, docker_host, preflight, report, results  # noqa: E402
 from proxy_repair import docker_job, root_helper, sudo_rule, terminal_setup, web_job  # noqa: E402
 
 worker = docker_agent.update_agent
@@ -135,6 +136,109 @@ class Rooted:
 
     def __getattr__(self, name):
         return getattr(self._real, name)
+
+
+class SeenByTheService(SourceHost):
+    """A permission is complete only after the service was started with it. Until
+    the service has looked again, the menu and the console say "not authorized":
+    they believe only the service itself. The installer must not be done before."""
+
+    def setUp(self):
+        super().setUp()
+        self.queue = self.settings / 'online-update'
+        seconds = patch.object(p, 'REPAIR_SEEN_SECONDS', 0.6)
+        seconds.start()
+        self.addCleanup(seconds.stop)
+
+    def reports(self, domain, updated=None):
+        now = {'state': 'idle', 'updatedAt': updated or int(time.time() * 1000) + 1}
+        whole = self.queue / '.status'
+        whole.write_text(json.dumps({**now, 'repairDomain': domain}))
+        whole.replace(self.queue / 'status.json')
+
+    def after(self, seconds, *args):
+        timer = threading.Timer(seconds, self.reports, args)
+        timer.start()
+        self.addCleanup(timer.join)
+
+    def test_only_a_report_from_now_on_that_names_the_site_counts(self):
+        # What it said before, even this: it may have been another permission.
+        self.reports('login.example.com', int(time.time() * 1000) - 2000)
+        self.after(0.1, None)
+        self.after(0.3, 'login.example.com')
+        began = time.monotonic()
+        self.assertTrue(p.repair_seen(self.settings))
+        self.assertGreaterEqual(time.monotonic() - began, 0.3)
+
+    def test_a_service_that_does_not_confirm_it_is_not_taken_for_one_that_does(self):
+        self.assertFalse(p.repair_seen(self.settings), 'no report at all')
+        self.reports('login.example.com', int(time.time() * 1000) - 2000)
+        self.assertFalse(p.repair_seen(self.settings), 'only an old one')
+        self.after(0.1, None)
+        self.assertFalse(p.repair_seen(self.settings), 'a refusal')
+        # Busy with a job: it looks at the permission when that is done.
+        (self.queue / 'active.json').write_text('{}')
+        began = time.monotonic()
+        self.assertFalse(p.repair_seen(self.settings))
+        self.assertLess(time.monotonic() - began, 0.3)
+
+    def authorize(self, seen):
+        """authorize-repair with a plan that is accepted; (order of steps, result)."""
+        order = []
+
+        def step(name, value):
+            return lambda *a, **k: order.append(name) or value
+
+        found = {'kind': 'authorize', 'domain': 'login.example.com', 'reason': ''}
+        target = SimpleNamespace(
+            path=self.host, unit=UNIT, kind='source', settings_dir=lambda: self.settings
+        )
+        report.reset()
+        with contextlib.ExitStack() as stack:
+            for obj, name, value in (
+                (host_actions, 'standalone_target', lambda args: target),
+                (host_actions, 'installed', lambda target: '0.16.1'),
+                (host_actions, 'describe_target', lambda *a: None),
+                (host_actions, 'record_permissions', lambda *a: None),
+                (terminal_setup, 'assess', lambda *a, **k: dict(found)),
+                (terminal_setup, 'describe', lambda *a: None),
+                (terminal_setup, 'configure', step('permission', True)),
+                (p, 'assess', lambda *a, **k: {'state': 'present'}),
+                (p, 'provision', step('service', self.settings)),
+                (p, 'repair_seen', step('seen', seen)),
+                (results, 'after_grant', step('result', None)),
+            ):
+                stack.enter_context(patch.object(obj, name, value))
+            self.assertTrue(host_actions.run_authorize_repair(self.args))
+        return order, report.render()
+
+    def test_the_installer_ends_after_that_and_says_when_it_did_not_happen(self):
+        order, text = self.authorize(True)
+        self.assertEqual(order, ['service', 'permission', 'seen', 'result'])
+        self.assertIn('网页修复已授权，本次未修改 Nginx 配置', text)
+        self.assertNotIn('尚未确认', text)
+        _, text = self.authorize(False)
+        self.assertIn('网页修复已授权，本次未修改 Nginx 配置', text)
+        self.assertIn('宿主任务服务尚未确认这项授权', text)
+
+    def test_an_installation_that_grants_it_does_the_same(self):
+        order = []
+        permissions = access.SourceAccess(self.args, self.host)
+        permissions.args.online_update, permissions.args.web_repair = False, True
+        permissions.updater, permissions.now = (
+            {'state': 'present'},
+            {'update': False, 'repair': False},
+        )
+        permissions.repair, permissions.repair_reason = {'domain': 'login.example.com'}, None
+        report.reset()
+        with patch.object(
+            p, 'provision', lambda *a, **k: order.append('service') or self.settings
+        ), patch.object(
+            terminal_setup, 'configure', lambda *a, **k: order.append('permission') or True
+        ), patch.object(p, 'repair_seen', lambda settings: order.append('seen') or False):
+            permissions.apply()
+        self.assertEqual(order, ['service', 'permission', 'seen'])
+        self.assertIn('宿主任务服务尚未确认这项授权', report.render())
 
 
 class SourceCapabilities(SourceHost):
@@ -500,6 +604,102 @@ class DockerCapabilities(unittest.TestCase):
                 docker_host.grant_state(docker_host.capabilities(self.home)['repair']), state
             )
         report.reset()
+
+
+class OnlyAPermission(unittest.TestCase):
+    """Authorizing the console repairs nothing and does not say that it did."""
+
+    FOUND = {
+        'domain': 'a.example', 'domains': ['a.example', 'b.example'], 'port': 5577, 'gateway': '192.0.2.1',
+        'network': 'net', 'helper': '/usr/local/lib/x/helper', 'config': '/etc/nginx/a.conf', 'source': 'nginx',
+        'existing': None, 'sites': [], 'ignored': [],
+    }  # fmt: skip
+
+    def authorize(self, real_ip, lang='zh'):
+        import docker_cli
+        from manager import results, status
+
+        report.reset()
+        consent.reset()
+        self.addCleanup(report.reset)
+        dep = SimpleNamespace(compose=Path('/srv/x/compose.yaml'), service='web', project='x', standalone=False)  # fmt: skip
+        changed = AssertionError('Nginx or the service was changed')
+        out = io.StringIO()
+        with contextlib.ExitStack() as stack:
+            for obj, name, value in (
+                (docker_cli, 'require_root', lambda what: None),
+                (docker_cli.docker_host, 'deployment', lambda args: (dep, {})),
+                (docker_cli, 'registered', lambda dep: True),
+                (docker_cli.docker_job, 'assess', lambda dep, domain: dict(self.FOUND)),
+                (docker_cli.nginx_route, 'site_pairs', lambda found: [('a.example', '/etc/nginx/a.conf')]),
+                (p, 'docker_agent_state', lambda dep: 'active'),
+                (p, 'provision_docker_agent', lambda dep: None),
+                (docker_cli, 'grant', lambda dep, found, hours: {'expiresAt': 1767000000 + hours * 3600}),
+                (docker_cli.Target, 'of', classmethod(lambda cls, args: None)),
+                (status, 'real_ip', lambda target: real_ip),
+            ):  # fmt: skip
+                stack.enter_context(patch.object(obj, name, value))
+            for obj, name in ((docker_cli.docker_job, 'repair'), (docker_cli.docker_job, 'restart'), (common, 'run')):  # fmt: skip
+                stack.enter_context(patch.object(obj, name, side_effect=changed))
+            stack.enter_context(patch.dict(os.environ, {'CAPTCHA_PLUS_LANG': lang}))
+            stack.enter_context(contextlib.redirect_stdout(out))
+            args = SimpleNamespace(domain=None, grant_hours=None, yes=True)
+            self.assertTrue(docker_cli.run_authorize(args))
+            return out.getvalue(), report.render(), results
+
+    @staticmethod
+    def found(state, *domains, at=None):
+        return {
+            'real_ip': state, 'real_ip_domains': [(*d, None)[:3] for d in domains], 'last_repair': None,
+            'verified_at': at, 'verified_names': [d for d, *_ in domains] if at else [],
+        }  # fmt: skip
+
+    def test_plan_and_result_say_permission_scope_and_lifetime(self):
+        plan, result, _ = self.authorize(self.found('not-configured'))
+        self.assertIn('仅授权在网页中修复 Nginx（Docker）', plan)
+        self.assertIn('Docker Compose /srv/x/compose.yaml，服务 web，项目 x', plan)
+        self.assertIn('https://a.example, https://b.example：24 小时内有效、仅可使用一次', plan)
+        self.assertIn('本次只授权，不修改也不重载 Nginx', plan)
+        self.assertIn('[完成] 网页修复已授权，本次未修改 Nginx 配置: a.example, b.example · 仅一次，有效至 ', result)  # fmt: skip
+        self.assertIn('[保留] 真实访客 IP: 未配置', result)
+        self.assertTrue(
+            result.rstrip().endswith('下一步请到安全控制台 → 访问防护 → 立即修复。'), result
+        )
+        for false in ('已修复', '修复完成', '修复成功'):
+            self.assertNotIn(false, result)
+        _, result, _ = self.authorize(self.found('not-configured'), lang='en')
+        self.assertIn('is authorized; the Nginx configuration was not changed', result)
+        self.assertIn('Next: open the security console → Access protection → Repair now.', result)
+
+    def test_a_repair_is_suggested_only_where_one_is_needed(self):
+        holds, silent = ('a.example', 'holds'), ('b.example', 'unknown', 'proof-timeout')
+        without = ('b.example', 'left', 'proxy-proof-failed')
+        for needed, reach, found in (
+            (True, False, self.found('not-configured')),
+            (True, False, self.found('failed', without)),
+            (True, False, self.found('stale', holds, ('b.example', 'lost'), at=1767000000)),
+            (True, False, self.found('partial', holds, without, at=1767000000)),
+            # A real failure is not hidden by a site that gives no answer.
+            (True, True, self.found('failed', without, ('c.example', 'unknown', 'http-502'))),
+            (True, True, self.found('stale', ('a.example', 'lost'), silent)),
+            (False, False, self.found('verified', holds, at=1767000000)),
+            # The repair cannot help a site it does not handle.
+            (False, False, self.found('partial', holds, ('b.example', 'left', 'nginx-route-unsupported'))),
+            (False, True, self.found('unconfirmed', ('a.example', 'unknown', 'http-429'), silent)),
+            (False, True, self.found('unconfirmed', holds, silent, at=1767000000)),
+            (False, False, self.found('partial', holds, ('b.example', 'unchecked'))),
+            (False, False, self.found('configured')),
+            (False, False, self.found('unknown')),
+        ):  # fmt: skip
+            _, result, _ = self.authorize(found)
+            self.assertEqual('下一步请到安全控制台' in result, needed, (found, result))
+            self.assertEqual('这不代表需要重新修复' in result, reach, (found, result))
+            self.assertIn('本次未修改 Nginx 配置', result)
+            for domain, answer, _ in found['real_ip_domains']:
+                if answer != 'holds':
+                    self.assertIn(domain, result)
+        _, result, _ = self.authorize(self.found('configured'))
+        self.assertIn('当前的代理信任尚未验证，请使用“检测与验证”。', result)
 
 
 class Plans(unittest.TestCase):

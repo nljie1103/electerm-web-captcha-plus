@@ -314,12 +314,19 @@ def prepare_home(home, uid, gid, queue):
         docker_host.ensure_queue(home, uid, gid)
 
 
+# For probes inside a container: the service's own address. On the host's
+# network another one may have the same port on 127.0.0.1.
+OWN = """const set=process.env.HOST||'0.0.0.0',at={'0.0.0.0':'127.0.0.1','::':'::1'}[set]||set;
+const own='http://'+(at.includes(':')?'['+at+']':at);
+"""
+
+
 def check_http(cmd, name, extension):
     # Probe the service from inside its container without credentials.
     # A loaded management route must refuse unauthenticated access.
     probe = r"""const port=process.env.PORT||5577;
 const base=(process.env.BASE_PATH||'').replace(/\/$/,'');
-const url='http://127.0.0.1:'+port+base;
+const url=own+':'+port+base;
 const expected=process.argv[1]==='1';
 (async()=>{for(let i=0;i<30;i++){try{
  const root=await fetch(url+'/',{signal:AbortSignal.timeout(1500)});
@@ -327,7 +334,7 @@ const expected=process.argv[1]==='1';
  const settings=await fetch(url+'/captcha-settings/',{signal:AbortSignal.timeout(1500),redirect:'manual'});
  if(settings.status===401||settings.status===403)process.exit(0);}
  }catch{}await new Promise(r=>setTimeout(r,1000));}process.exit(1)})()"""
-    common.run(*cmd, 'exec', '-T', name, 'node', '-e', probe, '1' if extension else '0')
+    common.run(*cmd, 'exec', '-T', name, 'node', '-e', OWN + probe, '1' if extension else '0')
     print(lang.t('HTTP 启动检查通过。', 'HTTP startup probe passed.'))
 
 

@@ -100,9 +100,9 @@ export function createHostnameLog(now = Date.now) {
     refuse(provider, hostname) {
       refused.set(provider, { count: (refused.get(provider)?.count || 0) + 1, at: now(), hostname })
     },
-    report(env, types, origin) {
+    // Without the hostname in use: the browser knows it (settings/hostname-view.js).
+    report(env, types) {
       return {
-        current: originHostname(origin),
         canonical: originHostname(env.PUBLIC_ORIGIN),
         providers: Object.fromEntries(types.filter(type => Object.hasOwn(settings, type)).map((provider) => {
           const { names, source } = expectedHostnames(env, provider)
@@ -111,7 +111,6 @@ export function createHostnameLog(now = Date.now) {
           return [provider, {
             expected: names.map(name => ({ name, confirmedAt: known.get(name) || null })),
             source,
-            state: hostnameState(env, provider, origin),
             // Whether the vendor's verification names the hostname at all.
             reported: Object.hasOwn(siteKeys, provider),
             refused: refused.get(provider) || null

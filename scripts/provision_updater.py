@@ -699,6 +699,34 @@ def wait_heartbeat(name, settings, after):
     raise common.InstallError('Updater started but did not produce a fresh heartbeat')
 
 
+# The service looks again every three seconds, and the root helper it asks
+# checks the Nginx files first.
+REPAIR_SEEN_SECONDS = 30
+
+
+def repair_seen(settings):
+    """Whether the running service itself reports the console repair, once the
+    permission for it is complete.
+
+    The service was started before that and looks again only a little later. Until
+    then it says, and with it the menu and the console, that nothing is authorized:
+    nobody is told "authorized" before that. Nothing is assumed: only a report
+    written from now on counts, and the service writes one that names the site
+    only after the helper answered it. False when it does not, in time or because
+    it is busy with a job."""
+    status = Path(settings) / 'online-update/status.json'
+    after, end = time.time() * 1000, time.monotonic() + REPAIR_SEEN_SECONDS
+    while not busy(settings):
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+            info = json.loads(status.read_text())
+            if info['updatedAt'] >= after and info.get('repairDomain'):
+                return True
+        if time.monotonic() >= end:
+            break
+        time.sleep(0.25)
+    return False
+
+
 def refresh_worker(args):
     """After an upgrade: the existing service loads the new release's code.
 

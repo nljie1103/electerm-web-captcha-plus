@@ -223,6 +223,18 @@ wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
 altcha_sign_in "http://127.0.0.1:$port" "$secret" "$home/extension" || fail 'the new CAPTCHA does not let the administrator in'
 pass 'ALTCHA instead of the unusable one; the administrator signs in with it'
 
+step 'CAPTCHA parameters on a container without a Compose file'
+settings=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/home/electerm/data"}}{{.Source}}{{end}}{{end}}' "$name")/captcha-plus
+install enable-captcha --provider image >"$WORK/on.log" 2>&1 || { cat "$WORK/on.log"; fail 'switching on failed'; }
+expect_asked altcha,image "http://127.0.0.1:$port" 'image on'
+install disable-captcha --provider altcha --temporary 5 >"$WORK/off.log" 2>&1 || { cat "$WORK/off.log"; fail 'the temporary change failed'; }
+expect_asked image "http://127.0.0.1:$port" 'ALTCHA off for a limited time'
+change_ends "$settings" -1
+docker restart "$name" >/dev/null
+wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
+expect_asked altcha,image "http://127.0.0.1:$port" 'started after its end'
+pass 'on, off for a limited time and back'
+
 step 'Revoke and uninstall give the container back'
 install revoke-repair >"$WORK/revoke.log" 2>&1 || { cat "$WORK/revoke.log"; fail 'revoke failed'; }
 cmp -s "/www/server/panel/vhost/nginx/$domain.conf" "$WORK/site.before" || fail 'site not restored'
@@ -238,19 +250,19 @@ expect_status 404 "http://127.0.0.1:$port/captcha-settings/"
 # How the manager names it now: a container of its own, no Compose project and
 # no file that is not there.
 label=$(python3 - "$record" <<'PY'
-import sys
+import os, sys
 sys.path.insert(0, '/src/scripts')
+os.environ['CAPTCHA_PLUS_LANG'] = 'en'
 import tui
-class Ui:
-    lang = 'en'
-    def t(self, zh, en): return en
-print(tui.deployment_label(Ui(), 'docker', sys.argv[1], None, 'electerm-web'))
+from manager import overview
+print(tui.deployment_label(overview.Plain(), 'docker', sys.argv[1], None, 'electerm-web'))
 PY
 )
-grep -qF "Docker container (docker run): $name" <<<"$label" || { echo "$label"; fail 'not named as a docker run container'; }
+grep -q 'Deployment *Standalone Docker container' <<<"$label" && grep -q "Container *$name (" <<<"$label" || { echo "$label"; fail 'not named as a docker run container'; }
+grep -q "Backend *127.0.0.1:$port\$" <<<"$label" || { echo "$label"; fail 'the address on the host is not shown'; }
 ! grep -q 'Compose\|standalone-' <<<"$label" || { echo "$label"; fail 'a Compose project is invented'; }
-[ -e "$record" ] || grep -q 'Installation record: none' <<<"$label" || { echo "$label"; fail 'a missing record is named'; }
+[ -e "$record" ] || grep -q 'Record *none' <<<"$label" || { echo "$label"; fail 'a missing record is named'; }
 pass 'the container runs as before the installation and is listed as what it is'
 
 step 'What the administrator read'
-for log in install auth again recover backup restart captcha revoke uninstall; do clean_transcript "$(cat "$WORK/$log.log")" "$log"; done
+for log in install auth again recover backup restart captcha on off revoke uninstall; do clean_transcript "$(cat "$WORK/$log.log")" "$log"; done

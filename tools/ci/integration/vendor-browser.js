@@ -80,6 +80,26 @@ async function login(page, r, early, seconds) {
   return early.map(name => `ROW ${r.visitor} login ${name}: shown; refused answer told "${told['wrong:' + name]}"; old answer told "${told['stale:' + name]}"; retried alone and verified; expired after ${seconds} s while ${late.join(', ')} held; verified again; signed in [SIMULATED vendor]`)
 }
 
+// The section "Login hostnames" of the console: {current, canonical, alert,
+// here: {vendor: whether the name in use is on its list}}.
+async function hostnames(page, r) {
+  await page.reload()
+  const inside = page.getByRole('heading', { name: 'Login security', exact: true })
+  const door = page.getByLabel('Electerm password', { exact: true })
+  await inside.or(door).first().waitFor()
+  if (await door.isVisible()) {
+    await door.fill(r.password)
+    await page.getByRole('button', { name: 'Open the security console', exact: true }).click()
+  }
+  await inside.waitFor()
+  await page.getByRole('navigation', { name: 'Settings navigation' }).getByRole('button', { name: 'CAPTCHA', exact: true }).click()
+  const section = page.locator('section', { has: page.getByRole('heading', { name: 'Login hostnames', exact: true }) })
+  await section.waitFor()
+  const [current, canonical] = await section.locator('dl dd').allInnerTexts()
+  const here = await section.locator('tbody tr[data-row-key]').evaluateAll(list => Object.fromEntries(list.map(row => [row.dataset.rowKey, row.cells[3].innerText])))
+  return { current, canonical, here, alert: await section.locator('.ant-alert-error').count() > 0 }
+}
+
 // Google and hCaptcha first, then the other three.
 export const vendorActions = {
   'vendor-login': async (page, r) => [
@@ -89,6 +109,46 @@ export const vendorActions = {
       return login(page, r, ['turnstile', 'tencent', 'geetest'], Number(r.expect))
     })()
   ],
+  // The console's list of login hostnames, whatever Nginx passes on as Host.
+  async 'vendor-hostnames'(page, r, { signIn, openConsole }) {
+    await simulateWidgets(page.context())
+    await signIn(page, r)
+    await openConsole(page, r)
+    const { current, canonical, alert, here } = await hostnames(page, r)
+    must(current === r.domain && canonical === r.domain, 'the console names ' + current + ', canonical ' + canonical)
+    must(!alert && vendors.every(name => here[name] === 'Listed'), 'the console calls this hostname not authorized: ' + JSON.stringify(here))
+    return ['the console shows ' + current + ', listed for all five [SIMULATED vendors]']
+  },
+  // Three names of one deployment without PUBLIC_ORIGIN, with ALTCHA until
+  // everybody is signed in: the first is listed for every vendor, the second
+  // for Turnstile only, the third for none.
+  async hostnames(page, r, { signIn, openConsole }) {
+    const names = [r.domain, ...r.other.split(',')]
+    const pages = []
+    for (const domain of names) {
+      const own = domain === r.domain ? page : await (await page.context().browser().newContext({ locale: 'en-US', ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } })).newPage()
+      const at = { ...r, domain, origin: 'https://' + domain }
+      await signIn(own, at)
+      await openConsole(own, at)
+      pages.push([own, at])
+    }
+    const saved = await page.evaluate(async (CAPTCHA_TYPE) => {
+      const { revision } = await (await fetch('/captcha-settings/api')).json()
+      return (await fetch('/captcha-settings/api/save', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ revision, patch: { CAPTCHA_TYPE } }) })).status
+    }, vendors.join(','))
+    must(saved === 200, 'the console did not save the five vendors: ' + saved)
+    const done = []
+    for (const [i, [own, at]] of pages.entries()) {
+      const { current, canonical, alert, here } = await hostnames(own, at)
+      const listed = vendors.filter(name => here[name] === 'Listed')
+      const wanted = [vendors, ['turnstile'], []][i]
+      must(current === at.domain && canonical === 'Not set', at.domain + ': the console names ' + current + ', canonical ' + canonical)
+      must(listed.join() === wanted.join() && vendors.every(name => wanted.includes(name) || here[name] === 'Not listed'), at.domain + ': ' + JSON.stringify(here))
+      must(alert === (i > 0), at.domain + ': the warning is ' + (alert ? '' : 'not ') + 'shown')
+      done.push(at.domain + ': shown as itself, listed for ' + (listed.join(', ') || 'none') + (alert ? ', with the warning' : ''))
+    }
+    return done
+  },
   async 'vendor-console'(page, r, { signIn, openConsole }) {
     const done = []
     await simulateWidgets(page.context())

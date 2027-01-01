@@ -27,7 +27,10 @@ export function createRouteContext(requireSession, bootstrap, runtime, options) 
   const consoleSessions = createConsoleSessions({ password: bootstrap.SERVER_PASS, now: options.now })
   // The host has one account, and that account administers the deployment.
   const administrator = bootstrap.SERVER_USER || 'default_user'
-  const open = () => openSecurityStore(dir)
+  const open = () => {
+    runtime.endTemporary?.()
+    return openSecurityStore(dir)
+  }
   const err = (res, status, error) => res.status(status).json({ error })
   const headers = (req, res, next) => {
     res.set({
@@ -98,7 +101,10 @@ export function createRouteContext(requireSession, bootstrap, runtime, options) 
     for (const key of ['ENABLE_TOTP', 'ENABLE_EMAIL_2FA', 'ENABLE_IP_WHITELIST']) settings[key] = enabled(settings[key]) ? '1' : '0'
     settings.RECAPTCHA_MIN_SCORE = effective.RECAPTCHA_MIN_SCORE || '0.5'
     const runningRevision = runtime.revision()
-    return { extensionVersion: currentVersion, host: hostDeployment(), deployment: deploymentFieldStatus(bootstrap), credentialStatus: credentialStatus(bootstrap, value), ipStatus: runtime.ipStatus(req), revision, runningRevision, restartRequired: revision !== runningRevision, settings, configuredSecrets, hasPrevious: store.hasPrevious(), tianaiConfigured: runtime.tianaiMode === 'managed' || !!bootstrap.TIANAI_TOKEN, tianaiMode: runtime.tianaiMode, tianaiService: runtime.tianaiStatus(), environment: runtime.environment?.() || null, hostnames: runtime.hostnames?.(req) || null, recoveryCount: store.recoveryCount(), authEnabled: true }
+    // Made in the host terminal and ended by this service (settings/captcha-change.js).
+    const change = store.captchaChange()
+    const temporaryCaptcha = change?.state === 'active' && change.expiresAt ? { providers: change.providers, expiresAt: change.expiresAt } : null
+    return { extensionVersion: currentVersion, host: hostDeployment(), deployment: deploymentFieldStatus(bootstrap), credentialStatus: credentialStatus(bootstrap, value), ipStatus: runtime.ipStatus(req), revision, runningRevision, restartRequired: revision !== runningRevision, temporaryCaptcha, settings, configuredSecrets, hasPrevious: store.hasPrevious(), tianaiConfigured: runtime.tianaiMode === 'managed' || !!bootstrap.TIANAI_TOKEN, tianaiMode: runtime.tianaiMode, tianaiService: runtime.tianaiStatus(), environment: runtime.environment?.() || null, hostnames: runtime.hostnames?.() || null, recoveryCount: store.recoveryCount(), authEnabled: true }
   }
   function candidate(store, body) {
     const current = store.read()

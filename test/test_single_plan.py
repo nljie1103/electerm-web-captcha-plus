@@ -107,6 +107,10 @@ class Session:
                 'provision',
                 side_effect=lambda args, **caps: self.calls.append(('updater',)) or HOST,
             ),
+            # This host has no service that could see it (test_permissions.py).
+            patch.object(
+                p, 'repair_seen', side_effect=lambda settings: self.calls.append(('seen',)) or True
+            ),
             patch.object(source_install, 'source', side_effect=lambda args: self.install(args)),
             patch.object(terminal_setup, 'assess', side_effect=self.repair),
             patch.object(terminal_setup, 'apply', side_effect=apply),
@@ -148,6 +152,8 @@ class SinglePlanTests(unittest.TestCase):
                 ('extension',),
                 ('updater',),
                 ('repair-apply', 'authorize'),
+                # Done only when the service itself reports the permission.
+                ('seen',),
             ],
         )
         self.assertIn('== 结果 / Result ==', s.output)

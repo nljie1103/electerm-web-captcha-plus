@@ -424,10 +424,11 @@ PROOF_TTL_OTHER = 60
 _proof_cache = {}
 
 
-def proof_details(directory, trust):
-    """{'proof'}: whether the repaired sites still carry the private proof, or
-    None when no repair is in force; for the console, which shows a finished
-    repair as something of the past. {} when this cannot be told."""
+def proof_details(directory, trust, front=None):
+    """{'proof'}: verification.report(), what holds now of every site in front of
+    the deployment; for the console, which shows a finished repair as something
+    of the past. front(): the hostnames there are now, or None where Nginx
+    cannot be read. {} when this cannot be told."""
     try:
         from proxy_repair import verification
 
@@ -437,8 +438,9 @@ def proof_details(directory, trust):
         previous = _proof_cache.get('last')
         if previous and previous[0] == key and at < previous[1]:
             return {'proof': previous[2]}
-        proof = verification.report(trust, record)
-        good = not proof or all(answer == 'holds' for _, answer in proof['domains'])
+        asked = verification.standing(trust, record) == 'in-force'
+        proof = verification.report(trust, record, present=front() if front and asked else None)
+        good = not proof['refused'] and all(item[1] == 'holds' for item in proof['domains'])
         _proof_cache['last'] = (key, at + (PROOF_TTL_OK if good else PROOF_TTL_OTHER), proof)
         return {'proof': proof}
     except Exception:
@@ -449,10 +451,16 @@ def source_proof(settings, command):
     if command[:2] != ['source', 'upgrade']:
         return {}
     try:
+        from manager import nginx_sites, overview, target
         from proxy_repair import env_file
 
         host = Path(command[command.index('--host') + 1])
-        return proof_details(settings, env_file.parse_env((host / '.env').read_text()))
+        own = target.Target('source', host, command[command.index('--systemd') + 1])
+        return proof_details(
+            settings,
+            env_file.parse_env((host / '.env').read_text()),
+            lambda: overview.names_in_front(own, nginx_sites.plain_files),
+        )
     except Exception:
         return {}
 

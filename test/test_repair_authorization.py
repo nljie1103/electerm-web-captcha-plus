@@ -352,7 +352,7 @@ class DaemonCandidateTests(unittest.TestCase):
             ), patch.object(
                 nginx_route,
                 'read_link',
-                lambda pid, name: (namespaces or {}).get(int(pid), 'mnt:[1]'),
+                lambda pid, name, ask: (namespaces or {}).get(int(pid), 'mnt:[1]'),
             ):
                 return nginx_route.daemon_candidate(
                     common.InstallError('started outside systemd'), Path(proc)

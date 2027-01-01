@@ -58,13 +58,13 @@ The console (CAPTCHA page → Tianai runtime, and Deployment → Deployment loca
 | State | Meaning | What to do |
 |:---|:---|:---|
 | `supported` | The location is supported and the runtime passed its checks | Nothing |
-| `protected_environment` | The deployment is inside a BaoTa-protected tree | Use a remote provider, or deploy outside the tree (below) |
+| `protected_environment` | The deployment is inside a BaoTa-protected tree | No repair is needed. Use a remote provider, or deploy outside the tree (below) |
 | `pending` | A new container that the host has not recorded yet; Tianai is off meanwhile | Nothing; it takes about a second, 30 at most |
 | `unknown` | The location could not be verified (for example no host record for this container) | Check that the host agent runs |
 | `restricted` | Tianai is not selected for login | Select it on the CAPTCHA page |
-| `runtime_missing` | The bundled Java runtime is not installed | Run the installer's update (or `npm run setup`) |
-| `permission_denied` | The bundled Java or a directory on its path cannot be executed or entered, or belongs to another user; the console says which | Run `electerm-captcha repair`; it replaces the runtime from its verified archive |
-| `integrity_failed` | The bundled runtime or the Tianai JAR differs from what was installed | Run the installer's update |
+| `runtime_missing` | The bundled Java runtime is not installed | Menu: Component Management → Tianai CAPTCHA Runtime → Install or Repair |
+| `permission_denied` | The bundled Java or a directory on its path cannot be executed or entered, or belongs to another user; the console says which | Menu: Component Management → Tianai CAPTCHA Runtime → Install or Repair; it replaces the runtime from its verified archive |
+| `integrity_failed` | The bundled runtime or the Tianai JAR differs from what was installed | The runtime: Install or Repair in the menu. The JAR is a file of the extension: `electerm-captcha repair` |
 | `unavailable` | Java does not run here (architecture, libraries, version, start failure) | See the reason shown and the [Tianai runtime](install.md#the-built-in-tianai-runtime) |
 
 The location is checked again about once a minute (sooner while it is unknown); on Docker the host agent refreshes its record on the same schedule, so a change shows within about two minutes. When a
@@ -78,10 +78,14 @@ CAPTCHA (CAPTCHA page → Availability and fallback); CAPTCHA Plus never weakens
 
 ## Installing in a protected tree
 
-The installation succeeds. The installer prints that Tianai is not supported in that location and
-skips the Tianai runtime setup and self-test; it records that you asked for Tianai. A failed Tianai
-setup or self-test in a supported location is reported as a warning and does not fail the
-installation either.
+Installations and upgrades succeed; the Tianai runtime and its self-test are skipped. The component
+screen says that this directory does not support Tianai, and "all available components" leaves it
+out. A choice recorded by an earlier release is kept, and the first upgrade after the deployment was
+moved to a supported place installs Tianai from it; until then it means neither installed nor
+damaged. A command that asks for Tianai alone (`install-tianai`, or `--tianai` for the release that
+is installed already) gives the reason and ends with status 1, without a backup, a download or a
+restart. A failed Tianai setup or self-test in a supported location is reported as a warning and does
+not fail the installation either.
 
 ## Moving a Docker deployment out of a protected tree
 
@@ -112,13 +116,13 @@ another Compose file: it reports the conflict in its journal and on the console 
 
 | Symptom | Cause and fix |
 |:---|:---|
-| Tianai shows "Not supported: BaoTa-managed directory" | The deployment's real path is inside a protected tree. Use a remote provider or move the deployment (above). |
+| Tianai shows "Not supported in this deployment directory; skipped" | The deployment's real path is inside a protected tree. That is no fault, and no repair changes it: use another provider or move the deployment (above). |
 | Tianai worked, then stopped after a panel restart | Typical of BaoTa's permission reset on an older release. This release keeps Tianai disabled in such trees; move the deployment out. |
 | Tianai shows "Environment not verified" on Docker | The host has not recorded this container within 30 seconds of its start (before that the console says "Location being checked"). The host agent of this deployment is probably not running. Check `systemctl status 'captcha-plus-agent-*'`. |
 | The console reports another Compose file or host agent | Two deployments manage the same Compose project and service. Remove the one that is no longer used (`install.sh docker uninstall --compose-file OLD`) or disable its agent. |
 | The installer says the container was created from another Compose file | Follow steps 3 to 5 above. |
-| Tianai shows "Integrity check failed" or "Permission denied", also because the runtime belongs to another user | Run `electerm-captcha repair`. It replaces the bundled runtime from its pinned, checksummed archive; it does not change owners or permissions in place. On read-only storage, make the storage writable or move the deployment first. |
-| Tianai shows "Java runtime missing" after a move | The runtime was skipped in the protected location. Run `electerm-captcha repair` at the new location. |
+| Tianai shows "Integrity check failed" or "Permission denied", also because the runtime belongs to another user | Menu: Component Management → Tianai CAPTCHA Runtime → Install or Repair. It replaces the bundled runtime from its pinned, checksummed archive; it does not change owners or permissions in place and does not restart the service. On read-only storage, make the storage writable or move the deployment first. |
+| Tianai shows "Java runtime missing" after a move | The runtime was skipped in the protected location. Use Install or Repair in the menu at the new location. |
 | You want to use a system Java instead of the bundled one | Set `TIANAI_ALLOW_SYSTEM_JAVA=1` in the host's environment. Its origin and integrity are then your responsibility. |
 
 ## Tested Electerm Web versions

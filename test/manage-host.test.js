@@ -96,3 +96,35 @@ test('verify fails the start unless CAPTCHA Plus answers on its management route
   assert.equal(await verify(403), 0)
   assert.equal(await verify(404), 1)
 })
+
+test('verify asks the service at its own address, never its neighbour on the same port', async (t) => {
+  const { createServer } = await import('node:http')
+  const { spawn } = await import('node:child_process')
+  const root = mkdtempSync(join(tmpdir(), 'ext-verify-address-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  fixtureHost(root)
+  const listen = (status, address, port = 0) => new Promise((resolve, reject) => {
+    const server = createServer((req, res) => {
+      res.statusCode = status
+      res.end()
+    })
+    t.after(() => server.close())
+    server.on('error', reject)
+    server.listen(port, address, () => resolve(server))
+  })
+  const verify = env => new Promise((resolve, reject) => {
+    writeFileSync(join(root, '.env'), env)
+    const child = spawn(process.execPath, [script, 'verify', root], { env: { ...process.env, MAINPID: '' } })
+    child.on('error', reject)
+    child.on('exit', resolve)
+  })
+  // One without CAPTCHA Plus on 127.0.0.2; the protected one on 127.0.0.1.
+  const protectedOne = await listen(401, '127.0.0.1')
+  const port = protectedOne.address().port
+  await listen(200, '127.0.0.2', port)
+  assert.equal(await verify('HOST=127.0.0.2\nPORT=' + port + '\n'), 1)
+  for (const own of ['', 'HOST=\n', 'HOST=127.0.0.1\n', 'HOST=0.0.0.0\n']) assert.equal(await verify(own + 'PORT=' + port + '\n'), 0, own)
+  // The other way round, also without any neighbour.
+  const alone = await listen(403, '127.0.0.2')
+  assert.equal(await verify('HOST=127.0.0.2\nPORT=' + alone.address().port + '\n'), 0)
+})

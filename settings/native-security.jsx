@@ -423,7 +423,7 @@ export default function SecuritySettings({ lang }) {
       'out-of-range': t('Out of range: ', '数值超出范围：') + fieldName(detail?.field),
       'smtp-invalid': t('Check this mail setting: ', '邮件设置格式不正确：') + fieldName(detail?.field),
       'tianai-not-configured': t('Tianai runtime unavailable. Check the built-in runtime or external service.', '天爱运行环境不可用，请检查内置组件或外部服务。'),
-      'tianai-not-supported-here': t('Built-in Tianai is not supported in this location (see Tianai runtime below). Choose another CAPTCHA, or move Electerm Web outside the BaoTa-managed directory.', '内置天爱不支持当前位置（见下方“天爱运行时”）。请选择其他验证码，或将 Electerm Web 移到宝塔管理目录之外。'),
+      'tianai-not-supported-here': t('The built-in Tianai cannot be used in this deployment directory (see Tianai runtime below). Choose another CAPTCHA; the others are not affected.', '当前部署目录无法使用内置天爱（见下方“天爱运行时”）。请选择其他验证码，其他验证码不受此限制。'),
       'email-confirmation-required': t('Email verification is required or invalid. Check the code or resend. The previous sign-in policy stays in force.', '邮箱验证码错误、过期或配置已改变，请重新发码验证。原有登录策略保持不变。'),
       'totp-confirmation-required': t('Authenticator confirmation required. Check the six-digit code. The previous sign-in policy stays in force.', '需要验证身份验证器，请检查六位动态码。原有登录策略保持不变。'),
       'password-verification-required': t('Not saved. The stored SMTP password would be sent to a new server: enter it again, or verify your Electerm password.', '未保存。已存储的 SMTP 密码将发送到新的服务器：请重新填写 SMTP 密码，或验证 Electerm 登录密码。'),

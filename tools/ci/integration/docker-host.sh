@@ -141,7 +141,7 @@ grep -q 'Open the management menu at any time: electerm-captcha' "$WORK/install.
 [ -z "$(find "$home/extension/scripts" "$home/extension/install.sh" \( -perm -0020 -o -perm -0002 \) -print -quit)" ] || fail 'installed code writable by group or others'
 before=$(sha256sum "$compose" "$home/deployment.json" 2>/dev/null; dc ps -q electerm-web)
 out=$("$cli" --lang en status </dev/null 2>&1) || { echo "$out"; fail 'status failed'; }
-grep -q "Docker Compose .*$compose" <<<"$out" && grep -q "CAPTCHA Plus: v$(node -p "require('$home/extension/package.json').version")" <<<"$out" && grep -q 'Nginx Repair Authorization: Unauthorized' <<<"$out" || { echo "$out"; fail 'status output'; }
+grep -q "Docker Compose .*$compose" <<<"$out" && grep -q "CAPTCHA Plus: v$(node -p "require('$home/extension/package.json').version")" <<<"$out" && grep -q 'Nginx Web Repair Authorization: Unauthorized' <<<"$out" || { echo "$out"; fail 'status output'; }
 grep -q '^electerm-captcha (Electerm Web CAPTCHA Plus) v' <<<"$("$cli" --lang en version </dev/null)" || fail 'version'
 "$cli" --lang en doctor </dev/null >"$WORK/doctor.log" 2>&1 || { cat "$WORK/doctor.log"; fail 'doctor failed'; }
 "$cli" --lang en logs service -n 5 </dev/null >/dev/null 2>&1 || fail 'logs failed'
@@ -274,7 +274,22 @@ bash "$src/install.sh" docker authorize-repair --compose-file "$compose" --grant
 for _ in $(seq 20); do [ "$(status repairDomain)" = "$domain" ] && break; sleep 1; done
 [ "$(status repairDomain)" = "$domain" ] || fail "grant not reported: $(cat "$home/queue/status.json")"
 [ ! -e "$home/host/proxy-trust.env" ] || fail 'trust configured before repair'
-pass 'grant usable; nothing changed in Nginx or the container yet'
+grep -q 'the Nginx configuration was not changed' "$WORK/auth.log" || { cat "$WORK/auth.log"; fail 'the grant does not say that it is only that'; }
+# Run out before it was used: nothing can be started with it, and nothing was.
+cp -p "$home/agent/capabilities.json" "$WORK/capabilities.kept"
+python3 - "$home/agent/capabilities.json" <<'PY'
+import json, sys, time
+data = json.load(open(sys.argv[1]))
+data['repair'].update(issuedAt=int(time.time()) - 7200, expiresAt=int(time.time()) - 60)
+with open(sys.argv[1], 'w') as out: json.dump(data, out)
+PY
+for _ in $(seq 30); do grep -q '"repair":"expired"' <<<"$(status capabilities)" && break; sleep 1; done
+grep -q '"repair":"expired"' <<<"$(status capabilities)" || fail "the expired grant: $(status capabilities)"
+[ "$(console "try{q.enqueueRepair();console.log('queued')}catch{console.log('refused')}")" = refused ] || fail 'an expired grant was accepted'
+grep -q 'Nginx Web Repair Authorization: Expired' <<<"$(electerm-captcha --lang en --no-color --deployment "$compose" status 2>&1)" || fail 'the terminal does not say that it expired'
+cp -p "$WORK/capabilities.kept" "$home/agent/capabilities.json"
+for _ in $(seq 20); do [ "$(status repairDomain)" = "$domain" ] && break; sleep 1; done
+pass 'grant usable; expired it is refused; nothing changed in Nginx or the container yet'
 
 step 'Repair submitted through the console queue code'
 console 'q.enqueueRepair()' >/dev/null
@@ -532,6 +547,33 @@ audit=$(store "console.log(JSON.stringify(s.listAudit(undefined,100)))")
 grep -q 'captcha-provider-restricted' <<<"$audit" || fail 'control: the audit log was not read'
 ! grep -qE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' <<<"$audit" || fail 'an address in the audit log'
 pass 'a genuine restriction: logged, and one audit entry without an address'
+# As a release that skipped Tianai here has left it: the choice, and no Java.
+mkdir -p "$home/extension/.runtime"
+touch "$home/extension/.runtime/tianai-enabled"
+unmoved() { # the container, the files, the backups, the settings, the agent and its permissions
+  docker inspect --format '{{.Id}} {{.State.StartedAt}} {{.RestartCount}}' "$(dc ps -q electerm-web)"
+  sha256sum "$compose" "$home/agent/capabilities.json"
+  find "$home/extension" "$home/backups" "$compose_dir" -maxdepth 2 -not -path '*/queue*' -not -path '*/host*' -printf '%p %m %u:%g %i\n' | sort
+  systemctl show -p MainPID,ExecMainStartTimestampMonotonic "$unit" | tr '\n' ' '
+  store "const {revision,value}=s.read();console.log(revision,JSON.stringify(value).length)"
+}
+impossible_tianai 'Docker in a directory the panel resets' "$home/extension" unmoved "$src/install.sh" docker --compose-file "$compose"
+screen=$(ANSWER_MENU='2,1,1,0,0,0' with_tty '' electerm-captcha --lang en --no-color --deployment "$compose" 2>&1 | tr -d '\r') || { echo "$screen"; fail 'the menu failed'; }
+for text in 'The built-in Tianai is not supported in this deployment directory; it is skipped and needs no repair.' 'The other CAPTCHAs are not affected.'; do
+  grep -qF "$text" <<<"$screen" || { echo "$screen"; fail "the menu does not say: $text"; }
+done
+! grep -qE 'Install or Repair|Damaged|Idle Sleep' <<<"$screen" || { echo "$screen"; fail 'the menu offers a repair or shows a fault'; }
+doctor=$(electerm-captcha --lang en --deployment "$compose" doctor 2>&1 || true)
+grep -qF 'Tianai runtime: The built-in Tianai is not supported in this deployment directory' <<<"$doctor" || { echo "$doctor"; fail 'doctor says something else'; }
+! grep -q 'Install or Repair' <<<"$doctor" || { echo "$doctor"; fail 'doctor suggests a repair'; }
+grep -qF 'so sign-in may not be possible' <<<"$doctor" || { echo "$doctor"; fail 'doctor hides that sign-in requires it'; }
+pass 'menu and doctor: one state, no repair; the real risk of a sign-in that requires it is named'
+# An ordinary upgrade does its work and skips Tianai without calling that a failure.
+log=$(CAPTCHA_PLUS_LANG=en bash "$src/install.sh" docker upgrade --compose-file "$compose" --yes 2>&1) || { echo "$log"; fail 'an ordinary upgrade failed'; }
+grep -qF '[Success] All requested operations completed' <<<"$log" && grep -qE '\[Not done\] Tianai CAPTCHA runtime: The built-in Tianai is not supported' <<<"$log" || { echo "$log"; fail 'the result of an ordinary upgrade'; }
+[ -e "$home/extension/.runtime/tianai-enabled" ] && [ ! -e "$home/extension/.runtime/jre" ] || fail 'the choice was removed, or Java installed'
+wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
+pass 'an ordinary upgrade succeeds, skips Tianai and keeps the choice'
 rm -f /www/server/panel/class/jobs.py
 for _ in $(seq 45); do
   state=$(assess 2>/dev/null || true)
@@ -540,6 +582,36 @@ for _ in $(seq 45); do
 done
 [ "$state" = 'supported none' ] || { cat "$home/host/environment.json"; fail "expected a supported environment, got: $state"; }
 pass 'no BaoTa marker: supported again after the next check, without a reinstall'
+# The runtime alone, for real: installed, then damaged and repaired. The
+# extension, the container and the backups have no part in it.
+alone() { unmoved | grep -v '/.runtime'; }
+before=$(alone)
+log=$(CAPTCHA_PLUS_LANG=en bash "$src/install.sh" docker install-tianai --compose-file "$compose" --yes 2>&1) || { echo "$log"; fail 'the runtime could not be installed'; }
+grep -q '\[Done\] Tianai CAPTCHA runtime: installed, self-test passed' <<<"$log" || { echo "$log"; fail 'the result of the installation'; }
+[ "$(alone)" = "$before" ] || { diff <(echo "$before") <(alone); fail 'more than the runtime changed'; }
+expect_asked image,tianai "http://127.0.0.1:$port" 'the running service uses the new runtime'
+echo damaged >>"$home/extension/.runtime/jre/release"
+doctor=$(electerm-captcha --lang en --deployment "$compose" doctor 2>&1 || true)
+grep -q 'files missing or changed; use Install or Repair' <<<"$doctor" || { echo "$doctor"; fail 'control: real damage is not found'; }
+log=$(CAPTCHA_PLUS_LANG=en bash "$src/install.sh" docker install-tianai --compose-file "$compose" --yes 2>&1) || { echo "$log"; fail 'the runtime could not be repaired'; }
+[ "$(alone)" = "$before" ] || { diff <(echo "$before") <(alone); fail 'a repair changed more than the runtime'; }
+log=$(CAPTCHA_PLUS_LANG=en bash "$src/install.sh" docker install-tianai --compose-file "$compose" --yes 2>&1) || { echo "$log"; fail 'looking at a whole runtime failed'; }
+grep -q 'its files are intact; no repair needed, nothing was changed' <<<"$log" || { echo "$log"; fail 'a whole runtime was installed again'; }
+# A record of the Java files that proves nothing is damage of the runtime.
+echo '{"version":1,"files":null}' >"$home/extension/.runtime/jre.manifest.json"
+doctor=$(electerm-captcha --lang en --deployment "$compose" doctor 2>&1 || true)
+grep -q 'the integrity record of the Java files is missing or damaged' <<<"$doctor" && ! grep -q Traceback <<<"$doctor" || { echo "$doctor"; fail 'an unusable record is not named'; }
+log=$(CAPTCHA_PLUS_LANG=en bash "$src/install.sh" docker install-tianai --compose-file "$compose" --yes 2>&1) || { echo "$log"; fail 'the runtime with an unusable record could not be repaired'; }
+[ "$(alone)" = "$before" ] || { diff <(echo "$before") <(alone); fail 'that repair changed more than the runtime'; }
+pass 'where it is supported: installed and repaired alone, the container never restarted'
+damaged_service 'Docker' "$home/extension" unmoved "$src/install.sh" docker --compose-file "$compose"
+doctor=$(electerm-captcha --lang en --deployment "$compose" doctor 2>&1 || true)
+grep -qi 'the checksum of the Tianai service file is empty or malformed' <<<"$doctor" && grep -q 'electerm-captcha repair' <<<"$doctor" && ! grep -q Traceback <<<"$doctor" || { echo "$doctor"; fail 'the health check does not name the damaged part'; }
+log=$(CAPTCHA_PLUS_LANG=en bash "$src/install.sh" docker upgrade --compose-file "$compose" --yes 2>&1) || { echo "$log"; fail 'the same release could not be installed again'; }
+grep -q '\[Kept\] Tianai CAPTCHA runtime: installed, self-test passed' <<<"$log" || { echo "$log"; fail 'the Java runtime was not kept'; }
+recovered_service 'Docker' "$home/extension"
+wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120
+expect_asked image,tianai "http://127.0.0.1:$port" 'the service after the recovery'
 store "s.save(s.read().revision,{CAPTCHA_TYPE:'none'})"
 dc restart electerm-web >/dev/null 2>&1
 wait_status 401 "http://127.0.0.1:$port/captcha-settings/" 120

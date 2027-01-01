@@ -15,14 +15,14 @@ import { requireTool } from './tools.js'
 const { chromium } = requireTool('playwright')
 const password = 'tianai-runtime-browser-fixture'
 
-async function serve(t, extra = {}) {
+async function serve(t, extra = {}, before = '') {
   const dir = await mkdtemp(join(tmpdir(), 'electerm-tianai-console-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   for (const name of ['dist', 'package.json', 'node_modules']) await symlink(join(host, name), join(dir, name), name === 'package.json' ? 'file' : 'dir')
   await mkdir(join(dir, 'home'), { mode: 0o700 })
   await mkdir(join(dir, 'db'), { mode: 0o700 })
   const entry = JSON.stringify(new URL('../index.js', import.meta.url).href)
-  await writeFile(join(dir, 'config.js'), `import { createExtension } from ${entry}\nexport const extensions = [createExtension(process.env)]\n`)
+  await writeFile(join(dir, 'config.js'), `${before}const { createExtension } = await import(${entry})\nexport const extensions = [createExtension(process.env)]\n`)
   const child = fork(new URL('./serve.js', import.meta.url), [], {
     cwd: dir,
     env: {
@@ -150,13 +150,13 @@ test('Tianai in an unsupported location: it cannot be enabled, the console says 
   await page.getByRole('combobox', { name: 'CAPTCHA providers', exact: true }).click()
   await page.locator('.ant-select-dropdown:visible').getByText('Tianai CAPTCHA', { exact: true }).click()
   await page.keyboard.press('Escape')
-  await page.locator('.ant-alert').filter({ hasText: /^Built-in Tianai is not supported in this location/ }).waitFor()
-  assert.equal(await page.getByText('Tianai service not configured', { exact: true }).count(), 0)
+  await page.locator('.ant-alert').filter({ hasText: /^Whether this deployment directory supports the built-in Tianai cannot be determined/ }).waitFor()
+  assert.equal(await page.getByText('The Tianai runtime cannot be used', { exact: true }).count(), 0)
   // Saving with Tianai is refused with that reason, and nothing is enabled.
   const refused = page.waitForResponse(r => r.url().endsWith('/captcha-settings/api/save'))
   await page.getByRole('button', { name: 'Save settings', exact: true }).click()
   assert.equal((await refused).status(), 422)
-  await page.getByText(/^Built-in Tianai is not supported in this location \(see Tianai runtime below\)/).first().waitFor()
+  await page.getByText(/^The built-in Tianai cannot be used in this deployment directory \(see Tianai runtime below\)/).first().waitFor()
   assert.doesNotMatch((await settings()).CAPTCHA_TYPE || '', /tianai/)
   // Without Tianai, an unrelated change is saved and takes effect.
   await page.reload()
@@ -168,4 +168,40 @@ test('Tianai in an unsupported location: it cannot be enabled, the console says 
   const saved = await settings()
   assert.equal(saved.TIANAI_IDLE_SLEEP, '0')
   assert.doesNotMatch(saved.CAPTCHA_TYPE || '', /tianai/)
+})
+
+// This process believes that BaoTa is installed and that the deployment is in
+// a directory whose permissions the panel resets.
+const panel = `import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+const place = '/www/server/panel/data/compose/example'
+const { statSync, realpathSync } = fs
+fs.statSync = (path, ...more) => path === '/www/server/panel/class/jobs.py' ? { isFile: () => true } : statSync(path, ...more)
+fs.realpathSync = Object.assign((path, ...more) => path === place ? place : realpathSync(path, ...more), realpathSync)
+syncBuiltinESMExports()
+`
+
+test('Tianai in a directory the panel resets: information, nothing to repair, the same words as in the terminal', { timeout: 120000 }, async (t) => {
+  const base = await serve(t, { PLUS_DEPLOYMENT_DIR: '/www/server/panel/data/compose/example' }, panel)
+  const { page, section } = await openConsole(t, base)
+  const notice = section.locator('.ant-alert')
+  await notice.filter({ hasText: 'Not supported in this deployment directory; skipped' }).waitFor({ timeout: 20000 })
+  assert.match(await notice.getAttribute('class'), /ant-alert-info/)
+  const text = await section.innerText()
+  assert.match(text, /No repair is needed\./)
+  // Nothing of a service that is not there: no idle time, no history, no fault.
+  assert.equal(await section.getByRole('switch').count(), 0)
+  assert.equal(await section.locator('dt').count(), 0)
+  assert.doesNotMatch(text, /Install or Repair|missing|damaged|Idle sleep|electerm-captcha/i)
+  // Chosen all the same, it is said at once what is wrong with that.
+  await page.getByRole('combobox', { name: 'CAPTCHA providers', exact: true }).click()
+  await page.locator('.ant-select-dropdown:visible').getByText('Tianai CAPTCHA', { exact: true }).click()
+  await page.keyboard.press('Escape')
+  await page.locator('.ant-alert-warning').filter({ hasText: /^The built-in Tianai is not supported in this deployment directory.*Choose another CAPTCHA; the others are not affected\.$/s }).waitFor()
+  await page.reload()
+  await page.getByRole('button', { name: 'Switch to Chinese', exact: true }).click()
+  await page.locator('h3', { hasText: '部署位置' }).waitFor({ state: 'attached' })
+  for (const words of ['当前部署目录不支持内置天爱，已跳过，无需修复。', '可能导致内置 Java 无法运行。其他验证码不受此限制。']) {
+    assert.ok((await page.locator('body').textContent()).includes(words), words)
+  }
 })

@@ -694,6 +694,16 @@ and the owner's GitHub login are never stored in GitHub Actions.
   helper update may grant, renew or widen one of them on the side; only a
   terminal run that asks for exactly that does (`manager/access.py`,
   `test/test_permissions.py`).
+- Everything a run that may ask says goes to the terminal the way its question
+  does (`progress.show`): a line sent through a menu or a pipe can arrive
+  later and stand where the answer is typed. No sleeps, no waiting for a pipe
+  (`test/test_confirmation_line.py`).
+- Whether an optional component can work in this place comes before the state
+  of its files (`components.local_state`), and every view says the same. What
+  is skipped on purpose is no fault. A request that cannot succeed is refused
+  in the handler before anything is prepared, not only hidden in the menu, and
+  ends as `refused`, not as a success with a footer. A request for one
+  component never installs the extension again.
 - Results are what an inspection finds afterwards (`manager/results.py`),
   never an exit status or an intention: a partial failure is reported as one,
   and a rollback is "verified" only when the earlier version, registration
@@ -711,6 +721,24 @@ and the owner's GitHub login are never stored in GitHub Actions.
   file of that name the installer did not write, and never run, as root,
   an installed copy that others can modify. Tests redirect its state and
   bin directories; no test may write to the real ones.
+- Every command and the menu take their deployments from
+  `manager/inventory.py`: one list, one numbering, no guessing. An unattended
+  command for one deployment needs an unambiguous one, `--yes` never chooses,
+  and a plan is carried out only on the deployment it was shown for
+  (`overview.describe`, checked by `consent.accept`). An empty name or path is
+  an error, never the current directory.
+- A port alone identifies no deployment: another one may have it on another
+  address. Attribute listeners, answers and Nginx sites by address and
+  evidence (`manager/listeners.py`), ask a service only at its own address,
+  and say "configured" or "unknown" where nothing was seen.
+- Changes of the sign-in CAPTCHAs from the host are decided in
+  `settings/host-captcha.js` only, for the plan and the write alike. Never let
+  a caller supply the resulting list, never leave none, never end up asking
+  a vendor. A temporary change must stay enforceable by the service alone
+  (`settings/captcha-change.js`): no host timer, no other process, and no
+  release that lacks it may take over while one is in force; a standard
+  uninstallation removes nothing before the change is read back as ended. The parameters
+  are documented in the help and the guides, not advertised in the menu.
 - Availability (`captcha/health.js`): only the monitor's probes change a
   state; nothing in a login request may change a state or choose how a
   slot is served. Failover stays off by default, replaces only a confirmed
@@ -762,6 +790,11 @@ and the owner's GitHub login are never stored in GitHub Actions.
   kept per part (`entry.busy`), never per challenge or per page.
 - "The provider gave no answer" (`captcha-unavailable`) and "the answer was
   wrong" stay different everywhere, and neither relaxes anything.
+- An attempt at a vendor's widget has an element of its own and one outcome.
+  A vendor's error ends it: what its script loads or draws later is taken
+  away, its callbacks count for nothing, and only the visitor's retry, with a
+  new challenge, starts another. Say what the vendor documents about an error
+  code and nothing more; a widget that appears afterwards proves no cause.
 - Browsers cache no subresource of an opaque-origin frame: whatever the
   Tianai frame needs is inside its document (`scripts/tianai-frame.js`).
 - A click into the out-of-process test frame can be lost by Chromium:
@@ -794,6 +827,10 @@ and the owner's GitHub login are never stored in GitHub Actions.
 - A repair succeeds only by `proof_check` against the address Nginx listens
   on, from two visitors, with forged headers. Neither `nginx -t`, a reload
   nor an untrusted certificate says anything about that.
+- The console's permission, the last repair and what holds now are three facts
+  with three lines (`status.repair_text`, `last_repair_text`, `real_ip_text`).
+  Granting says that Nginx was not changed; a repair is suggested only where
+  one is needed, never because nothing could be seen.
 - **Docker and source installations are equally supported deployment methods**
   (the owner's rule of 2026-12-26; "the two reverse proxy methods" means these
   two, not the console and the terminal). One-click repair from the web console

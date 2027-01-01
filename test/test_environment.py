@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 
 import docker_agent
 import provision_updater
-from manager import common, compose_registration, deploy, docker_host, docker_install, environment
+from manager import common, compose_registration, docker_host, docker_install, environment
 
 
 class ProtectedTrees(unittest.TestCase):
@@ -316,23 +316,6 @@ class ConflictingAgents(unittest.TestCase):
             with self.assertRaises(common.InstallError) as refused:
                 provision_updater.provision_docker_agent(self.new)
         self.assertIn(str(self.old.compose), str(refused.exception))
-
-
-class InstallerTianai(unittest.TestCase):
-    def test_a_protected_location_skips_tianai_with_an_explanation(self):
-        note = deploy.tianai_skipped(
-            {
-                'state': 'protected_environment',
-                'canonical': '/www/server/panel/x',
-                'baota': {'root': '/www/server/panel'},
-            }
-        )
-        self.assertIn('/www/server/panel', note)
-        self.assertIn('Tianai is not supported there', note)
-        self.assertIn(
-            'installed as usual',
-            deploy.tianai_skipped({'state': 'unknown', 'reason': 'path-unresolved'}),
-        )
 
 
 if __name__ == '__main__':

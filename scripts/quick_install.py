@@ -201,21 +201,15 @@ def compose_candidates():
     return eligible + [p for p in standalone.candidates() if p not in eligible]
 
 
-class _Both:
-    """Labels in the installer's language (manager/lang.py)."""
-
-    def t(self, zh, en):
-        return lang.t(zh, en)
-
-
 def candidate_text(kind, path):
     """A candidate with what tells it apart from the others (manager/overview.py)."""
     if not kind:
         return str(path)
     try:
         import tui
+        from manager import overview
 
-        return tui.deployment_label(_Both(), kind, path)
+        return tui.deployment_label(overview.Plain(), kind, path)
     except Exception:  # noqa: BLE001 - the list must still be shown
         return str(path)
 
@@ -280,7 +274,7 @@ def create_new(tty):
         tty,
         'HTTPS 登录域名，建议只用一个，例如 https://login.example.com（没有则留空） / HTTPS login domain, one is recommended (optional)',
     )
-    chosen = choose_components(tty)
+    chosen = choose_components(tty, Path(directory).expanduser().absolute())
     if chosen is None:
         return
     common.run(
@@ -297,8 +291,9 @@ def create_new(tty):
     )
 
 
-def choose_components(tty):
-    """The component screen of the management menu; the installer's options, or None (back)."""
+def choose_components(tty, where):
+    """The component screen of the management menu for a deployment in where;
+    the installer's options, or None (back)."""
     import tui
 
     class Bilingual(tui.UI):
@@ -307,7 +302,7 @@ def choose_components(tty):
 
     version = preflight.target_version(SimpleNamespace(version=None))
     try:
-        chosen = components.choose(Bilingual(tty, 'zh', False), version)
+        chosen = components.choose(Bilingual(tty, 'zh', False), version, where)
     except EOFError:
         raise common.InstallError('Input closed; no automatic confirmation.') from None
     return None if chosen is components.BACK else components.flags(chosen)
@@ -463,7 +458,7 @@ def wizard(tty):
         args += ['--systemd', unit] if unit else ['--stopped']
     if action == 'install':
         # An upgrade keeps the components and permissions as they are.
-        chosen = choose_components(tty)
+        chosen = choose_components(tty, (path if mode == 'docker' else host).parent)
         if chosen is None:
             return
         args += chosen

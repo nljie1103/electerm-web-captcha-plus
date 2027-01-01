@@ -14,7 +14,9 @@ progress is not active.
 import contextlib
 import datetime
 import os
+import signal
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -28,11 +30,12 @@ TAIL_LINES = 15
 _state = {}
 
 
-def start(folder, action, verbose=False, append_to=None):
+def start(folder, action, verbose=False, append_to=None, asks=False):
     """append_to: the log of the menu that started this run and appends to it
-    as well; otherwise this run gets a log of its own in folder."""
+    as well; otherwise this run gets a log of its own in folder. asks: this
+    run may ask its administrator something (see show)."""
     _state.clear()
-    _state.update(began=time.monotonic(), idle=0, quiet=not verbose, path=None, tail=[])
+    _state.update(began=time.monotonic(), idle=0, quiet=not verbose, path=None, tail=[], asks=asks)
     try:
         path = append_to
         if not path:
@@ -91,8 +94,26 @@ def write(text):
 
 
 def show(text):
-    print(text, flush=True)
+    """A question and sudo's prompt are written to the terminal itself. A line
+    that goes there by way of a menu, tee or a slow connection between programs
+    can arrive after them and stand where the answer is typed. So in a run
+    that may ask, the lines take the same way as the question."""
+    if not (_state.get('asks') and direct(text + '\n')):
+        print(text, flush=True)
     write(text + '\n')
+
+
+def direct(text):
+    """Write to the controlling terminal; False when there is none, or when
+    standard output is a terminal already."""
+    if sys.stdout.isatty():
+        return False
+    try:
+        with open('/dev/tty', 'w', encoding='utf8') as terminal:
+            terminal.write(text)
+        return True
+    except OSError:
+        return False
 
 
 def seconds(value, language=None):
@@ -117,13 +138,20 @@ def stage(name, text):
     _state.update(stage=name, since=time.monotonic(), said=0)
 
 
-def end(ok=True):
-    """The stage under way is over: how long it took."""
+def end(ok=True, writer=None):
+    """The stage under way is over: how long it took. writer: the terminal
+    itself, where a question follows at once. Standard output may be read and
+    passed on by the menu, whose line would then come after the question."""
     if _state.pop('stage', None) is None:
         return
     took = time.monotonic() - _state['since']
     words = ('完成，用时 ', 'done in ') if ok else ('未完成，用时 ', 'not completed, after ')
-    show('    ' + lasting(*words, took))
+    text = '    ' + lasting(*words, took)
+    if writer:
+        writer.write(text + '\n')
+        write(text + '\n')
+    else:
+        show(text)
 
 
 def tick():
@@ -139,13 +167,13 @@ def tick():
 
 
 @contextlib.contextmanager
-def waiting():
+def waiting(writer=None):
     """The administrator is asked something: not a stage, not counted, and
-    whatever asks may write to the terminal."""
+    whatever asks may write to the terminal (writer, when it is open)."""
     if not active():
         yield
         return
-    end()
+    end(writer=writer)
     at, quiet_before = time.monotonic(), _state['quiet']
     _state['quiet'] = False
     try:
@@ -153,6 +181,55 @@ def waiting():
     finally:
         _state['idle'] += time.monotonic() - at
         _state['quiet'] = quiet_before
+
+
+class Enduring:
+    """Standard output that may lose its terminal or reader."""
+
+    def __init__(self, stream):
+        self.stream = stream
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+    def write(self, text):
+        with contextlib.suppress(OSError):
+            return self.stream.write(text)
+        return len(text)
+
+    def flush(self):
+        with contextlib.suppress(OSError):
+            self.stream.flush()
+
+
+def _terminated(_signal, _frame):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise KeyboardInterrupt
+
+
+@contextlib.contextmanager
+def lasting_run():
+    """What an installer run changes while it lasts for the whole process is as
+    before after it (install.py main)."""
+    handlers = {number: signal.getsignal(number) for number in (signal.SIGHUP, signal.SIGTERM)}
+    streams = sys.stdout, sys.stderr
+    try:
+        yield
+    finally:
+        for number, handler in handlers.items():
+            signal.signal(number, handler)
+        if isinstance(sys.stdout, Enduring):
+            sys.stdout, sys.stderr = streams
+
+
+def endure():
+    """Called where a change begins that must not stop halfway: a closed
+    terminal or a lost connection no longer ends the run, also not by its next
+    line of output, and being told to end rolls the change back first. The
+    result is in the operation log."""
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, _terminated)
+    sys.stdout, sys.stderr = Enduring(sys.stdout), Enduring(sys.stderr)
 
 
 def total():

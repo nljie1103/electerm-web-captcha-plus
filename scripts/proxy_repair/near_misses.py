@@ -62,6 +62,16 @@ KINDS = {
             'reduce proxy_pass to the address and port, then run this again',
         ),
     ),
+    'shared-upstream': (
+        (
+            '该站点把访客分配到多个后端，本服务只是其中之一',
+            'this site spreads its visitors over several backends, and the service is only one of them',
+        ),
+        (
+            '登录会话与验证码只存在于一个后端：让该站点只转发到本服务',
+            'sign-in sessions and CAPTCHAs live in one backend only: let this site proxy to the service alone',
+        ),
+    ),
 }
 
 
@@ -76,15 +86,22 @@ def _locations(node, inside=None):
 
 
 def find(files, port):
-    """[{'kind', 'names', 'place', 'directive'}]: one entry per site and reason.
+    """Those of the service on 127.0.0.1:port, which the repair is for."""
+    targets = proxy_config.backends(proxy_config.resolve(files), port)
+    return find_among(files, targets, proxy_config.candidate_hostnames(files, port))
 
-    A hostname that the repair can handle elsewhere (the plain HTTP block
-    beside an HTTPS one) is not listed.
+
+def find_among(files, targets, handled, shared=()):
+    """[{'kind', 'names', 'place', 'directive'}]: one entry per site and reason.
+    targets: the proxy_pass values that reach the service; shared: those that
+    reach it and something else.
+
+    A hostname that is handled elsewhere (the plain HTTP block beside an
+    HTTPS one) is not listed.
     """
     http = proxy_config.resolve(files)
-    targets = proxy_config.backends(http, port)
     bases = sorted({t.rstrip('/') for t in targets})
-    handled = set(proxy_config.candidate_hostnames(files, port))
+    handled = set(handled)
     secure = [
         server for servers in proxy_config.tls_sockets(http).values() for server, _ in servers
     ]
@@ -103,10 +120,13 @@ def find(files, port):
             continue
         for location, passed in _locations(server):
             value = passed['args'][1]
-            if not any(value == b or value.startswith(b + '/') for b in bases):
+            mixed = value.rstrip('/') in shared
+            if not mixed and not any(value == b or value.startswith(b + '/') for b in bases):
                 continue
             where = location['args'][1:]
-            if where[:1] and where[0] in ('~', '~*'):
+            if mixed:
+                kind = 'shared-upstream'
+            elif where[:1] and where[0] in ('~', '~*'):
                 kind = 'regex-location'
             elif location['args'] not in proxy_config.ROUTE_LOCATIONS:
                 kind = 'subpath'
@@ -118,7 +138,9 @@ def find(files, port):
                 kind = 'regex-name'
             else:
                 continue
-            shown = proxy_config.shown(passed if kind in ('target-path', 'http-only') else location)
+            shown = proxy_config.shown(
+                passed if kind in ('target-path', 'http-only', 'shared-upstream') else location
+            )
             if kind == 'regex-name':
                 shown = 'server_name ' + ' '.join(given)
             out.append(
@@ -139,6 +161,7 @@ SHORT = {
     'subpath': ('子路径', 'subpath'),
     'regex-location': ('正则路径', 'regular expression location'),
     'target-path': ('转发地址带路径', 'path in proxy_pass'),
+    'shared-upstream': ('多个后端', 'several backends'),
 }
 
 

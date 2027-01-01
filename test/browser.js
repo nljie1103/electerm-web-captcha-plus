@@ -9,6 +9,7 @@ import { Secret, TOTP } from 'otpauth'
 import { openMailbox } from './mailbox.js'
 import { host } from './host.js'
 import { requireTool } from './tools.js'
+import { openSecurityStore } from '../settings/store.js'
 
 const { chromium } = requireTool('playwright')
 
@@ -743,6 +744,16 @@ test('TOTP QR names are unique per draft and stable during editing on HTTP', { t
   const snap = await (await page.request.get(base + '/captcha-settings/api')).json()
   assert.equal(snap.revision, 0)
   assert.equal(snap.configuredSecrets.TOTP_SECRET, false)
+  assert.equal(snap.temporaryCaptcha, null)
+  // A temporary change from the host terminal is said where another choice
+  // would replace it.
+  const store = openSecurityStore(join(dir, 'private-settings'))
+  store.save(0, { CAPTCHA_TYPE: 'image,altcha' })
+  store.changeCaptcha(1, { op: 'disable', providers: ['image'], before: ['image', 'altcha'], after: ['altcha'], by: 'root', minutes: 30 }, ['captcha-host-temporary:image'])
+  store.close()
+  await page.goto(base + '/captcha-settings/')
+  await page.getByRole('navigation', { name: 'Settings navigation' }).getByRole('button', { name: 'CAPTCHA', exact: true }).click()
+  await page.getByText(/^Character CAPTCHA.* switched off in the host terminal until .*, then switched on again by itself\. Saving another selection here replaces that/).waitFor()
 })
 
 test('commercial test is isolated from admin form and permits saving without reload', { timeout: 45000 }, async (t) => {

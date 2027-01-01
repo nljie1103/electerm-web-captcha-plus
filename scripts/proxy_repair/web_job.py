@@ -138,6 +138,11 @@ def repair_job(settings, destination, command, progress, admin=False):
             if attempted:
                 recover(lambda: control.command('stop'))
                 recover(lambda: control.command('start'))
+            verification.failed(
+                settings,
+                'terminal' if admin else 'console',
+                'rollback-incomplete' if failures else getattr(exc, 'code', None) or 'interrupted',
+            )
             if failures:
                 print('Proxy repair rollback incomplete; inspect host logs and backups', flush=True)
                 if isinstance(exc, Exception):
@@ -283,5 +288,5 @@ def revoke(args):
             messages.say('Web proxy repair: proxy trust removed from .env')
         planfile.unlink()
         (settings / JOURNAL).unlink(missing_ok=True)
-        (settings / verification.FILE).unlink(missing_ok=True)
+        verification.restored(settings)
     return changed

@@ -271,11 +271,43 @@ class HealthCheck(unittest.TestCase):
             'ENABLE_AUTH': '0', 'SERVER_PASS': '', 'HOST': '0.0.0.0',
             'PLUS_LOGIN_IP_SOURCE': 'trusted-proxy', 'PLUS_TRUSTED_PROXY_IPS': '192.0.2.0/24',
         }  # fmt: skip
-        rows = self.rows(SUMMARY, env=env)
+        everywhere = {'state': 'open', 'bindings': [('0.0.0.0', 5577)], 'port': 5577}
+        rows = self.rows(SUMMARY, menu_state.installed(backend=everywhere), env=env)
         self.assertEqual(self.find(rows, 'Official password authentication')[0], 'error')
         self.assertEqual(self.find(rows, 'Backend port')[0], 'warn')
         self.assertEqual(self.find(rows, 'a whole network is trusted')[0], 'error')
         self.assertEqual(self.find(rows, 'Private proxy proof: missing')[0], 'error')
+
+    def test_the_backend_address_is_judged_by_where_it_is(self):
+        # Without HOST a service on this host listens on every interface.
+        for name, words in (
+            ('127.0.0.2', 'listening on loopback only'),
+            ('localhost', 'listening on loopback only'),
+            ('::1', 'listening on loopback only'),
+            ('::', 'reachable on other addresses'),
+            ('192.0.2.7', 'reachable on other addresses'),
+            ('some-name.invalid', 'could not be determined'),
+        ):
+            found = {'state': 'configured', 'bindings': [(name, 5577)], 'port': 5577}
+            rows = self.rows(SUMMARY, menu_state.installed(backend=found))
+            self.assertIn(words, self.find(rows, 'Backend port')[1], name)
+
+    def test_a_port_published_on_another_loopback_address_is_not_exposed(self):
+        for published, words in (
+            (['127.0.0.2'], 'listening on loopback only'),
+            (['127.0.0.1', '::1'], 'listening on loopback only'),
+            (['127.0.0.2', '192.0.2.7'], 'reachable on other addresses'),
+            ([''], 'reachable on other addresses'),
+            (['::'], 'reachable on other addresses'),
+        ):
+            ports = {'5577/tcp': [{'HostIp': a, 'HostPort': '5600'} for a in published]}
+            check = health.Check.__new__(health.Check)
+            check.ui = SimpleNamespace(t=lambda zh, en: en)
+            check.target, check.env, check.rows = SimpleNamespace(kind='docker'), {}, []
+            check.info = {'NetworkSettings': {'Ports': ports}, 'HostConfig': {'NetworkMode': 'x'}}
+            check.state, check.summary = menu_state.installed(), None
+            check.network()
+            self.assertIn(words, self.find(check.rows, 'Backend port')[1], published)
 
     def test_unverified_addresses_are_not_called_verified(self):
         rows = self.rows(SUMMARY, menu_state.installed(real_ip='configured'))
@@ -357,10 +389,13 @@ class Tianai(unittest.TestCase):
             self.assertEqual(components.runtime_fault(destination), 'wrong-owner')
         with patch.object(Path, 'lstat', side_effect=PermissionError):
             self.assertEqual(components.runtime_fault(destination), 'permissions')
+        self.assertIsNone(components.runtime_fault(destination))
+        (self.runtime / 'jre.manifest.json').write_text('{"version": 1, "files": null}')
+        self.assertEqual(components.runtime_fault(destination), 'unrecorded')
         # Each has its own words and its own way out, in both languages; none
         # asks for a change of modes or owners by hand.
         texts = [text for pair in health.RUNTIME_FAULTS.values() for text in pair]
-        self.assertEqual(len(set(texts)), 8)
+        self.assertEqual(len(set(texts)), 10)
         for text in texts:
             self.assertNotRegex(text, 'chmod|chown')
 
@@ -449,17 +484,21 @@ TRUST = {
 
 
 class DetectAndVerify(unittest.TestCase):
-    def run_diagnosis(self, trust=TRUST, refused=(), failing=(), condition='current'):
+    def run_diagnosis(
+        self, trust=TRUST, refused=(), failing=(), condition='current', code='proxy-proof-failed', status=404,
+        past=lambda work: None,
+    ):  # fmt: skip
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
         self.record = Path(work.name)
+        past(self.record)
         helper = self.record / 'helper-dir' / 'helper'
         helper.parent.mkdir()
         target = SimpleNamespace(answers=lambda: 'loaded', kind='source')
 
         def proof(domain, listen=None):
             if domain in failing:
-                raise nginx_route.ProofFailed(domain, 'no proof')
+                raise nginx_route.ProofFailed(domain, 'no proof', code, status)
             return True
 
         changed = AssertionError('the diagnosis changed something')
@@ -511,6 +550,40 @@ class DetectAndVerify(unittest.TestCase):
         self.assertEqual(result['verified'], [])
         self.assertEqual(verification.state(TRUST, verification.load(self.record)), 'failed')
 
+    def test_a_domain_that_no_longer_leads_here_is_not_dropped_silently(self):
+        def past(work, *domains):
+            verification.save(work, TRUST, {'verified': domains, 'refused': []}, 'terminal')
+
+        rows, result = self.run_diagnosis(past=lambda work: past(work, 'a.example', 'b.example', 'c.example', 'd.example'))  # fmt: skip
+        # c.example has a site, which is named with its reason.
+        self.assertEqual(result['gone'], ['d.example'])
+        (level, text), = [(level, text) for _, level, text in rows if text.startswith('d.example')]  # fmt: skip
+        self.assertEqual(level, 'warn')
+        self.assertIn('no longer counted', text)
+        record = verification.load(self.record)
+        self.assertEqual(record['verified'], ['a.example', 'b.example'])
+        self.assertEqual(self.run_diagnosis()[1]['gone'], [])
+
+    def test_no_answer_is_neither_a_failure_nor_a_reason_to_repair(self):
+        silent = [(code, None) for code in verification.UNANSWERED]
+        for code, answer in (*silent, ('proxy-proof-failed', 502)):
+            rows, result = self.run_diagnosis(failing=['b.example'], code=code, status=answer)
+            self.assertEqual((result['verified'], result['unanswered']), (['a.example'], ['b.example']))  # fmt: skip
+            (level, text), = [(level, text) for _, level, text in rows if text.startswith('b.example: cannot')]  # fmt: skip
+            self.assertEqual(level, 'warn')
+            self.assertIn('no reason to repair again', text)
+            # What a repair would say of itself does not belong here.
+            self.assertNotIn('rolled back', text)
+            # Its reason is named, and nothing calls this a complete check.
+            self.assertIn('Nginx answers with HTTP 502' if answer else diagnosis.SILENT[code].split(' / ')[1], text)  # fmt: skip
+            record = verification.load(self.record)
+            self.assertEqual((record['refused'], record['unanswered']), ([], ['b.example']))
+            self.assertEqual(record['targets']['b.example']['port'], 443)
+            self.assertEqual(verification.state(TRUST, record), 'partial')
+            self.assertIsNone(verification.full(record))
+        rows, _ = self.run_diagnosis(failing=['b.example'])
+        self.assertIn('Repair Now from the Terminal writes it again', '\n'.join(t for _, _, t in rows))  # fmt: skip
+
     def test_without_trust_or_helper_nothing_is_verified(self):
         rows, result = self.run_diagnosis(trust={})
         self.assertIsNone(result)
@@ -538,6 +611,16 @@ class Verification(unittest.TestCase):
             self.assertEqual(verification.state(TRUST, None), 'configured')
             self.assertEqual(verification.state({'PLUS_LOGIN_IP_SOURCE': 'direct'}, None), 'direct')
 
+    @staticmethod
+    def looked(answers):
+        """ask() with fixed answers: (domain -> answer or (answer, why))."""
+
+        def look(domain, target, proved):
+            answer = answers[domain]
+            return answer if isinstance(answer, tuple) else (answer, None)
+
+        return look
+
     def record(self, folder, **more):
         result = {'verified': ['a.example', 'b.example'], 'refused': [], **more}
         result['targets'] = {'a.example': {'address': '127.0.0.1', 'port': 8443}}
@@ -560,31 +643,40 @@ class Verification(unittest.TestCase):
             ):
                 look = dict(zip(('a.example', 'b.example'), answers))
                 with self.subTest(answers=answers):
-                    found = verification.now(TRUST, proved, lambda d, target, look=look: look[d])
-                    self.assertEqual(found, (state, list(look.items())))
-                    shown = verification.report(TRUST, proved, lambda d, target, look=look: look[d])
-                    self.assertEqual(shown['domains'], [list(x) for x in look.items()])
                     left = [['c.example', 'nginx-route-unsupported']] if proved is partial else []
-                    self.assertEqual(shown['refused'], left)
+                    found = verification.now(TRUST, proved, self.looked(look))
+                    each = [(d, answer, None) for d, answer in look.items()]
+                    self.assertEqual(found, (state, each + [(d, 'left', code) for d, code in left]))
+                    shown = verification.report(TRUST, proved, self.looked(look))
+                    self.assertEqual(shown['domains'], [list(x) for x in look.items()])
+                    self.assertEqual((shown['state'], shown['refused']), ('in-force', left))
                     self.assertLessEqual(shown['checked'], time.time())
             # not asked at all when the record is not for the present trust
             nothing = AssertionError('asked')
             with patch.object(verification, 'ask', side_effect=nothing):
                 self.assertEqual(verification.now({}, record), ('not-configured', []))
-                self.assertIsNone(verification.report({}, record))
-                self.assertIsNone(verification.report(TRUST, None))
+                for trust, kept, standing in (
+                    ({}, record, 'off'),
+                    ({'PLUS_LOGIN_IP_SOURCE': 'direct'}, record, 'off'),
+                    ({**TRUST, 'PLUS_TRUSTED_PROXY_TOKEN': 'b' * 64}, record, 'changed'),
+                    (TRUST, None, 'unrecorded'),
+                    ({}, None, 'off'),
+                ):
+                    shown = verification.report(trust, kept)
+                    self.assertEqual((shown['state'], shown['domains']), (standing, []))
             after = sorted((p.name, p.stat().st_mtime_ns) for p in Path(work).iterdir())
             self.assertEqual(before, after, 'reading a state writes nothing')
 
-    def test_one_look_sends_one_forged_request_to_where_nginx_listens(self):
+    def test_one_look_asks_as_two_visitors_once_where_nginx_listens(self):
         sent = []
 
         def request(domain, target, path, source='127.0.0.2', headers=(), seconds=10):
             sent.append((domain, target['address'], target['port'], path, seconds))
+            asked.append(source)
             self.assertEqual(headers, nginx_route.FORGED)
             if isinstance(answer, Exception):
                 raise answer
-            return answer, True
+            return (answer if source == '127.0.0.2' else 404), True
 
         for answer, meaning in (
             (204, 'holds'), (404, 'lost'), (200, 'lost'), (302, 'lost'),
@@ -592,11 +684,184 @@ class Verification(unittest.TestCase):
             (nginx_route.ProofFailed('a.example', 'refused', 'proof-connect-failed'), 'unknown'),
             (FileNotFoundError('curl'), 'unknown'),
         ):  # fmt: skip
-            with self.subTest(answer=answer), patch.object(nginx_route, 'request', request):
-                target = {'address': '192.0.2.4', 'port': 8443}
-                self.assertEqual(verification.ask('a.example', target), meaning)
+            waits = AssertionError('a look does not wait')
+            with self.subTest(answer=answer), patch.object(nginx_route, 'request', request), patch.object(nginx_route.time, 'sleep', side_effect=waits):  # fmt: skip
+                asked, target = [], {'address': '192.0.2.4', 'port': 8443}
+                found, why = verification.ask('a.example', target)
+                self.assertEqual(found, meaning)
+                self.assertEqual(asked, ['127.0.0.2', '127.0.0.3'][: 2 if answer == 204 else 1])
+                if isinstance(answer, int) and meaning == 'unknown':
+                    self.assertEqual(why, f'http-{answer}')
         expected = ('a.example', '192.0.2.4', 8443, nginx_route.PROOF_PATH, verification.SECONDS)
         self.assertEqual(set(sent), {expected})
+
+    def test_half_a_proof_is_none_whatever_was_proved_before(self):
+        def request(domain, target, path, source='127.0.0.2', headers=(), seconds=10):
+            asked.append(source)
+            return answers[source], True
+
+        refused, lost = ('left', 'proxy-proof-failed'), ('lost', None)
+        for first, second, meaning, before in (
+            (204, 404, ('holds', None), ('holds', None)),
+            # The site sends the proof, but the same address for everybody.
+            (204, 204, refused, lost),
+            (404, 404, refused, lost),
+            (502, 404, ('unknown', 'http-502'), ('unknown', 'http-502')),
+            # The refusal that completes the proof was never seen.
+            *((204, code, *[('unknown', f'http-{code}')] * 2) for code in (429, 502, 503, 504)),
+        ):
+            answers = {'127.0.0.2': first, '127.0.0.3': second}
+            for proved, expected in ((False, meaning), (True, before)):
+                asked = []
+                with self.subTest(first=first, second=second, proved=proved), patch.object(nginx_route, 'request', request):  # fmt: skip
+                    self.assertEqual(verification.ask('b.example', {}, proved), expected)
+                    self.assertEqual(asked, ['127.0.0.2', '127.0.0.3'][: 2 if first == 204 else 1])
+        # A repair waits for a rate limit to pass before it judges.
+        answers = {'127.0.0.2': [204], '127.0.0.3': [429, 404]}
+        with patch.object(nginx_route, 'request', lambda d, t, p, source, **k: (answers[source].pop(0), True)), patch.object(nginx_route.time, 'sleep'):  # fmt: skip
+            self.assertTrue(nginx_route.proof_check('b.example'))
+
+    def test_every_domain_in_question_is_named_once_with_its_state(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            check = {
+                'verified': ['a.example'], 'unanswered': ['b.example'],
+                'refused': [('c.example', 'proxy-proof-failed'), ('d.example', 'nginx-route-unsupported')],
+            }  # fmt: skip
+            record = verification.save(folder, TRUST, check, 'check')
+            answers = {'a.example': 'holds', 'b.example': ('unknown', 'proof-timeout')}
+            present = ['a.example', 'b.example', 'c.example', 'e.example']
+            state, found = verification.now(TRUST, record, self.looked(answers), present)
+            self.assertEqual(state, 'unconfirmed')
+            self.assertEqual(found, [
+                ('a.example', 'holds', None), ('b.example', 'unknown', 'proof-timeout'),
+                ('c.example', 'left', 'proxy-proof-failed'), ('e.example', 'unchecked', None),
+            ])  # fmt: skip
+            shown = verification.report(TRUST, record, self.looked(answers), present)
+            self.assertEqual(shown['domains'], [['a.example', 'holds'], ['b.example', 'unknown', 'proof-timeout'], ['e.example', 'unchecked']])  # fmt: skip
+            self.assertEqual(shown['refused'], [['c.example', 'proxy-proof-failed']])
+            self.assertIs(shown['listed'], True)
+            # Nginx cannot be read: nothing is called new, or gone.
+            _, found = verification.now(TRUST, record, self.looked(answers))
+            self.assertEqual([d for d, *_ in found], ['a.example', 'b.example', 'c.example', 'd.example'])  # fmt: skip
+            # Its site was removed: the default server answers without the proof.
+            state, found = verification.now(TRUST, record, self.looked({**answers, 'a.example': 'lost'}), ['b.example'])  # fmt: skip
+            self.assertEqual(found, [('a.example', 'gone', None), ('b.example', 'unknown', 'proof-timeout')])  # fmt: skip
+            # Never called complete, whatever answers later.
+            state, _ = verification.now(TRUST, record, self.looked({**answers, 'b.example': 'holds'}), present)  # fmt: skip
+            self.assertEqual(state, 'partial')
+
+    def test_only_a_complete_verification_is_dated_as_one(self):
+        with tempfile.TemporaryDirectory() as work, patch.object(
+            verification.time, 'time'
+        ) as clock:
+            folder = Path(work)
+
+            def at(second, by='check', **result):
+                clock.return_value = second
+                record = verification.save(folder, TRUST, {'verified': [], 'refused': [], **result}, by)  # fmt: skip
+                self.assertEqual(verification.load(folder), record)
+                return verification.full(record)
+
+            first = {'at': 1000, 'domains': ['a.example']}
+            self.assertEqual(at(1000, 'console', verified=['a.example']), first)
+            # More domains, not all of them proved: the date stays that of the first.
+            self.assertEqual(at(2000, verified=['a.example'], unanswered=['b.example']), first)
+            self.assertEqual(at(3000, verified=['a.example'], refused=[('b.example', 'proxy-proof-failed')]), first)  # fmt: skip
+            self.assertEqual(at(4000, unanswered=['a.example', 'b.example']), first)
+            both = {'at': 5000, 'domains': ['a.example', 'b.example']}
+            self.assertEqual(at(5000, verified=['a.example', 'b.example']), both)
+            # Another trust: what was true before says nothing about it.
+            other = {**TRUST, 'PLUS_TRUSTED_PROXY_TOKEN': 'b' * 64}
+            record = verification.save(folder, other, {'verified': [], 'refused': [], 'unanswered': ['a.example']}, 'check')  # fmt: skip
+            self.assertIsNone(verification.full(record))
+            self.assertEqual(verification.state(other, record), 'unconfirmed')
+            # Put back on purpose, which nothing but the restore itself says.
+            clock.return_value = 6000
+            verification.restored(folder)
+            record = verification.load(folder)
+            shown = verification.report({}, record)
+            self.assertEqual((shown['state'], shown['at'], shown['full']), ('restored', 6000, None))
+            self.assertEqual(verification.state(TRUST, record), 'configured')
+            self.assertIsNone(verification.last_repair(record))
+
+    def test_records_of_earlier_releases_claim_no_more_than_they_knew(self):
+        old = {'version': 1, 'at': 5, 'trust': verification.digest(TRUST), 'targets': {}}
+        with tempfile.TemporaryDirectory() as work:
+            for record, full, state in (
+                ({'by': 'console', 'verified': ['a.example'], 'refused': []}, ['a.example'], 'verified'),
+                ({'by': 'check', 'verified': ['a.example'], 'refused': [], 'unanswered': ['b.example']}, None, 'partial'),
+                ({'by': 'console', 'verified': ['a.example'], 'refused': [['b.example', 'nginx-route-unsupported']]}, None, 'partial'),
+                # v0.16.0 noted a site without an answer as one that failed.
+                ({'by': 'check', 'verified': [], 'refused': [['a.example', 'proof-timeout']]}, None, 'unconfirmed'),
+                ({'by': 'check', 'verified': [], 'refused': [['a.example', 'proof-timeout'], ['b.example', 'proxy-proof-failed']]}, None, 'failed'),
+                # Not a record this program ever wrote.
+                ({'by': 'check', 'verified': [], 'refused': [7, ['x'], ['a.example', None]], 'full': 'yes'}, None, 'failed'),
+            ):  # fmt: skip
+                (Path(work) / verification.FILE).write_text(json.dumps({**old, **record}))
+                loaded = verification.load(Path(work))
+                found = verification.full(loaded)
+                self.assertEqual(found and found['domains'], full, record)
+                self.assertEqual(verification.state(TRUST, loaded), state, record)
+
+    def test_a_check_does_not_forget_what_was_proved(self):
+        with tempfile.TemporaryDirectory() as work, patch.object(
+            verification.time, 'time'
+        ) as clock:
+            folder = Path(work)
+            clock.return_value = 1000
+            self.record(folder)
+            clock.return_value = 2000
+            check = {
+                'verified': ['a.example'],
+                'refused': [('d.example', 'nginx-route-unsupported')],
+                'unanswered': ['b.example', 'c.example'],
+                'targets': {'a.example': {'port': 9}},
+            }
+            record = verification.save(folder, TRUST, check, 'check')
+            self.assertEqual(record['verified'], ['a.example', 'b.example'])
+            self.assertEqual(record['refused'], [['d.example', 'nginx-route-unsupported']])
+            self.assertEqual(record['unanswered'], ['c.example'])
+            self.assertEqual(record['targets'], {'a.example': {'port': 9}})
+            # Not everything was proved again: the date is that of the proof.
+            self.assertEqual(record['at'], 1000)
+            # A site that lost the proof is still one that had it.
+            check = {'verified': ['a.example'], 'refused': [('b.example', 'proxy-proof-failed')]}
+            record = verification.save(folder, TRUST, check, 'check')
+            found = verification.now(TRUST, record, self.looked({'a.example': 'holds', 'b.example': 'lost'}))  # fmt: skip
+            self.assertEqual(found, ('stale', [('a.example', 'holds', None), ('b.example', 'lost', None)]))  # fmt: skip
+            # Everything proved again: today's date. Another trust: nothing kept.
+            check = {'verified': ['a.example', 'b.example'], 'refused': []}
+            self.assertEqual(verification.save(folder, TRUST, check, 'check')['at'], 2000)
+            check = {'verified': [], 'refused': [], 'unanswered': ['b.example']}
+            other = {**TRUST, 'PLUS_TRUSTED_PROXY_TOKEN': 'b' * 64}
+            self.assertEqual(verification.save(folder, other, check, 'check')['verified'], [])
+
+    def test_the_last_repair_is_a_fact_of_its_own(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder, good = Path(work), {'verified': ['a.example'], 'refused': []}
+            self.assertIsNone(verification.last_repair(verification.load(folder)))
+            # A first repair that failed and was undone leaves no proof behind.
+            verification.failed(folder, 'console', 'nginx-test-failed')
+            record = verification.load(folder)
+            self.assertEqual(verification.state({}, record), 'not-configured')
+            self.assertEqual(verification.state(TRUST, record), 'configured')
+            self.assertEqual(verification.current(record), [])
+            self.assertEqual(verification.report(TRUST, record)['state'], 'unrecorded')
+            self.assertEqual(verification.last_repair(record)['result'], 'failed')
+            verification.save(folder, TRUST, good, 'console')
+            self.assertEqual(verification.last_repair(verification.load(folder))['by'], 'console')
+            # A check is not a repair, and a failed one takes no proof back.
+            verification.save(folder, TRUST, good, 'check')
+            self.assertEqual(verification.last_repair(verification.load(folder))['by'], 'console')
+            verification.failed(folder, 'terminal', 'proxy-proof-failed')
+            record = verification.load(folder)
+            self.assertEqual(verification.state(TRUST, record), 'verified')
+            self.assertEqual(verification.last_repair(record)['code'], 'proxy-proof-failed')
+            # Records of earlier releases.
+            old = {'version': 1, 'at': 5, 'by': 'terminal', 'verified': ['a.example'], 'refused': [['b.example', 'x']]}  # fmt: skip
+            self.assertEqual(verification.last_repair(old), {'at': 5, 'by': 'terminal', 'result': 'partial'})  # fmt: skip
+            self.assertIsNone(verification.last_repair({**old, 'by': 'check'}))
 
     def surfaces(self, answers, trust=TRUST):
         """What the menu says, and what the console is told, of one record."""
@@ -607,51 +872,53 @@ class Verification(unittest.TestCase):
             self.record(Path(work))
             before = sorted((p.name, p.stat().st_mtime_ns) for p in Path(work).iterdir())
             for obj, name, value in (
-                (verification, 'ask', lambda domain, target: answers[domain]),
+                (verification, 'ask', self.looked(answers)),
                 (backups, 'proxy_trust', lambda target: trust),
                 (diagnosis, 'record_dir', lambda target: Path(work)),
             ):
                 stack.enter_context(patch.object(obj, name, value))
-            state, at, found = status.real_ip(SimpleNamespace(kind='source'))
+            found = status.real_ip(SimpleNamespace(kind='source'))
+            last = found['last_repair']
+            self.assertEqual((last['by'], last['result']), ('terminal', 'completed'))
             proof = agent.proof_details(Path(work), trust)['proof']
             after = sorted((p.name, p.stat().st_mtime_ns) for p in Path(work).iterdir())
             self.assertEqual(before, after, 'reading a state writes nothing')
-        values = {'version': 'x', 'extension': 'loaded'}
-        values.update(real_ip=state, verified_at=at, real_ip_domains=found)
+        values = {'version': 'x', 'extension': 'loaded', **found}
         text, warned = {}, {}
         for lang in ('zh', 'en'):
             ui = tui.UI(io.StringIO(), lang, False)
             text[lang] = status.real_ip_text(ui, values)
             warned[lang] = ' '.join(status.warnings(ui, values))
-        return state, text, warned, proof
+        return found['real_ip'], text, warned, proof
 
     def test_every_surface_says_the_same_after_a_panel_wrote_the_site_again(self):
         state, text, warned, proof = self.surfaces({'a.example': 'holds', 'b.example': 'lost'})
         self.assertEqual(state, 'stale')
-        self.assertIn('已失效', text['zh'])
+        self.assertIn('1 个已验证，1 个已失效', text['zh'])
         self.assertIn('b.example', text['en'])
         # the good site is not hidden by the lost one
-        self.assertIn('a.example: still verified', text['en'])
+        self.assertIn('a.example: holds now', text['en'])
         self.assertNotIn('a.example', warned['en'])
         self.assertIn('立即修复', warned['zh'])
         self.assertIn('Repair Now', warned['en'])
         self.assertEqual(proof['domains'], [['a.example', 'holds'], ['b.example', 'lost']])
-        state, text, warned, proof = self.surfaces({'a.example': 'holds', 'b.example': 'unknown'})
+        silent = ('unknown', 'proof-timeout')
+        state, text, warned, proof = self.surfaces({'a.example': 'holds', 'b.example': silent})
         self.assertEqual(state, 'unconfirmed')
-        self.assertIn('Check that Nginx runs', warned['en'])
+        self.assertIn('check that the site and Nginx can be reached', warned['en'])
         self.assertIn('no reason to repair again', warned['en'])
-        self.assertIn('b.example: does not answer; a.example: still verified', text['en'])
-        state, text, warned, proof = self.surfaces({'a.example': 'lost', 'b.example': 'unknown'})
+        self.assertIn('1 verified, 1 not confirmed (b.example: it does not answer in time; a.example: holds now; last complete check', text['en'])  # fmt: skip
+        state, text, warned, proof = self.surfaces({'a.example': 'lost', 'b.example': silent})
         self.assertEqual(state, 'stale')
-        self.assertIn('a.example：不再发送私有证明；b.example：没有应答', text['zh'])
+        self.assertIn('a.example：不再发送私有证明；b.example：它没有在规定时间内应答', text['zh'])
         self.assertIn('The Nginx site of a.example changed', warned['en'])
-        self.assertIn('b.example does not answer over HTTPS', warned['en'])
+        self.assertIn('b.example cannot be confirmed now', warned['en'])
         state, text, warned, proof = self.surfaces({'a.example': 'holds', 'b.example': 'holds'})
         self.assertEqual((state, warned['en']), ('verified', ''))
         self.assertIn('last complete check', text['en'])
         # restored since: the record is not for the present trust
         state, text, warned, proof = self.surfaces({}, trust={})
-        self.assertEqual((state, proof), ('not-configured', None))
+        self.assertEqual((state, proof['state']), ('not-configured', 'off'))
 
 
 class TerminalRepair(unittest.TestCase):

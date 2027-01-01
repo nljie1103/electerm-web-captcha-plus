@@ -8,6 +8,8 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseArgs, parseEnv } from 'node:util'
+import { cloudTypes, credentialFields } from '../captcha/configuration.js'
+import { isDue } from '../settings/captcha-change.js'
 import { securityFields } from '../settings/schema.js'
 import { inspectSecurityStore } from '../settings/store.js'
 
@@ -34,13 +36,14 @@ const on = name => ['1', 'true'].includes(String(text(name)))
 
 // A provider is configured when every credential it needs is set. Which
 // hostnames it allows is optional and never printed.
-const providers = {}
-for (const [name, field] of Object.entries(securityFields)) {
-  if (!field.provider || field.default !== undefined || name.endsWith('_HOSTNAME')) continue
-  const seen = providers[field.provider] ||= { set: 0, fields: 0 }
-  seen.fields++
-  if (String(effective[name] ?? '').trim()) seen.set++
-}
+const providers = Object.fromEntries([...cloudTypes].map((name) => {
+  const fields = credentialFields(name)
+  const set = fields.filter(field => String(effective[field] ?? '').trim()).length
+  return [name, set === 0 ? 'none' : set === fields.length ? 'configured' : 'incomplete']
+}))
+// A temporary change from the host terminal (settings/captcha-change.js): an
+// earlier release would never end it.
+const change = store.change?.state === 'active' && store.change.expiresAt ? { providers: store.change.providers, expiresAt: store.change.expiresAt, due: isDue(store.change) } : null
 const last = events => store.audit.find(e => events.includes(e.event)) || null
 const login = last(['login-success'])
 console.log(JSON.stringify({
@@ -49,7 +52,8 @@ console.log(JSON.stringify({
   revision: store.revision,
   hasPrevious: store.hasPrevious,
   captcha: { types: list(effective.CAPTCHA_TYPE), saved: store.value.CAPTCHA_TYPE !== undefined },
-  providers: Object.fromEntries(Object.entries(providers).map(([name, p]) => [name, p.set === 0 ? 'none' : p.set === p.fields ? 'configured' : 'incomplete'])),
+  providers,
+  temporaryCaptchaChange: change,
   failover: on('CAPTCHA_FAILOVER'),
   monitor: on('CAPTCHA_HEALTH_MONITOR'),
   tianai: { external: !!String(effective.TIANAI_URL || '').trim(), sleep: on('TIANAI_IDLE_SLEEP'), idleMinutes: Number(text('TIANAI_IDLE_MINUTES')) || null },

@@ -139,7 +139,7 @@ class InstallerIntegration(Home):
     def test_success_message_and_result_line(self):
         report.reset()
         with patch.dict(os.environ, {'CAPTCHA_PLUS_LANG': 'en', 'PATH': str(self.bin)}):
-            install.install_command(self.record('a'))
+            install.install_command(self.record('a'), first=True)
             text = report.render()
         self.assertIn('Electerm Web CAPTCHA Plus installed successfully.', text)
         self.assertIn('Open the management menu at any time: electerm-captcha', text)
@@ -147,7 +147,7 @@ class InstallerIntegration(Home):
         self.assertNotIn('not on PATH', text)
         report.reset()
         with patch.dict(os.environ, {'CAPTCHA_PLUS_LANG': 'zh', 'PATH': '/usr/bin'}):
-            install.install_command(self.record('b'))
+            install.install_command(self.record('b'), first=True)
             text = report.render()
         self.assertIn('Electerm Web CAPTCHA Plus 安装成功。', text)
         self.assertIn('随时打开管理菜单：electerm-captcha', text)
@@ -202,13 +202,13 @@ class FakeTarget:
         return Path('/nonexistent')
 
 
+def entry(path):
+    return manage_cli.inventory.Entry('docker', Path(path), None, 'electerm-web', True)
+
+
 class Commands(Home):
     def cli(self, *argv, items=None, tty=False, stdin=''):
-        items = (
-            items
-            if items is not None
-            else [('docker', Path('/srv/a.yaml'), None, 'electerm-web', True)]
-        )
+        items = items if items is not None else [entry('/srv/a.yaml')]
         runs = []
         out = io.StringIO()
         target = FakeTarget('/srv/a.yaml')
@@ -219,7 +219,8 @@ class Commands(Home):
             return True
 
         stack = contextlib.ExitStack()
-        stack.enter_context(patch.object(manage_cli, 'deployments', lambda: items))
+        stack.enter_context(patch.object(manage_cli.inventory, 'listed', lambda: (items, [])))
+        stack.enter_context(patch.object(manage_cli.inventory, 'installed', lambda entry: True))
         stack.enter_context(patch.object(manage_cli, 'target_of', lambda item: target))
         stack.enter_context(patch.object(tui.Menu, 'run', fake_run))
         stack.enter_context(patch.object(sys, 'stdout', out))
@@ -363,10 +364,7 @@ class Commands(Home):
         self.assertEqual((code, runs), (2, []))
 
     def test_several_deployments_need_a_choice_for_changes(self):
-        items = [
-            ('docker', Path('/srv/a.yaml'), None, 'electerm-web', True),
-            ('docker', Path('/srv/b.yaml'), None, 'electerm-web', True),
-        ]
+        items = [entry('/srv/a.yaml'), entry('/srv/b.yaml')]
         code, text, runs = self.cli('repair', '--lang', 'en', items=items)
         self.assertEqual((code, runs), (1, []))
         self.assertIn('--deployment', text)

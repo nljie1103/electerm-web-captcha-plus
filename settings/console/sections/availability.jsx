@@ -15,7 +15,7 @@ const stateNames = {
   UNAVAILABLE: ['Unavailable', '不可用'],
   RECOVERING: ['Recovering', '恢复中'],
   CONFIG_ERROR: ['Configuration error', '配置错误'],
-  RESTRICTED: ['Not supported in this environment', '此环境不支持']
+  RESTRICTED: ['Not supported in this deployment directory', '当前部署目录不支持']
 }
 const runtimeNames = {
   running: ['Running', '运行中'],
@@ -24,7 +24,7 @@ const runtimeNames = {
   stopping: ['Stopping', '停止中'],
   error: ['Error', '错误'],
   disabled: ['Disabled', '未启用'],
-  restricted: ['Not supported here', '此环境不支持']
+  restricted: ['Not supported here', '当前部署目录不支持']
 }
 const supportColors = { supported: 'green', pending: 'processing', restricted: 'default', unknown: 'default' }
 const providerNames = {
@@ -43,7 +43,7 @@ const stopReasons = {
   restart: ['recovery restart', '恢复重启'],
   disabled: ['Tianai not selected', '未选用天爱'],
   shutdown: ['extension stopped', '扩展停止'],
-  environment: ['not supported in this environment', '此环境不支持']
+  environment: ['not supported in this deployment directory', '当前部署目录不支持']
 }
 const advanced = [
   ['CAPTCHA_HEALTH_INTERVAL_SECONDS', 'Check interval (seconds)', '检测间隔（秒）'],
@@ -115,6 +115,9 @@ export default function AvailabilitySection() {
   const monitor = flag('CAPTCHA_HEALTH_MONITOR')
   const runtime = health?.tianai || (data.tianaiService?.mode === 'embedded' ? data.tianaiService : null)
   const embedded = data.tianaiService?.mode === 'embedded'
+  // Where the panel resets the directory there is no service to set up: its
+  // idle time and its history would describe something that is not there.
+  const unsupported = runtime?.support?.state === 'protected_environment'
   const idle = idleChoices.includes(policy.TIANAI_IDLE_MINUTES) ? policy.TIANAI_IDLE_MINUTES : (policy.TIANAI_IDLE_MINUTES || '15')
   const rows = Object.entries(health?.providers || {}).map(([id, s]) => ({ key: id, id, ...s }))
   return (
@@ -126,37 +129,41 @@ export default function AvailabilitySection() {
             {runtime?.state && <Tag color={runtime.state === 'running' ? 'green' : runtime.state === 'error' ? 'red' : runtime.state === 'sleeping' ? 'blue' : 'default'}>{t(...(runtimeNames[runtime.state] || [runtime.state, runtime.state]))}</Tag>}
           </div>
           {runtime?.support && runtime.support.state !== 'supported' && <SupportNotice support={runtime.support} readOnly={runtime.java?.readOnly} t={t} />}
-          <p className="plus-security-muted">{t('The built-in Tianai service is a Java process started by the extension. With idle sleep on, it stops after the chosen idle time and starts again when a login page needs it; the first CAPTCHA then takes a few seconds.', '内置天爱服务是由扩展启动的 Java 进程。开启空闲休眠后，空闲达到设定时间会自动停止，登录页需要时再自动启动，首次加载验证码需要几秒钟。')}</p>
-          <Space wrap>
-            <Switch aria-label={t('Idle sleep', '空闲休眠')} checked={flag('TIANAI_IDLE_SLEEP')} disabled={busy} onChange={v => update('TIANAI_IDLE_SLEEP', v ? '1' : '0')} />
-            <span>{t('Idle sleep', '空闲休眠')}</span>
-            <Select
-              aria-label={t('Idle time before sleep', '休眠前的空闲时间')}
-              disabled={busy || !flag('TIANAI_IDLE_SLEEP')}
-              style={{ minWidth: 150 }}
-              value={idle}
-              onChange={v => update('TIANAI_IDLE_MINUTES', v)}
-              options={[...new Set([...idleChoices, idle])].map(v => ({ value: v, label: t(v + ' minutes', v + ' 分钟') }))}
-            />
-          </Space>
-          {!flag('TIANAI_IDLE_SLEEP') && <p className="plus-security-muted">{t('Sleep off: the service stays running and is restarted automatically if it exits.', '休眠关闭：服务常驻运行，异常退出后自动重启。')}</p>}
-          {runtime && (
-            <dl className="plus-runtime-status">
-              {runtime.support && <><dt>{t('Support', '支持情况')}</dt><dd><Tag color={supportColors[runtime.support.state] || 'red'}>{t(...(supportNames[runtime.support.state] || supportNames.unavailable))}</Tag></dd></>}
-              <dt>{t('Last activity', '最近活动')}</dt><dd>{when(runtime.lastActivity, lang)}</dd>
-              <dt>{t('Last start', '最近启动')}</dt><dd>{when(runtime.lastStart, lang)}</dd>
-              <dt>{t('Last ready', '最近就绪')}</dt><dd>{when(runtime.lastReady, lang)}</dd>
-              <dt>{t('Last error', '最近错误')}</dt><dd>{runtime.lastError ? t(...reasonText(runtime.lastError.code)) + ' · ' + when(runtime.lastError.at, lang) : '—'}</dd>
-              <dt>{t('Java', 'Java')}</dt><dd>{runtime.runtime?.version ? 'Java ' + runtime.runtime.version + ' · ' + t(...(javaSources[runtime.runtime.source] || [runtime.runtime.source, runtime.runtime.source])) + ' · ' + runtime.runtime.arch : runtime.java?.code ? t(...reasonText(runtime.java.code)) + (runtime.java.source ? ' (' + t(...(javaSources[runtime.java.source] || [runtime.java.source, runtime.java.source])) + ')' : '') : '—'}</dd>
-              {runtime.runtime?.bundled ? <><dt>{t('Bundled Java', '内置 Java')}</dt><dd>{t(...reasonText(runtime.runtime.bundled))}</dd></> : null}
-              <dt>{t('Last CAPTCHA generated', '最近生成验证码')}</dt><dd>{when(runtime.lastGenerated, lang)}</dd>
-              <dt>{t('Last stop', '最近停止')}</dt><dd>{runtime.lastStop ? t(...(stopReasons[runtime.lastStop.reason] || [runtime.lastStop.reason, runtime.lastStop.reason])) + ' · ' + when(runtime.lastStop.at, lang) : '—'}</dd>
-              <dt>{t('Recovery attempts', '恢复尝试')}</dt><dd>{runtime.recoveries?.attempts ? runtime.recoveries.attempts + (runtime.recoveries.last ? ' · ' + (runtime.recoveries.last.ok ? t('last succeeded', '最近一次成功') : t('last failed', '最近一次失败') + t(' (', '（') + t(...reasonText(runtime.recoveries.last.code)) + t(')', '）')) + ' · ' + when(runtime.recoveries.last.at, lang) : '') : '0'}</dd>
-              <dt>{t('Outstanding challenges', '未完成的验证')}</dt><dd>{runtime.outstanding ?? 0}</dd>
-              {runtime.memoryKb ? <><dt>{t('Memory', '内存')}</dt><dd>{Math.round(runtime.memoryKb / 1024) + ' MiB'}</dd></> : null}
-            </dl>
+          {!unsupported && (
+            <>
+              <p className="plus-security-muted">{t('The built-in Tianai service is a Java process started by the extension. With idle sleep on, it stops after the chosen idle time and starts again when a login page needs it; the first CAPTCHA then takes a few seconds.', '内置天爱服务是由扩展启动的 Java 进程。开启空闲休眠后，空闲达到设定时间会自动停止，登录页需要时再自动启动，首次加载验证码需要几秒钟。')}</p>
+              <Space wrap>
+                <Switch aria-label={t('Idle sleep', '空闲休眠')} checked={flag('TIANAI_IDLE_SLEEP')} disabled={busy} onChange={v => update('TIANAI_IDLE_SLEEP', v ? '1' : '0')} />
+                <span>{t('Idle sleep', '空闲休眠')}</span>
+                <Select
+                  aria-label={t('Idle time before sleep', '休眠前的空闲时间')}
+                  disabled={busy || !flag('TIANAI_IDLE_SLEEP')}
+                  style={{ minWidth: 150 }}
+                  value={idle}
+                  onChange={v => update('TIANAI_IDLE_MINUTES', v)}
+                  options={[...new Set([...idleChoices, idle])].map(v => ({ value: v, label: t(v + ' minutes', v + ' 分钟') }))}
+                />
+              </Space>
+              {!flag('TIANAI_IDLE_SLEEP') && <p className="plus-security-muted">{t('Sleep off: the service stays running and is restarted automatically if it exits.', '休眠关闭：服务常驻运行，异常退出后自动重启。')}</p>}
+              {runtime && (
+                <dl className="plus-runtime-status">
+                  {runtime.support && <><dt>{t('Support', '支持情况')}</dt><dd><Tag color={supportColors[runtime.support.state] || 'red'}>{t(...(supportNames[runtime.support.state] || supportNames.unavailable))}</Tag></dd></>}
+                  <dt>{t('Last activity', '最近活动')}</dt><dd>{when(runtime.lastActivity, lang)}</dd>
+                  <dt>{t('Last start', '最近启动')}</dt><dd>{when(runtime.lastStart, lang)}</dd>
+                  <dt>{t('Last ready', '最近就绪')}</dt><dd>{when(runtime.lastReady, lang)}</dd>
+                  <dt>{t('Last error', '最近错误')}</dt><dd>{runtime.lastError ? t(...reasonText(runtime.lastError.code)) + ' · ' + when(runtime.lastError.at, lang) : '—'}</dd>
+                  <dt>{t('Java', 'Java')}</dt><dd>{runtime.runtime?.version ? 'Java ' + runtime.runtime.version + ' · ' + t(...(javaSources[runtime.runtime.source] || [runtime.runtime.source, runtime.runtime.source])) + ' · ' + runtime.runtime.arch : runtime.java?.code ? t(...reasonText(runtime.java.code)) + (runtime.java.source ? ' (' + t(...(javaSources[runtime.java.source] || [runtime.java.source, runtime.java.source])) + ')' : '') : '—'}</dd>
+                  {runtime.runtime?.bundled ? <><dt>{t('Bundled Java', '内置 Java')}</dt><dd>{t(...reasonText(runtime.runtime.bundled))}</dd></> : null}
+                  <dt>{t('Last CAPTCHA generated', '最近生成验证码')}</dt><dd>{when(runtime.lastGenerated, lang)}</dd>
+                  <dt>{t('Last stop', '最近停止')}</dt><dd>{runtime.lastStop ? t(...(stopReasons[runtime.lastStop.reason] || [runtime.lastStop.reason, runtime.lastStop.reason])) + ' · ' + when(runtime.lastStop.at, lang) : '—'}</dd>
+                  <dt>{t('Recovery attempts', '恢复尝试')}</dt><dd>{runtime.recoveries?.attempts ? runtime.recoveries.attempts + (runtime.recoveries.last ? ' · ' + (runtime.recoveries.last.ok ? t('last succeeded', '最近一次成功') : t('last failed', '最近一次失败') + t(' (', '（') + t(...reasonText(runtime.recoveries.last.code)) + t(')', '）')) + ' · ' + when(runtime.recoveries.last.at, lang) : '') : '0'}</dd>
+                  <dt>{t('Outstanding challenges', '未完成的验证')}</dt><dd>{runtime.outstanding ?? 0}</dd>
+                  {runtime.memoryKb ? <><dt>{t('Memory', '内存')}</dt><dd>{Math.round(runtime.memoryKb / 1024) + ' MiB'}</dd></> : null}
+                </dl>
+              )}
+            </>
           )}
-          {!selectedProviders.includes('tianai') && <p className="plus-security-muted">{t('Tianai is not selected for login, so the service is not started.', '登录未选用天爱，服务不会启动。')}</p>}
+          {!unsupported && !selectedProviders.includes('tianai') && <p className="plus-security-muted">{t('Tianai is not selected for login, so the service is not started.', '登录未选用天爱，服务不会启动。')}</p>}
         </section>
       )}
       <section className="plus-security-section" hidden={!visible}>

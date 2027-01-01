@@ -32,6 +32,7 @@ SECTIONS = (
     ('unavailable', '不可用 / Not available'),
 )
 CHANGES = ('install', 'upgrade', 'grant', 'migrate', 'remove', 'restart')
+CANCELLED = '已取消，未做任何更改 / Cancelled; nothing was changed.'
 PROMPT = (
     '执行以上全部操作？输入 y 确认，其他任意输入取消。\n'
     'Apply everything above? Type y to continue; anything else cancels. (y/N): '
@@ -47,6 +48,9 @@ class Plan:
         self.title = title
         self.lines = {key: [] for key, _ in SECTIONS}
         self.items = {}
+        # Whether the deployment is still the one the plan was made for
+        # (overview.describe); asked again right after the confirmation.
+        self.still = None
 
     def note(self, section, text):
         self.lines[section].append(text)
@@ -138,7 +142,7 @@ def accept(plan, assume_yes=False, tty=None, word=None):
         _accepted = plan
         return True
     if tty is not None:
-        with progress.waiting():
+        with progress.waiting(tty):
             answer = ask(tty, tty, text, word)
     elif os.environ.get('CAPTCHA_PLUS_NONINTERACTIVE') == '1' or (opened := terminal()) is None:
         print(
@@ -150,12 +154,21 @@ def accept(plan, assume_yes=False, tty=None, word=None):
         return False
     else:
         reader, writer = opened
-        with reader, writer, progress.waiting():
+        with reader, writer, progress.waiting(writer):
             answer = ask(reader, writer, text, word)
     given = answer.strip()
     if given != word if word else given.lower() not in ('y', 'yes'):
-        print(lang.pick('已取消，未做任何更改 / Cancelled; nothing was changed.'))
+        print(lang.pick(CANCELLED))
         return False
+    # The question may have been open for hours.
+    if plan.still is not None and not plan.still():
+        raise PlanChanged(
+            lang.t(
+                '此部署在显示计划之后已发生变化（被移动、重建、更新或移除），已停止，未做任何更改；请重新运行。',
+                'This deployment changed after the plan was shown (moved, recreated, updated or removed); stopped, '
+                'nothing was changed. Run this again.',
+            )
+        )
     _accepted = plan
     return True
 

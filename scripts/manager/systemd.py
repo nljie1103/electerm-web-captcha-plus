@@ -1,6 +1,7 @@
 """Control and probe the systemd unit of a source host."""
 
 import http.client
+import ipaddress
 import json
 import os
 import re
@@ -9,7 +10,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import common, lang, progress
+from . import common, lang, listeners, progress
 
 
 def sudo_listing_allows(listing, command):
@@ -194,12 +195,17 @@ def slow_stop(unit, destination):
     return limit if values.get('ActiveState') == 'active' and limit and limit >= 15 else None
 
 
-def source_probe_config(host, unit):
-    # Read only public listener coordinates. Do not expose credentials or use
-    # externally supplied URLs for the local startup probe.
+def source_listen(host, unit):
+    """(address, port, base path) the host is configured to listen on: from its
+    running process, else from its .env. '' for the address: every interface,
+    which is what the host does without HOST. Reads only these coordinates."""
     code = """const fs=require('node:fs'),u=require('node:util');const p=process.argv[1];const e=fs.existsSync(p)?u.parseEnv(fs.readFileSync(p,'utf8')):{};console.log(JSON.stringify({PORT:e.PORT,BASE_PATH:e.BASE_PATH,HOST:e.HOST}));"""
     env = json.loads(common.run('node', '-e', code, host / '.env', capture=True))
-    pid = common.run('systemctl', 'show', unit, '-p', 'MainPID', '--value', capture=True).strip()
+    pid = (
+        common.run('systemctl', 'show', unit, '-p', 'MainPID', '--value', capture=True).strip()
+        if unit
+        else ''
+    )
     if pid.isdecimal() and int(pid) > 0:
         try:
             for item in (Path('/proc') / pid / 'environ').read_bytes().split(b'\0'):
@@ -215,8 +221,27 @@ def source_probe_config(host, unit):
         not base or re.fullmatch(r'[A-Za-z0-9._~/-]+', base),
         'Unsupported BASE_PATH for local health probe',
     )
-    address = '::1' if env.get('HOST') in ('::', '::1') else '127.0.0.1'
-    return address, port, '/' + base if base else ''
+    return env.get('HOST') or '', port, '/' + base if base else ''
+
+
+def source_probe_config(host, unit):
+    """The same for a request from this host. Never an externally supplied URL
+    or name: a wildcard and anything that is no address mean the loopback."""
+    address, port, base = source_listen(host, unit)
+    return probe_address(address, port), port, base
+
+
+def probe_address(host, port):
+    """The address a request from this host uses for a service with HOST=host."""
+    try:
+        found = ipaddress.ip_address(host)
+        return ('::1' if found.version == 6 else '127.0.0.1') if found.is_unspecified else str(found)  # fmt: skip
+    except ValueError:
+        pass
+    # localhost is 127.0.0.1 or ::1, whichever the service got.
+    here = [a for a in listeners.accepted(host) if host and ipaddress.ip_address(a).is_loopback]
+    seen = {s.address for s in listeners.sockets(port) or ()}
+    return next((a for a in here if a in seen), '127.0.0.1')
 
 
 def check_source_http(unit, config, extension=True):

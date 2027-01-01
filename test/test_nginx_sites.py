@@ -34,6 +34,10 @@ def site(names, location='/', listen='443 ssl', target='http://127.0.0.1:5577'):
     )
 
 
+def at_5577(host, port):
+    return (host, port) in (('127.0.0.1', 5577), ('localhost', 5577))
+
+
 # What an administrator can meet, and the reason he must be given.
 CASES = {
     'http-only': site('a.example', listen='80'),
@@ -175,16 +179,20 @@ class View(unittest.TestCase):
             calls.append(args)
             return subprocess.CompletedProcess(args, 1, '', 'sudo: a password is required')
 
+        # Under nginx.service, and an Nginx somebody else started (a panel, a
+        # container, by hand), whose links in /proc only root can read.
+        master = {'title': proxy_config.MASTER_TITLE + b'nginx', 'root': True, 'ppid': 1}
         with patch.object(nginx_sites.os, 'geteuid', lambda: 1000), patch.object(
             nginx_sites.subprocess, 'run', run
-        ), patch.object(nginx_route, 'nginx_master', lambda: (os.getpid(), 'unit')), patch.object(
-            nginx_sites, 'binary', lambda: (None, False)
-        ):
-            self.assertIsNone(nginx_sites.sites(5577))
-        self.assertTrue(calls)
-        for args in calls:
-            if args[0] == 'sudo':
-                self.assertEqual(args[:3], ['sudo', '-n', '--'])
+        ), patch.object(nginx_sites, 'binary', lambda: (None, False)):
+            with patch.object(nginx_route, 'nginx_master', lambda ask: (os.getpid(), 'unit')):
+                self.assertIsNone(nginx_sites.sites(at_5577))
+            under = len(calls)
+            with patch.object(proxy_config, 'process', lambda pid, proc=None: master):
+                self.assertIsNone(nginx_sites.sites(at_5577))
+        asked = [args[:3] for args in calls if args[0] == 'sudo']
+        self.assertTrue(under and any('ns/mnt' in args[-1] for args in calls[under:]))
+        self.assertEqual({tuple(args) for args in asked}, {('sudo', '-n', '--')})
 
     def test_a_readable_configuration_needs_no_sudo(self):
         conf = self.root / 'etc/nginx'
@@ -192,6 +200,9 @@ class View(unittest.TestCase):
         (conf / 'nginx.conf').write_text('http { include sites/*; }\n')
         (conf / 'sites/a').write_text(site('a.example') + site('b.example'))
         (conf / 'sites/b').write_text(CASES['http-only'].replace('a.example', 'c.example'))
+        # Whatever the umask of whoever runs this.
+        for path in (self.root, *self.root.rglob('*')):
+            path.chmod(0o755 if path.is_dir() else 0o644)
         binary = self.executable(
             'usr/sbin/nginx',
             f'echo "configure arguments: --prefix={self.root} --conf-path={conf}/nginx.conf" >&2',
@@ -208,7 +219,7 @@ class View(unittest.TestCase):
         ), patch.object(proxy_config, 'trusted_path'), patch.object(
             proxy_config, 'trusted_directory'
         ), patch.object(proxy_config, 'TRUSTED_UID', os.getuid()):
-            found = nginx_sites.sites(5577)
+            found = nginx_sites.sites(at_5577)
             self.assertEqual(found['names'], ['a.example', 'b.example'])
             self.assertEqual([m['names'] for m in found['others']], [['c.example']])
             # A file of the tree this user may not read: unknown, not less.
@@ -220,7 +231,7 @@ class View(unittest.TestCase):
                 return real(name)
 
             with patch.object(proxy_config, 'read_trusted', denied):
-                self.assertIsNone(nginx_sites.sites(5577))
+                self.assertIsNone(nginx_sites.sites(at_5577))
 
     def test_the_deployments_own_files_name_its_domains(self):
         host, settings = self.root / 'web', self.root / 'data/captcha-plus'

@@ -14,6 +14,8 @@ const messages = {
   'widget-no-answer': ['验证组件没有返回有效结果，请重新验证。', 'The verification widget gave no usable answer. Verify again.'],
   // GeeTest's own servers gave no challenge; which of the two, it does not say.
   'geetest-offline': ['极验没有提供验证：可能暂时无法访问，也可能拒绝了本站的验证 ID。请重试；若仍出现，请联系管理员。', 'GeeTest offers no challenge: it cannot be reached, or it refuses this site\'s CAPTCHA ID. Retry; if it stays, contact the administrator.'],
+  // Tencent documents this as "the call to show() timed out" and names no cause.
+  'tencent-1002': ['腾讯验证码没有在规定时间内显示（1002）。请重试，每次重试都会重新获取验证；若反复出现，请稍后再试或联系管理员。', 'Tencent\'s CAPTCHA was not shown in time (1002). Retry: every retry gets a new one. If it keeps happening, try again later or contact the administrator.'],
   // Tencent's documentation names several causes for this one code.
   'tencent-1006': ['腾讯验证码未能取得验证配置（1006）：可能是网络或服务暂时异常，也可能是本站的验证码设置有误。请重试；若仍出现，请联系管理员。', 'Tencent could not load this CAPTCHA\'s configuration (1006). It may be a temporary network or service problem, or a setting of this site. Retry; if it stays, contact the administrator.'],
   // The server asked and got no answer: not a wrong or rejected answer.

@@ -48,6 +48,7 @@ REASONS = {
     'before-rollback': '回滚前 / Before a rollback',
     'before-restore': '恢复前 / Before a restore',
     'before-captcha-recovery': '更换登录验证码前 / Before the sign-in CAPTCHA was replaced',
+    'before-captcha-change': '更改登录验证码前 / Before a change of the sign-in CAPTCHAs',
     'before-update': '在线更新前（仅安全设置） / Before an online update (security settings only)',
     'retired': '旧版本留下的扩展副本（不含安全设置） / Extension copy kept by an earlier release (no security settings)',
 }
@@ -277,6 +278,19 @@ def unavailable(target):
     except OSError:
         return 'Private security database and key required'
     return None
+
+
+def look(target):
+    """What inspect-settings.js says about the settings as they are now, from a
+    private copy that is deleted again: also when the service does not run."""
+    problem = unavailable(target)
+    common.require(not problem, problem)
+    settings = target.settings_dir()
+    if not (settings / 'settings.sqlite').exists():
+        return {'present': False}
+    with tempfile.TemporaryDirectory(prefix='.look-', dir=ensure_store(target)) as work:
+        snapshot_settings(settings, Path(work) / 'settings')
+        return check_pair(target, Path(work) / 'settings')
 
 
 def create(target, reason, copy_extension):

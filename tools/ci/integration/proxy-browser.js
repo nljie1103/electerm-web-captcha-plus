@@ -16,7 +16,12 @@
 // vendor-* actions (vendor-browser.js) are the exception and say so. Only the
 // animated 3D logo is left out, for which Electerm shows its picture instead:
 // drawn without a graphics card, it makes every click wait for seconds.
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+//
+// Every answer carries what the browser saw, with the seconds since its start:
+// pages opened, page and console errors, requests without an answer or with an
+// error status, and changes of this machine's network. Paths only: no query,
+// no header, no content.
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { requireTool } from '../../../test/tools.js'
@@ -213,9 +218,51 @@ const actions = {
       const now = r.expect === 'lost' ? 'Now: 1 verified, 1 no longer in force' : 'Now: 1 verified, 1 not confirmed'
       must(await card.locator('[data-repair-result=warning]').count() === 1 && text.includes(now), 'the present state is not told: ' + text)
       must(text.includes(r.domain + ': verified over HTTPS on this host'), 'the good domain is not named: ' + text)
-      must(text.includes(r.other + (r.expect === 'lost' ? ': the site was changed after the repair' : ': cannot be confirmed now; it gave no answer')), 'the other domain is not named: ' + text)
+      must(text.includes(r.other + (r.expect === 'lost' ? ': the site was changed after the repair' : ': cannot be confirmed now, Nginx answers with HTTP 502')), 'the other domain is not named: ' + text)
+      must(/Last complete verification: \d[^,]*, [\d:]+(?!, then only)/.test(text), 'the last complete verification is not dated: ' + text)
       must(r.expect === 'lost' || text.includes('no reason to repair again'), 'no word on what to do: ' + text)
       return ['the console reports: ' + text]
+    }
+    // r.other is new beside two good ones: without an answer, or answering
+    // without the proof. Either way there is no all-clear.
+    if (r.expect === 'newcomer' || r.expect === 'without') {
+      const text = await shown(/^Proxy repair completed \(/)
+      const [now, why] = r.expect === 'newcomer'
+        ? ['Now: 2 verified, 1 not confirmed', ': cannot be confirmed now, no TLS connection to it can be made']
+        : ['Now: 2 verified, 1 not repaired', ': the site answers without the private proof. Repair it.']
+      must(await card.locator('[data-repair-result=warning]').count() === 1 && text.includes(now), 'the present state is not told: ' + text)
+      must(text.includes(r.other + why), 'the new domain is not named: ' + text)
+      must(text.includes(', then only for ' + r.domain + ', '), 'the last complete verification is not told with its domains: ' + text)
+      must(!text.includes('verified on every domain'), 'an all-clear: ' + text)
+      return ['the console reports: ' + text]
+    }
+    // Of r.other the first of the proof's two visitors still gets it, and the
+    // second one an error of Nginx. In both languages, on the same page.
+    if (r.expect === 'half-none') {
+      const text = await shown(/^Proxy repair completed \(/)
+      must(text.includes('Now: 2 not confirmed (checked ') && !text.includes('verified over HTTPS'), 'the present state is not told: ' + text)
+      must([r.domain, r.other].every(name => text.includes(name + ': cannot be confirmed now, Nginx answers with HTTP 504')), 'a domain is not named: ' + text)
+      must(await card.locator('[data-repair-result=warning]').count() === 1 && text.includes('no reason to repair again'), 'an all-clear, or a repair is asked for: ' + text)
+      return ['the console reports: ' + text]
+    }
+    if (r.expect.startsWith('half-')) {
+      const code = r.expect.slice('half-'.length)
+      const result = card.locator('[data-repair-result=warning]')
+      const text = await shown(/^Proxy repair completed \(/)
+      must(text.includes('Now: 1 verified, 1 not confirmed (checked '), 'the present state is not told: ' + text)
+      must(text.includes(r.domain + ': verified over HTTPS on this host'), 'the good domain is not named: ' + text)
+      must(text.includes(r.other + ': cannot be confirmed now, Nginx answers with HTTP ' + code), 'the other domain is not named: ' + text)
+      must(/Last complete verification: \d[^,]*, [\d:]+(?!, then only)/.test(text), 'the last complete verification is not dated: ' + text)
+      must(text.includes('no reason to repair again') && !text.includes('verified on every domain'), 'an all-clear, or a repair is asked for: ' + text)
+      must(await result.count() === 1, 'not shown as a warning')
+      await page.getByRole('button', { name: 'Switch to Chinese', exact: true }).click()
+      const chinese = page.locator('.console-limit-card [data-repair-result=warning]')
+      await chinese.getByText(/^当前：1 个已验证，1 个无法确认（检查时间：/).waitFor({ timeout: 20000 })
+      const zh = (await chinese.innerText()).replace(/\s+/g, ' ')
+      must(zh.includes(r.domain + '：已在宿主上经 HTTPS 验证') && zh.includes(r.other + '：当前无法确认，Nginx 返回 HTTP ' + code), 'the domains are not named: ' + zh)
+      must(/上次完整验证：\d/.test(zh) && !zh.includes('当时只包括'), 'the last complete verification is not dated: ' + zh)
+      must(zh.includes('没有应答本身不代表需要重新修复') && !zh.includes('全部域名已验证'), 'an all-clear, or a repair is asked for: ' + zh)
+      return ['the console reports: ' + text, 'and in Chinese: ' + zh]
     }
     // Without any permission no service of the host reports on past work: only
     // what holds for this connection is on show.
@@ -248,6 +295,63 @@ const actions = {
   }
 }
 
+// The interfaces and addresses of this machine, as the browser sees them.
+function network() {
+  const read = (file) => {
+    try {
+      return readFileSync(file, 'utf8')
+    } catch {
+      return ''
+    }
+  }
+  return [readdirSync('/sys/class/net').sort().join(' '), read('/proc/net/if_inet6'), read('/proc/net/route')].join('\n')
+}
+// A container that starts or stops on this machine changes them, and Chromium
+// then drops every request under way (ERR_NETWORK_CHANGED): the page stays
+// blank. No visitor's browser runs on the server. So a visit begins when they
+// have been the same for three seconds, and never while they keep changing.
+async function settled() {
+  let last = network()
+  let since = Date.now()
+  const start = since
+  while (Date.now() - since < 3000) {
+    await sleep(100)
+    const now = network()
+    if (now !== last) {
+      last = now
+      since = Date.now()
+    }
+    if (Date.now() - start > 60000) return null
+  }
+  return (since - start) / 1000
+}
+
+function watch(page, origin) {
+  const start = Date.now()
+  const seen = []
+  const note = (kind, text) => {
+    if (seen.length < 200) seen.push(((Date.now() - start) / 1000).toFixed(1) + ' s  ' + kind + '  ' + String(text).split('\n')[0].slice(0, 200))
+  }
+  const place = (url) => {
+    const at = new URL(url)
+    return (at.origin === origin ? '' : at.host) + at.pathname
+  }
+  let interfaces = network()
+  const timer = setInterval(() => {
+    const now = network()
+    if (now !== interfaces) note('network', 'the interfaces of this machine changed: ' + now.split('\n')[0])
+    interfaces = now
+  }, 100)
+  page.on('close', () => clearInterval(timer))
+  page.on('framenavigated', frame => frame === page.mainFrame() && note('page', place(frame.url())))
+  page.on('pageerror', e => note('page error', e.message))
+  page.on('crash', () => note('page error', 'the page crashed'))
+  page.on('console', message => message.type() === 'error' && note('console error', message.text().replace(/\?[^ ]*/g, '')))
+  page.on('requestfailed', req => note('request failed', req.method() + ' ' + place(req.url()) + ' ' + (req.failure()?.errorText || '')))
+  page.on('response', res => res.status() >= 400 && note('status ' + res.status(), res.request().method() + ' ' + place(res.url())))
+  return { seen, note }
+}
+
 while (existsSync(shared)) {
   if (!existsSync(request)) {
     await sleep(200)
@@ -256,21 +360,27 @@ while (existsSync(shared)) {
   const r = JSON.parse(readFileSync(request, 'utf8'))
   rmSync(request)
   r.origin = 'https://' + r.domain
+  const quiet = await settled()
   const browser = await chromium.launch({
     channel: process.env.PLAYWRIGHT_CHANNEL,
     executablePath: process.env.CHROMIUM_PATH,
-    args: ['--no-proxy-server', `--host-resolver-rules=MAP ${r.domain} ${r.address}`]
+    args: ['--no-proxy-server', '--host-resolver-rules=' + [r.domain, ...r.other.split(',')].filter(Boolean).map(name => `MAP ${name} ${r.address}`).join(', ')]
   })
   let result
   // The certificate is from a throwaway authority; Nginx and TLS are real.
   const context = await browser.newContext({ locale: 'en-US', ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } })
   await context.route(/\/login-logo-3d-[^/]*\.js/, route => route.abort())
   const page = await context.newPage()
+  const { seen, note } = watch(page, r.origin)
+  note('network', quiet === null ? 'keeps changing' : 'the same for 3 s before the visit' + (quiet ? '; it still changed ' + quiet.toFixed(1) + ' s after the visit was asked for' : ''))
   try {
+    must(quiet !== null, 'the network of this machine does not stop changing')
     result = { ok: true, done: await actions[r.action](page, r, { signIn, openConsole }) }
   } catch (e) {
     result = { ok: false, error: String(e.message).split('\n').slice(0, 6).join('\n'), page: (await page.locator('body').innerText().catch(() => '')).slice(0, 600) }
   }
+  note(result.ok ? 'done' : 'failed', r.action)
+  result.seen = seen
   await browser.close()
   writeFileSync(answer + '.new', JSON.stringify(result), { mode: 0o644 })
   renameSync(answer + '.new', answer)

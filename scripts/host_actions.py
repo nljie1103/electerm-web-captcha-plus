@@ -27,6 +27,7 @@ from manager import (
     host_env,
     lang,
     messages,
+    overview,
     persistence,
     preflight,
     removal,
@@ -35,6 +36,7 @@ from manager import (
     results,
     status,
     systemd,
+    tianai_runtime,
 )
 from manager.target import Target
 
@@ -77,6 +79,7 @@ def describe_target(plan, target):
     if target.service:
         text += ' · ' + target.service
     plan.note('detected', text + (f' · CAPTCHA Plus v{version}' if version else ''))
+    return overview.describe(plan, target)
 
 
 def installed(target):
@@ -154,9 +157,9 @@ def run_authorize_update(args):
 
 def record_permissions(target, names):
     """What an operation left as it was, looked up now."""
-    plain = results.Plain()
+    plain = overview.Plain()
     now = status.permissions(target)
-    real, _, _ = status.real_ip(target)
+    real = status.real_ip(target)['real_ip']
     rows = {
         'core': ('CAPTCHA Plus 核心扩展 / CAPTCHA Plus core extension', ''),
         'update': (UPDATE, status.shown(plain, now['update'])),
@@ -293,7 +296,10 @@ def run_authorize_repair(args):
         tuple(map(int, installed(target).split('.'))) >= (0, 6, 6),
         'Upgrade the installed extension to v0.6.6 or later first',
     )
-    plan = consent.Plan('授权计划：网页 Nginx 修复 / Execution plan: authorize web IP repair')
+    plan = consent.Plan(
+        '授权计划：仅授权在网页中修复 Nginx / '
+        'Execution plan: only authorize the Nginx repair in the web console'
+    )
     describe_target(plan, target)
     now = provision_updater.source_worker(target.path, target.unit) or {'update': False}
     settings = target.settings_dir()
@@ -309,10 +315,10 @@ def run_authorize_repair(args):
     terminal_setup.describe(repair, plan)
     plan.note(
         'preserve',
-        'Nginx 站点配置：仅授权不会修改；在线更新授权保持'
+        'Nginx 站点配置：本次只授权，不修改也不重载 Nginx；在线更新授权保持'
         + ('已授权' if now['update'] else '未授权')
-        + ' / the Nginx site configuration: the permission alone changes nothing; online update stays '
-        + ('granted' if now['update'] else 'not granted'),
+        + ' / the Nginx site configuration: this only gives the permission and neither changes nor reloads '
+        'Nginx; online update stays ' + ('granted' if now['update'] else 'not granted'),
     )
     if not consent.accept(plan, args.yes):
         return False
@@ -325,13 +331,13 @@ def run_authorize_repair(args):
         # The service must not keep a capability that was not granted.
         provision_updater.set_capabilities(args, now['update'], bool(now.get('repair')))
         raise
-    report.record(
-        'done',
-        REPAIR,
-        ', '.join(repair.get('domains') or [str(repair.get('domain'))])
-        + lang.t(' · 直到撤销前有效', ' · valid until it is revoked'),
+    access.granted(
+        repair.get('domains') or [repair.get('domain')],
+        access.until_revoked(),
+        provision_updater.repair_seen(settings),
     )
-    record_permissions(target, ('update', 'nginx'))
+    record_permissions(target, ('update',))
+    results.after_grant(target)
     return True
 
 
@@ -473,7 +479,7 @@ def run_verify_proxy(args):
     report.stage('requirements')
     target = located(args) if args.mode == 'docker' or args.stopped else standalone_target(args)
     installed(target)
-    plain = results.Plain()
+    plain = overview.Plain()
     now = status.permissions(target)
     permission = (
         {'valid': 'ok', 'unauthorized': 'info'}.get(now['repair'], 'warn'),
@@ -497,6 +503,22 @@ def run_verify_proxy(args):
         if level == 'error':
             report.record('failed', name, text)
     if result:
+        for domain in result['unanswered']:
+            report.record(
+                'unknown',
+                lang.t('真实访客 IP：', 'Real client IP: ') + domain,
+                lang.pick(diagnosis.silent_text(result['silent'].get(domain)))
+                + lang.t('，当前无法确认', '; cannot be confirmed now'),
+            )
+        for domain in result['gone']:
+            report.record(
+                'skipped',
+                lang.t('真实访客 IP：', 'Real client IP: ') + domain,
+                lang.t(
+                    '已没有指向本部署的站点，不再计入',
+                    'no site leads to this deployment any more; not counted',
+                ),
+            )
         for domain in result['verified']:
             report.record(
                 'done',
@@ -515,6 +537,40 @@ def run_verify_proxy(args):
 # Tianai -------------------------------------------------------------------------
 
 
+def run_install_tianai(args):
+    """The runtime alone. Where it is not supported this is refused before a
+    plan is made: there is nothing to agree to and nothing that could be done."""
+    report.stage('requirements')
+    target = located(args)
+    installed(target)
+    components.require_supported(target.destination)
+    plan = consent.Plan(
+        '执行计划：安装或修复天爱运行时 / Execution plan: install or repair the Tianai runtime'
+    )
+    describe_target(plan, target)
+    facts = tianai_runtime.plan_repair(target, plan)
+    if not consent.accept(plan, args.yes):
+        return False
+    if facts is None:
+        report.record(
+            'kept',
+            deploy.TIANAI,
+            '文件完整，无需修复，未做任何更改 / its files are intact; no repair needed, nothing was changed',
+        )
+        return True
+    before = results.snapshot(target)
+    with results.watched(target, before):
+        tianai_runtime.repair(target, facts)
+        report.stage('answers')
+        common.require(
+            before['answers'] == 'unreachable'
+            or results.settled(target, before['answers'], 10) == before['answers'],
+            'The service did not start with CAPTCHA Plus',
+        )
+    record_permissions(target, ('core',))
+    return True
+
+
 def run_remove_tianai(args):
     report.stage('requirements')
     target = located(args)
@@ -527,7 +583,7 @@ def run_remove_tianai(args):
     before = results.snapshot(target)
     with results.watched(target, before):
         components.remove_runtime(target)
-        report.stage('verify')
+        report.stage('answers')
         common.require(
             before['answers'] == 'unreachable'
             or results.settled(target, before['answers'], 10) == before['answers'],
@@ -994,7 +1050,7 @@ def run_create(args, tty=None):
         'new-docker', {'target': str(target), 'port': port}, 'install', f'CAPTCHA Plus {version}'
     )
     preflight.describe_scope(plan, args, None, OFFICIAL_TAG)
-    preflight.describe_tianai(plan, 'install' if args.tianai else 'none', target / 'x')
+    preflight.describe_tianai(plan, target / 'x', args.tianai)
     command.describe(plan)
     dep = docker_host.Deployment(config, service, project)
     permissions = (
@@ -1034,7 +1090,7 @@ def run_create(args, tty=None):
     if consent.planned(command.PLAN_KEY):
         import install
 
-        install.install_command(record)
+        install.install_command(record, first=True)
     report.stage('authorization')
     permissions.apply()
     report.fact(

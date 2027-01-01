@@ -74,7 +74,8 @@ class ProvisionTests(unittest.TestCase):
             (previous / '.runtime/jre/bin/java').write_text('java')
             (previous / '.runtime/jre/bin/java').chmod(0o755)
             (previous / '.runtime/jre.manifest.json').write_text(
-                '{"files": {"bin/java": {"size": 4, "sha256": "x", "exec": true}}}'
+                '{"version": 1, "files": {"bin/java": {"size": 4, "sha256": "%s", "exec": true}}}'
+                % ('0' * 64)
             )
 
             def fake_run(*args, cwd=None, **kwargs):
@@ -129,7 +130,7 @@ class ProvisionTests(unittest.TestCase):
             self.assertEqual(tianai, [])
             outcome, name, reason = report._entries[-1]
             self.assertEqual((outcome, name), ('skipped', deploy.TIANAI))
-            self.assertIn('Tianai is not supported there', reason)
+            self.assertIn('not supported in this deployment directory; it is skipped', reason)
             self.assertTrue((result / '.runtime/tianai-enabled').is_file())
 
     def test_missing_updater_permissions_do_not_fail_extension_install(self):

@@ -31,11 +31,14 @@ export function repairToAnnounce(agent, seen, now = Date.now()) {
  * then: 'completed', 'partial' (some domains left as they were), 'failed',
  *   'stuck' (and undoing it was not completed), or 'resolved': failed,
  *   but the sites were verified later, for example by a repair in the terminal.
- * now: 'verified', 'lost' (some site no longer carries the proof),
- *   'unconfirmed' (nothing lost, but some site gave no answer, or the host
- *   reports nothing), 'undone' (the original configuration was restored
- *   since), or null: it failed, and no earlier repair is in force either.
- * domains: [{ domain, state: 'holds'|'unknown'|'lost'|'left', code }].
+ * now: 'verified': every domain in question carries the proof; 'partial': some
+ *   do not, although their site answers; 'lost': some site no longer does;
+ *   'unconfirmed': nothing lost, but of some domain nothing is known. Without
+ *   a verification that counts: 'restored' (the original configuration was put
+ *   back), 'off' (no proxy is trusted any more, and nobody noted why),
+ *   'changed' (the trust is another one now), 'unrecorded'; or null: the
+ *   repair failed, and no earlier one is in force either.
+ * domains: [{ domain, state: 'holds'|'unknown'|'lost'|'left'|'gone'|'unchecked', why, code }].
  * silent: the host's task service does not run, so nobody looked.
  */
 export function repairState(agent) {
@@ -43,18 +46,22 @@ export function repairState(agent) {
   const left = proof?.refused ?? agent.notRepaired ?? []
   const looked = proof?.domains ?? []
   const domains = [
-    ...looked.map(({ domain, answer }) => ({ domain, state: answer })),
+    ...looked.map(({ domain, answer, why }) => ({ domain, state: answer, ...(why ? { why } : {}) })),
     ...left.filter(item => !looked.some(({ domain }) => domain === item.domain)).map(({ domain, code }) => ({ domain, state: 'left', code }))
   ]
   const failed = agent.state === 'failed'
-  const has = state => looked.some(({ answer }) => answer === state)
+  const standing = proof?.state ?? 'in-force'
+  const has = (...states) => domains.some(({ state }) => states.includes(state))
+  const unknown = proof === undefined || !domains.length || has('unknown', 'gone', 'unchecked')
+  // Verified since: all of them, which an earlier release cannot tell apart.
+  const since = proof?.full === undefined ? proof?.at : proof.full?.at
   return {
     then: failed
-      ? (unfinished.includes(agent.errorCode) ? 'stuck' : proof && agent.finishedAt && proof.at > agent.finishedAt ? 'resolved' : 'failed')
+      ? (unfinished.includes(agent.errorCode) ? 'stuck' : standing === 'in-force' && agent.finishedAt && since > agent.finishedAt ? 'resolved' : 'failed')
       : agent.notRepaired?.length ? 'partial' : 'completed',
-    now: proof === null
-      ? (failed ? null : 'undone')
-      : has('lost') ? 'lost' : looked.length && !has('unknown') ? 'verified' : failed && !looked.length ? null : 'unconfirmed',
+    now: standing !== 'in-force' || (failed && !looked.length)
+      ? (failed ? null : standing === 'in-force' ? 'unconfirmed' : standing)
+      : has('lost') ? 'lost' : unknown ? 'unconfirmed' : has('left') ? 'partial' : 'verified',
     domains,
     silent: agent.available === false
   }

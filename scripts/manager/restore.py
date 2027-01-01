@@ -28,6 +28,7 @@ from . import (
     docker_host,
     docker_install,
     lang,
+    login_captcha,
     messages,
     persistence,
     preflight,
@@ -97,6 +98,7 @@ def verify(target, entry):
         + lang.pick(backups.INTEGRITY[state]),
     )
     settings = backups.settings_folder(entry)
+    summary = None
     if settings is not None:
         # Always proved anew: the key beside the database must decrypt it.
         with tempfile.TemporaryDirectory(
@@ -104,10 +106,22 @@ def verify(target, entry):
         ) as work:
             copy = Path(work) / 'settings'
             backups.snapshot_settings(settings, copy)
+            summary = backups.check_pair(target, copy)
             common.require(
-                backups.check_pair(target, copy).get('paired'),
+                summary.get('paired'),
                 'The security database and the key of this backup do not belong together',
             )
+    version = entry['extension'].get('version')
+    if version and login_captcha.predates('v' + version):
+        login_captcha.keep_enforced(
+            None,
+            'v' + version,
+            lambda: (
+                summary.get('temporaryCaptchaChange')
+                if summary
+                else login_captcha.temporary(target)
+            ),
+        )
     return state
 
 

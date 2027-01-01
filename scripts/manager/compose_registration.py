@@ -341,6 +341,14 @@ def status(path, home):
     return 'edited', None
 
 
+def owner(path):
+    """The service whose registration the Compose file holds, or None."""
+    lines = _read(path).splitlines()
+    span = _span(lines)
+    found = re.search(r'/\.captcha-plus-([A-Za-z0-9_-]+)/extension"', '\n'.join(lines[span[0] : span[1]])) if span else None  # fmt: skip
+    return found.group(1) if found else None
+
+
 def _config(path, project):
     cmd = standalone.command(path, project)
     return json.loads(common.run(*cmd, 'config', '--format', 'json', capture=True))

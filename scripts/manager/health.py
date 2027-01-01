@@ -12,6 +12,7 @@ one active test (the proxy, end to end) is Detect and Verify's.
 """
 
 import contextlib
+import ipaddress
 import os
 import subprocess
 import time
@@ -22,6 +23,7 @@ from . import (
     docker_host,
     limits_status,
     nginx_sites,
+    overview,
     persistence,
     signature,
     status,
@@ -60,7 +62,7 @@ PROBES = {
     'RECOVERING': ('warn', '正在从故障恢复', 'recovering from an outage'),
     'UNAVAILABLE': ('error', '平台不可用', 'provider unavailable'),
     'CONFIG_ERROR': ('error', '配置被平台拒绝', 'configuration refused by the provider'),
-    'RESTRICTED': ('error', '此部署位置不支持', 'not supported in this location'),
+    'RESTRICTED': ('error', '当前部署目录不支持', 'not supported in this deployment directory'),
 }
 COMMERCIAL = ('tencent', 'geetest', 'turnstile', 'hcaptcha', 'recaptcha')
 
@@ -70,6 +72,11 @@ RUNTIME_FAULTS = {
     None: (
         '文件缺失或被修改，请执行“安装或修复”',
         'files missing or changed; use Install or Repair',
+    ),
+    'unrecorded': (
+        'Java 的完整性记录缺失或损坏，无法核对其文件；请执行“安装或修复”，它只会用已验证的安装包重建 Java 运行时',
+        'the integrity record of the Java files is missing or damaged, so they cannot be checked; use Install or '
+        'Repair: it builds only the Java runtime again from the verified archive',
     ),
     'wrong-owner': (
         '属于其他用户，服务无法使用；请执行“安装或修复”，它会用已验证的安装包重建运行时，不改动其他文件的所有者',
@@ -278,6 +285,18 @@ class Check:
         s, state, target = 'components', self.state, self.target
         if state['tianai'] == 'not-installed':
             self.add(s, 'info', '天爱运行时：未安装', 'Tianai runtime: not installed')
+        elif state['tianai'] in components.UNUSABLE:
+            self.unusable_runtime(s)
+        elif state['tianai'] == 'extension-damaged':
+            # The Java runtime is not judged: another one would not help.
+            fault = components.service_fault(target.destination) or 'service-changed'
+            what, remedy = components.service_text(fault)
+            self.add(
+                s,
+                'error',
+                what[0] + '。' + remedy[0],
+                what[1][:1].upper() + what[1][1:] + '. ' + remedy[1],
+            )
         else:
             whole = components.runtime_state(target.destination, deep=True) == 'installed'
             fault = None if whole else components.runtime_fault(target.destination)
@@ -325,6 +344,27 @@ class Check:
             'Console repair permission: ' + self.shown(state['repair'])[1],
         )
 
+    def unusable_runtime(self, section):
+        """The private runtime where the deployment's directory rules it out:
+        information, not a fault, and no repair is suggested. (A sign-in that
+        requires it all the same is judged with the CAPTCHAs.)"""
+        record = components.place(self.target.destination)
+        fact, reason = components.unsupported_text(record)
+        level = 'info' if self.state['tianai'] == 'unsupported' else 'warn'
+        self.add(
+            section,
+            level,
+            '天爱运行时：' + fact[0] + reason[0],
+            'Tianai runtime: ' + fact[1] + ' ' + reason[1],
+        )
+        if components.runtime_files(self.target.destination):
+            self.add(
+                section,
+                'info',
+                '天爱运行时：磁盘上有未使用的运行时文件，不影响使用',
+                'Tianai runtime: unused runtime files are on the disk; they do no harm',
+            )
+
     # Network ----------------------------------------------------------------
 
     def nginx(self, s):
@@ -352,7 +392,7 @@ class Check:
         }[found['state']]
         self.add(s, level, zh.rstrip(), en.rstrip())
         state = self.state
-        if found['state'] == 'running' and state.get('domains') is None:
+        if found['state'] == 'running' and state.get('nginx') == 'unreadable':
             recorded = state.get('recorded_domains')
             self.add(
                 s,
@@ -378,9 +418,14 @@ class Check:
         if target.kind == 'docker' and self.info:
             ports = ((self.info.get('NetworkSettings') or {}).get('Ports') or {}).values()
             hosts = {b.get('HostIp') or '0.0.0.0' for bindings in ports for b in bindings or []}
-            exposed = bool(hosts - {'127.0.0.1', '::1'})
-        elif target.kind == 'source' and env:
-            exposed = (env.get('HOST') or '127.0.0.1') not in ('127.0.0.1', '::1', 'localhost')
+            exposed = any(not ipaddress.ip_address(h).is_loopback for h in hosts)
+        own = (
+            target.kind == 'source'
+            or (self.info or {}).get('HostConfig', {}).get('NetworkMode') == 'host'
+        )
+        if own:
+            # On this host itself: where it listens, or without HOST every interface.
+            exposed = overview.exposed(self.state['backend'])
         if exposed is None:
             self.add(s, 'warn', '后端端口：无法确认', 'Backend port: could not be determined')
         else:
@@ -427,22 +472,8 @@ class Check:
                 'Forwarding headers: all ignored, so none can be forged'
                 + (' (direct mode)' if source == 'direct' else ''),
             )
-        state, at = self.state['real_ip'], self.state['verified_at']
-        zh, en = self.shown(state)
-        when = status.when(at)
-        each_zh, each_en = status.by_domain(self.state)
-        remedy = {
-            'configured': ('；可用“检测与验证”验证', '; use Detect and Verify'),
-            'partial': (f'；{each_zh}', f'; {each_en}'),
-            'stale': (
-                f'；{each_zh}。站点配置已被改动，请执行“立即修复”',
-                f'; {each_en}. A site was changed: use Repair Now',
-            ),
-            'unconfirmed': (
-                f'；{each_zh}。请检查 Nginx 后使用“检测与验证”；这不代表需要重新修复',
-                f'; {each_en}. Check Nginx, then use Detect and Verify; this is no reason to repair again',
-            ),
-        }.get(state, ('', ''))
+        state = self.state['real_ip']
+        text = [status.real_ip_text(overview.Plain(name), self.state) for name in ('zh', 'en')]
         self.add(
             s,
             {
@@ -452,15 +483,15 @@ class Check:
                 'direct': 'ok',
                 'not-configured': 'info',
             }.get(state, 'warn'),
-            '真实访客 IP：'
-            + zh
-            + (f'（上次完整验证：{when}，在本机经 HTTPS）' if at else '')
-            + remedy[0],
-            'Real client IP: '
-            + en
-            + (f' (last complete check: {when}, over HTTPS on this host)' if at else '')
-            + remedy[1],
+            '真实访客 IP：' + text[0],
+            'Real client IP: ' + text[1],
         )
+        advice = status.advice(self.state)
+        if state == 'configured' and not advice:
+            advice = [('check', '可用“检测与验证”验证。', 'Use Detect and Verify.')]
+        for kind, zh, en in advice:
+            more = status.IN_TERMINAL if kind == 'repair' else ('', '')
+            self.add(s, 'error' if kind == 'repair' else 'warn', zh + more[0], en + more[1])
         if self.summary and self.summary.get('whitelist'):
             trusted = state in ('verified', 'partial', 'direct')
             self.add(
@@ -491,6 +522,17 @@ class Check:
                 'warn',
                 '警告：没有配置必需的登录验证码，登录只需要账户密码。请在安全控制台中选择并测试一种验证方式',
                 'WARNING: no required sign-in CAPTCHA is configured; sign-in needs only the account password. Choose and test one in the security console',
+            )
+        change = summary.get('temporaryCaptchaChange')
+        if change:
+            until = status.when(change['expiresAt'] / 1000)
+            off = [PROVIDERS[p] for p in change['providers'] if p in PROVIDERS]
+            self.add(
+                s,
+                'warn',
+                f'临时更改：{"、".join(p[0] for p in off)} 已停用，{until} 自动恢复；提前恢复：electerm-captcha --restore-captcha',
+                f'Temporary change: {", ".join(p[1] for p in off)} switched off until {until}, then on again by itself; '
+                'earlier: electerm-captcha --restore-captcha',
             )
         login = summary.get('login')
         for name, label in PROVIDERS.items():
@@ -585,13 +627,24 @@ class Check:
         if external:
             zh.append('外部服务')
             en.append('external service')
+        elif name == 'tianai' and self.state['tianai'] in components.UNUSABLE:
+            # A real risk, unlike the skipped component itself.
+            level = 'error'
+            zh.append(
+                '但当前部署目录无法运行内置天爱，登录可能无法完成；请改用其他验证码（安全控制台，或 recover-captcha）'
+            )
+            en.append(
+                'but the built-in Tianai cannot run in this deployment directory, so sign-in may not be possible; '
+                'choose another CAPTCHA (security console, or recover-captcha)'
+            )
         elif name == 'tianai' and self.state['tianai'] in ('running', 'sleeping'):
             zh.append(self.shown(self.state['tianai'])[0])
             en.append(self.shown(self.state['tianai'])[1].lower())
         elif name == 'tianai':
             level = 'error'
-            zh.append('运行时' + self.shown(self.state['tianai'])[0])
-            en.append('runtime ' + self.shown(self.state['tianai'])[1].lower())
+            own = self.state['tianai'] == 'extension-damaged'
+            zh.append(('' if own else '运行时') + self.shown(self.state['tianai'])[0])
+            en.append(('' if own else 'runtime ') + self.shown(self.state['tianai'])[1].lower())
         probe = ((self.live or {}).get('providers') or {}).get(name) or {}
         found = PROBES.get(probe.get('state'))
         if found:

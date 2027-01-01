@@ -29,6 +29,14 @@ export const eventLabels = {
   'captcha-disabled': ['Every CAPTCHA switched off', '已关闭全部验证码'],
   'captcha-provider-removed': ['A required CAPTCHA removed', '已移除一项必需验证码'],
   'captcha-host-recovery': ['Sign-in CAPTCHA replaced in the host terminal', '已在宿主终端更换登录验证码'],
+  // v0.16.1: one provider switched in the host terminal (settings/captcha-change.js).
+  'captcha-host-enabled': ['CAPTCHA switched on in the host terminal', '已在宿主终端启用验证码'],
+  'captcha-host-disabled': ['CAPTCHA switched off in the host terminal', '已在宿主终端停用验证码'],
+  'captcha-host-temporary': ['CAPTCHA switched off for a limited time in the host terminal', '已在宿主终端临时停用验证码'],
+  'captcha-host-restored': ['Host terminal: CAPTCHAs as before the change', '已在宿主终端恢复更改前的验证码'],
+  'captcha-host-undone': ['Host terminal: a CAPTCHA change did not work and was undone', '宿主终端的验证码更改未生效，已撤销'],
+  'captcha-temporary-expired': ['The temporary CAPTCHA change ended', '临时验证码更改已到期恢复'],
+  'captcha-temporary-partial': ['A provider without its credentials was not switched on again', '有平台因凭据已移除而未恢复'],
   // Sign-in.
   'login-success': ['Signed in', '登录成功'],
   'login-whitelist-success': ['Signed in from a whitelisted address', '白名单地址登录成功'],

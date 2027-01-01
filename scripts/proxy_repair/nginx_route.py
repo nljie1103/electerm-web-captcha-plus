@@ -8,7 +8,7 @@ from pathlib import Path
 import proxy_config
 from manager import common, lang, messages
 
-from . import near_misses, repair_plan, root_helper, site_files
+from . import near_misses, repair_plan, root_helper, site_files, verification
 
 # Chinese wording of proxy_config's refusals (the English is the exception text).
 REFUSALS = {
@@ -143,8 +143,10 @@ def route(files, domain, port):
         raise
 
 
-def nginx_master():
+def nginx_master(ask=True):
     """(pid, how) of the running Nginx master, as the root helper selects it.
+    ask: whether sudo may ask for the administrator's password, which a view
+    that only reads never does.
 
     nginx.service goes first: a native unit names its master as MainPID; a
     unit systemd generates from an init script (BT/aaPanel) has none, and its
@@ -153,7 +155,7 @@ def nginx_master():
     this host, whoever started it (daemon_candidate).
     """
     if subprocess.run(['systemctl', 'is-active', '--quiet', 'nginx.service']).returncode:
-        return daemon_candidate(common.InstallError('nginx.service is not running'))
+        return daemon_candidate(common.InstallError('nginx.service is not running'), ask=ask)
     show = dict(
         line.split('=', 1)
         for line in common.run(
@@ -180,22 +182,24 @@ def nginx_master():
     except proxy_config.ConfigError as exc:
         if int(pid) != 0:
             raise common.InstallError(str(exc)) from None
-        return daemon_candidate(exc)
+        return daemon_candidate(exc, ask=ask)
     return master, how
 
 
-def read_link(pid, name):
-    """A link in /proc/<pid> of a root process, read with the administrator's sudo (None if gone)."""
+def read_link(pid, name, ask=True):
+    """A link in /proc/<pid> of a root process, read with the administrator's sudo
+    (None if gone, or not to be read without a password)."""
+    link = ['readlink', '-e' if name == 'exe' else '-n', '--', f'/proc/{pid}/{name}']
     try:
-        return common.run(
-            'sudo', 'readlink', '-e' if name == 'exe' else '-n', '--', f'/proc/{pid}/{name}',
-            capture=True,
-        ).strip()  # fmt: skip
+        if not ask:
+            quiet = common.root_command(['sudo', '-n', '--', *link])
+            return subprocess.run(quiet, check=True, capture_output=True, text=True).stdout.strip()
+        return common.run('sudo', *link, capture=True).strip()
     except subprocess.CalledProcessError:
         return None
 
 
-def daemon_candidate(reason, proc=Path('/proc')):
+def daemon_candidate(reason, proc=Path('/proc'), ask=True):
     """(pid, 'daemon') of an Nginx master that nginx.service does not hold.
 
     What the deployment user can see: one root Nginx master daemon (parent
@@ -211,7 +215,7 @@ def daemon_candidate(reason, proc=Path('/proc')):
         found = proxy_config.process(int(entry.name), proc)
         if not (found and found['root'] and found['title'].startswith(proxy_config.MASTER_TITLE)):
             continue
-        same = read_link(entry.name, 'ns/mnt') == os.readlink(proc / 'self' / 'ns' / 'mnt')
+        same = read_link(entry.name, 'ns/mnt', ask) == os.readlink(proc / 'self' / 'ns' / 'mnt')
         if same and found['ppid'] == 1:
             masters.append(int(entry.name))
         elif not same:
@@ -292,13 +296,15 @@ def detect_sites(env, port, domain=None, helper=None):
     """Every HTTPS site in front of one deployment, judged one by one.
 
     Returns {'sites': [{'domain', 'config', 'configs', 'real_ip', 'target',
-    'ignored'}], 'source', 'nginx', 'layout', 'skipped': [(domain, reason)]}. All hostnames whose
+    'ignored'}], 'source', 'nginx', 'layout', 'skipped': [(domain, reason)],
+    'refusals': {domain: code}}. All hostnames whose
     location / proxies to the deployment's port belong to that one
     deployment: they are repaired together, never offered as separate
     choices. --domain names one site; a PUBLIC_ORIGIN keeps sign-in to its
     own hostname, so the others are listed as skipped with the reason. A
     hostname whose route fails the strict checks is skipped with the
-    refusal and left unchanged; at least one must pass. helper: that of a
+    refusal, noted with its code in 'refusals', and left unchanged; at least
+    one must pass. helper: that of a
     deployment with a plan, whose sites may already carry its proof.
     """
     nginx, options = running_nginx()
@@ -332,7 +338,7 @@ def detect_sites(env, port, domain=None, helper=None):
     common.require(
         len(names) <= MAX_SITES, f'More than {MAX_SITES} HTTPS sites proxy to this service'
     )
-    sites, layout, first_error = [], None, None
+    sites, layout, first_error, refusals = [], None, None, {}
     for name in names:
         try:
             repair_plan.verify_domain(name, env)
@@ -345,6 +351,7 @@ def detect_sites(env, port, domain=None, helper=None):
                 raise
             first_error = first_error or exc
             skipped.append((name, str(exc)))
+            refusals[name] = getattr(exc, 'code', None) or 'nginx-route-unsupported'
             continue
         layout = layout or site_layout
         sites.append(
@@ -364,6 +371,7 @@ def detect_sites(env, port, domain=None, helper=None):
         'nginx': nginx,
         'layout': layout,
         'skipped': skipped,
+        'refusals': refusals,
     }
 
 
@@ -407,9 +415,9 @@ FORGED = {
 class ProofFailed(common.InstallError):
     """The end-to-end check of one domain failed; .domain says which."""
 
-    def __init__(self, domain, message, code='proxy-proof-failed'):
+    def __init__(self, domain, message, code='proxy-proof-failed', status=None):
         super().__init__(f'{domain}: {message}', code)
-        self.domain = domain
+        self.domain, self.status = domain, status
 
 
 # The console answers 204 here only to an authenticated proof naming 127.0.0.2.
@@ -453,7 +461,7 @@ def request(domain, target, path, source='127.0.0.2', headers=(), seconds=10):
     return int(status), trusted
 
 
-def proof_check(domain, target=None):
+def proof_check(domain, target=None, seconds=10, wait=None):
     """The real HTTPS route must overwrite forged headers with the private proof.
 
     Sent from 127.0.0.2, an address analyze_route never lets real-IP
@@ -463,19 +471,33 @@ def proof_check(domain, target=None):
     (analyze_route). Returns whether this host trusts the certificate.
 
     The helper of an earlier release returns while Nginx is still changing
-    to the new configuration, so a missing proof is asked for again briefly.
+    to the new configuration, so a missing proof is asked for again briefly
+    (wait, in seconds). The second visitor's request counts only when it was
+    really answered: an error of Nginx or its rate limit is not the refusal
+    that is looked for.
     """
     target = target or DEFAULT_TARGET
-    path = PROOF_PATH
-    deadline = time.monotonic() + RELOAD_SECONDS
-    while True:
-        status, trusted = request(domain, target, path, headers=FORGED)
-        if status == 204 or time.monotonic() >= deadline:
-            break
-        time.sleep(0.5)
+    deadline = time.monotonic() + (RELOAD_SECONDS if wait is None else wait)
+
+    def ask(source, settled):
+        while True:
+            status, trusted = request(
+                domain, target, PROOF_PATH, source=source, headers=FORGED, seconds=seconds
+            )
+            if settled(status) or time.monotonic() >= deadline:
+                return status, trusted
+            time.sleep(0.5)
+
+    status, trusted = ask('127.0.0.2', lambda status: status == 204)
     if status != 204:
-        raise ProofFailed(domain, f'the HTTPS route does not carry the proxy proof (HTTP {status})')
-    other, _ = request(domain, target, path, source='127.0.0.3', headers=FORGED)
+        raise ProofFailed(
+            domain, f'the HTTPS route does not carry the proxy proof (HTTP {status})', status=status
+        )
+    other, _ = ask('127.0.0.3', lambda status: status not in verification.NO_SERVICE)
+    if other in verification.NO_SERVICE:
+        raise ProofFailed(
+            domain, f'the second visitor of the check got no answer (HTTP {other})', status=other
+        )
     if other == 204:
         raise ProofFailed(domain, 'two visitors were given the same address')
     return trusted

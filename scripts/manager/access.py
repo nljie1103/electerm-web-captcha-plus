@@ -33,6 +33,40 @@ def wanted_repair(args):
     return bool(getattr(args, 'web_repair', False)) and not getattr(args, 'no_web_repair', False)
 
 
+# A permission is not a repair: said in the menu, the plan and the result.
+GRANTED = (
+    '网页修复已授权，本次未修改 Nginx 配置 / '
+    'Repair in the web console is authorized; the Nginx configuration was not changed'
+)
+
+
+def granted(domains, until, seen=True):
+    """The result of authorizing the console, and of nothing else. until: how
+    long the permission lasts, already in the language of this run. seen:
+    whether the service that would repair reports the permission by now."""
+    report.record('done', GRANTED, ', '.join(str(d) for d in domains) + ' · ' + until)
+    if not seen:
+        report.finish(
+            lang.t(
+                '宿主任务服务尚未确认这项授权，网页中暂时不能使用修复。请稍后在菜单中查看“网页修复授权”；'
+                '如仍未授权，请查看服务日志。',
+                'The host task service has not confirmed this permission yet, so the console cannot use it for now. '
+                'Look at "Web Repair Authorization" in the menu a little later; if it is still unauthorized, '
+                'look at the log of the service.',
+            )
+        )
+
+
+def single_use(grant):
+    import docker_cli
+
+    return lang.t('仅一次，有效至 ', 'single use, valid until ') + docker_cli.grant_text(grant)
+
+
+def until_revoked():
+    return lang.t('直到撤销前有效', 'valid until it is revoked')
+
+
 def unavailable(plan, name, reason):
     plan.note('unavailable', lang.pick(name) + ': ' + messages.text(reason))
 
@@ -247,11 +281,10 @@ class SourceAccess:
                 except FAILURES as exc:
                     ok, reason = False, str(exc)
                 if ok:
-                    names = self.repair.get('domains') or [self.repair.get('domain') or '']
-                    report.record(
-                        'done',
-                        REPAIR,
-                        lang.t('已授权：', 'granted: ') + ', '.join(str(n) for n in names),
+                    granted(
+                        self.repair.get('domains') or [self.repair.get('domain') or ''],
+                        until_revoked(),
+                        provision_updater.repair_seen(settings),
                     )
                 else:
                     self.withdraw(update, now['repair'])
@@ -384,13 +417,7 @@ class DockerAccess:
                 'docker-repair-grant', docker_cli.grant_facts(found, bound=False), lambda p: None
             )
             grant = docker_cli.grant(dep, found, docker_cli.grant_hours(args))
-            report.record(
-                'done',
-                REPAIR,
-                ', '.join(found['domains'])
-                + lang.t(' · 仅一次，有效至 ', ' · single use, valid until ')
-                + docker_cli.grant_text(grant),
-            )
+            granted(found['domains'], single_use(grant))
         except FAILURES as exc:
             report.record('failed', REPAIR, str(exc))
 

@@ -103,6 +103,7 @@ test('protection figures: the page, the API and the terminal agree with what was
   // The file for the terminal is the same view.
   const file = JSON.parse(await readFile(join(settings, 'limits-status.json'), 'utf8'))
   for (const key of Object.keys(after)) assert.ok(key in file, key)
+  assert.deepEqual(file.policy, after.policy)
   assert.deepEqual(Object.keys(file.utilization), Object.keys(after.utilization))
   assert.deepEqual(Object.keys(file.concurrency), Object.keys(after.concurrency))
 
@@ -196,6 +197,8 @@ limits_status.render(Ui(), json.load(sys.stdin))
   await notice.waitFor()
   assert.equal(await notice.locator('.ant-alert-message, .ant-alert-title').first().textContent(), '天爱：登录未选用（当前登录验证码未使用天爱）')
   const list = other.locator('.plus-runtime-status').filter({ hasText: '最近启动' })
+  // Until the answer about the runtime is there, the page shows what it was opened with.
+  await list.getByText(/运行时属于其他用户/).waitFor()
   assert.match(await list.textContent(), /最近错误运行时属于其他用户，而不是服务的运行用户 · /)
   assert.match(await list.textContent(), /最近一次失败（Java 在启动过程中退出）/)
   assert.doesNotMatch(await list.textContent() + await notice.textContent(), /[a-z]+-[a-z]+/, 'no internal code among the words')

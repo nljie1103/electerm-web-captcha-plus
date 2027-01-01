@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from . import common, environment, lang, report
+from . import common, lang, report
 
 REPO = 'https://github.com/nljie1103/electerm-web-captcha-plus.git'
 MARKER = '.captcha-plus-managed'
@@ -19,35 +19,12 @@ HEALTHY = '.captcha-plus-healthy'
 FAILED = '.captcha-plus-failed-candidate'
 DEFAULT_KEEP_BACKUPS = 2
 TIANAI = '天爱验证码运行时 / Tianai CAPTCHA runtime'
+TIANAI_READY = '已安装并通过自检 / installed, self-test passed'
 TIANAI_FAILED = (
     'Java 运行时安装或自检失败；CAPTCHA Plus 不受影响，天爱暂不可用，原因见控制台 / '
     'the Java runtime setup or self-test failed; CAPTCHA Plus is not affected, Tianai is not '
     'available and the console shows the reason'
 )
-
-
-def tianai_skipped(place):
-    """Why Tianai is not set up where this deployment lives."""
-    if place['state'] == 'protected_environment':
-        return lang.t(
-            place['canonical']
-            + ' 位于宝塔面板管理的目录 '
-            + place['baota']['root']
-            + ' 下，此处不支持天爱，已跳过；CAPTCHA Plus 与远程验证码照常安装',
-            place['canonical']
-            + ' is inside '
-            + place['baota']['root']
-            + ', a directory tree BaoTa resets permissions on. Tianai is not supported there and '
-            'was skipped; CAPTCHA Plus and the remote providers are installed as usual. To use '
-            'Tianai, deploy Electerm Web outside that tree.',
-        )
-    reason = str(place.get('reason'))
-    return lang.t(
-        '无法确认安装位置（' + reason + '），已跳过天爱；CAPTCHA Plus 照常安装',
-        'the installation directory could not be verified ('
-        + reason
-        + '); Tianai was skipped and CAPTCHA Plus is installed as usual.',
-    )
 
 
 def ref_for(version):
@@ -71,6 +48,62 @@ def ref_for(version):
         # signed (manager/signature.py).
         return release.verified_commit(common.ROOT, version)
     return 'HEAD'
+
+
+def in_stage(stage, command, docker_image=None, fatal=True):
+    """Run a shell command in a staged directory: here, or in a container of
+    the deployment's own image, which sees nothing but that directory."""
+    if docker_image:
+        args = [
+            'docker',
+            'run',
+            '--rm',
+            '--user',
+            f'{os.getuid()}:{os.getgid()}',
+            '--mount',
+            f'type=bind,src={stage},dst=/work',
+            '-w',
+            '/work',
+            '-e',
+            'HOME=/tmp',
+            '-e',
+            'npm_config_cache=/tmp/npm-cache',
+            # The language of the scripts' own lines, when one was chosen.
+            '-e',
+            'CAPTCHA_PLUS_LANG',
+            '--entrypoint',
+            'sh',
+            docker_image,
+            '-c',
+            command,
+        ]
+    else:
+        args = ['sh', '-c', command]
+    if fatal:
+        common.run(*args, cwd=stage)
+        return True
+    return common.succeeds(*args, cwd=stage)
+
+
+# A runtime that is whole is kept, any other replaced from the verified
+# archive; then a real start, challenge, idle stop and restart (Appendix E §10).
+TIANAI_SETUP = (
+    "(node scripts/check-runtime.js && echo 'Tianai: existing Java ready; skip setup' || "
+    'npm run setup) && node scripts/check-tianai.js'
+)
+
+
+def readable(runtime):
+    """Make a new runtime readable by the container's user (it was created by
+    the installer's). Explicit modes, at install only: directories 0755,
+    executables 0755, other files 0644; nothing changes modes at runtime. A
+    runtime that lost its modes (for example under a BaoTa reset) was already
+    replaced by the setup step."""
+    for item in [runtime, *runtime.rglob('*')]:
+        if item.is_symlink():
+            continue
+        mode = item.stat().st_mode
+        item.chmod(0o755 if item.is_dir() or mode & 0o100 else 0o644)
 
 
 def stage_release(destination, ref, docker_image=None, tianai=False, previous=None):
@@ -100,77 +133,29 @@ def stage_release(destination, ref, docker_image=None, tianai=False, previous=No
         # Tianai never decides whether CAPTCHA Plus installs (only whether it
         # can be used): it is skipped where it is not supported and a failed
         # setup or self-test is reported, not fatal.
-        place = environment.assess(destination.parent)
-        tianai_step = None
-        if wanted and place['state'] != 'supported':
-            # Asked for and not possible; or already absent here, as before.
-            report.record('failed' if tianai else 'skipped', TIANAI, tianai_skipped(place))
-        elif wanted:
-            check = 'node scripts/check-runtime.js'
-            # A real start, challenge, idle stop and restart (Appendix E §10).
-            tianai_step = (
-                '(' + check + " && echo 'Tianai: existing Java ready; skip setup' || npm run setup)"
-                ' && node scripts/check-tianai.js'
-            )
-
-        def in_stage(command, fatal=True):
-            if docker_image:
-                args = [
-                    'docker',
-                    'run',
-                    '--rm',
-                    '--user',
-                    f'{os.getuid()}:{os.getgid()}',
-                    '--mount',
-                    f'type=bind,src={stage},dst=/work',
-                    '-w',
-                    '/work',
-                    '-e',
-                    'HOME=/tmp',
-                    '-e',
-                    'npm_config_cache=/tmp/npm-cache',
-                    # The language of the scripts' own lines, when one was chosen.
-                    '-e',
-                    'CAPTCHA_PLUS_LANG',
-                    '--entrypoint',
-                    'sh',
-                    docker_image,
-                    '-c',
-                    command,
-                ]
-            else:
-                args = ['sh', '-c', command]
-            if fatal:
-                common.run(*args, cwd=stage)
-                return True
-            return common.succeeds(*args, cwd=stage)
-
-        in_stage('npm ci --include=dev')
-        if tianai_step:
-            if in_stage(tianai_step, fatal=False):
-                report.record(
-                    'kept' if carried and not tianai else 'done',
-                    TIANAI,
-                    '已安装并通过自检 / installed, self-test passed',
-                )
+        place = components.place(destination.parent)
+        setup = wanted and place['state'] == 'supported'
+        if wanted and not setup:
+            # Chosen in an earlier release: skipped as before, nothing is
+            # missing. Asked for in this run: said to be what did not happen.
+            # (An unattended update passes the earlier choice on; it asks for
+            # nothing new.)
+            asked = tianai and os.environ.get('CAPTCHA_PLUS_NONINTERACTIVE') != '1'
+            report.record('refused' if asked else 'skipped', TIANAI, components.unsupported(place))
+        in_stage(stage, 'npm ci --include=dev', docker_image)
+        if setup:
+            if in_stage(stage, TIANAI_SETUP, docker_image, fatal=False):
+                report.record('kept' if carried and not tianai else 'done', TIANAI, TIANAI_READY)
             else:
                 report.record('failed', TIANAI, TIANAI_FAILED)
         # Build tools and test frameworks are not needed at runtime; the
         # fallback character CAPTCHA works on this platform.
-        in_stage('npm prune --omit=dev && node scripts/check-fallback.js')
+        in_stage(stage, 'npm prune --omit=dev && node scripts/check-fallback.js', docker_image)
         runtime = stage / '.runtime'
         if docker_image and runtime.is_dir():
-            # Readable by the container user (the runtime is created by the
-            # installer's user). Explicit modes, at install only: directories
-            # 0755, executables 0755, other files 0644; nothing changes modes
-            # at runtime. A runtime that lost its modes (for example under a
-            # BaoTa reset) was already replaced by the setup step above.
-            for item in [runtime, *runtime.rglob('*')]:
-                if item.is_symlink():
-                    continue
-                mode = item.stat().st_mode
-                item.chmod(0o755 if item.is_dir() or mode & 0o100 else 0o644)
-        if wanted:
+            readable(runtime)
+        if had or setup:
+            # The choice, which the next release carries on.
             (stage / '.runtime').mkdir(exist_ok=True)
             (stage / '.runtime/tianai-enabled').touch()
         common.require(

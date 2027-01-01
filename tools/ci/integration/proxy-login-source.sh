@@ -25,6 +25,7 @@ deploy() {
 }
 serving() { wait_status 200 "http://127.0.0.1:$(port "$1")/" 90 >/dev/null; }
 asked() { with_tty y bash "$EXT_SRC/install.sh" source "$2" --host "$(host_dir "$1")" --systemd "$(service "$1")" >"$HOME/manage.log" 2>&1; }
+cli_check() { with_tty '' env CAPTCHA_PLUS_LANG=en bash "$EXT_SRC/install.sh" source verify-proxy --host "$(host_dir main)" --systemd "$(service main)" 2>&1; }
 manage() {
   local which=$1 action=$2
   asked "$which" "$action" || { cat "$HOME/manage.log"; host_log; fail "$which: $action failed"; }
@@ -37,6 +38,8 @@ require_altcha() {
   admin systemctl restart "$(service "$1")" </dev/null
   serving "$1"
 }
+# What the host keeps of the last verification.
+verified_file() { echo "$(data main)/captcha-plus/proxy-verification.json"; }
 status_json() { node --input-type=module -e "const q=(await import('$(extension "$1")/settings/update-queue.js')).createUpdateQueue('$(data "$1")/captcha-plus');console.log(JSON.stringify(q.status()))" 2>/dev/null; }
 field() { status_json "$1" | node -e "let t='';process.stdin.on('data',d=>t+=d).on('end',()=>{let v;try{v=process.argv[1].split('.').reduce((o,k)=>o?.[k],JSON.parse(t))}catch{};console.log(String(v??''))})" "$2"; }
 # From here on both units are ordinary ones, and no stop may be forced.

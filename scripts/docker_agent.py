@@ -341,12 +341,12 @@ def repair_details(grant):
     return out
 
 
-def proof_details(home):
-    """Whether the repaired sites still carry the proof (update-agent.py)."""
+def proof_details(home, front=None):
+    """What holds now of every site in front of the deployment (update-agent.py)."""
     try:
         text = docker_host.read_host_file(docker_host.trust_file(home))
         trust = docker_host.parse_trust(text) if text else {}
-        return update_agent.proof_details(docker_host.agent_dir(home), trust)
+        return update_agent.proof_details(docker_host.agent_dir(home), trust, front)
     except Exception:
         return {}
 
@@ -513,12 +513,17 @@ BUSY_SECONDS = 0.25
 # host answers without it, 1 = no answer in time.
 GUARD_PROBE = r"""const port=process.env.PORT||5577;
 const base=(process.env.BASE_PATH||'').replace(/\/$/,'');
-const url='http://127.0.0.1:'+port+base;let without=0;
+const url=own+':'+port+base;let without=0;
 (async()=>{for(let i=0;i<Number(process.argv[1]);i++){try{
  const root=await fetch(url+'/',{signal:AbortSignal.timeout(1500)});
  if(root.ok){const s=await fetch(url+'/captcha-settings/',{signal:AbortSignal.timeout(1500),redirect:'manual'});
  if(s.status===401||s.status===403)process.exit(0);if(++without>=5)process.exit(2);}
  }catch{}await new Promise(r=>setTimeout(r,1000));}process.exit(1)})()"""
+
+
+# How many runs in a row may end while they are asked before the guard takes
+# it for a container that cannot run CAPTCHA Plus.
+UNANSWERED_RUNS = 5
 
 
 class Guard:
@@ -532,6 +537,7 @@ class Guard:
         # Killed while an installer held the lock: recreate from the
         # registered Compose file once the lock is free.
         self.pending = False
+        self.unanswered = 0
         self.environment_key = None
         self.environment_due = 0.0
 
@@ -642,8 +648,27 @@ class Guard:
             return
         try:
             self.probe(info)
-        except (common.InstallError, OSError, subprocess.SubprocessError, ValueError, TypeError):
+        except (
+            common.InstallError,
+            OSError,
+            subprocess.SubprocessError,
+            ValueError,
+            TypeError,
+        ) as exc:
+            if getattr(exc, 'code', None) != 'unprotected' and self.ended_meanwhile(key):
+                return
             self.stop(info, 'CAPTCHA Plus does not answer in the container')
+
+    def ended_meanwhile(self, key):
+        """Whether the run that was asked is over: somebody restarted or stopped
+        the container. That says nothing about CAPTCHA Plus, and the next start
+        is looked at by itself. Not again and again: see UNANSWERED_RUNS."""
+        now = self.dep.container() or {}
+        state = now.get('State') or {}
+        if state.get('Running') and (now.get('Id'), state.get('StartedAt')) == key:
+            return False
+        self.unanswered += 1
+        return self.unanswered < UNANSWERED_RUNS
 
     def conflicts(self):
         """Other host agent units for this Compose project and service."""
@@ -781,14 +806,17 @@ class Guard:
 
     def probe(self, info):
         result = subprocess.run(
-            ['docker', 'exec', info['Id'], 'node', '-e', GUARD_PROBE, '90'],
+            ['docker', 'exec', info['Id'], 'node', '-e', docker_install.OWN + GUARD_PROBE, '90'],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=150,
         )
+        if result.returncode == 2:
+            raise common.InstallError('The host answers without CAPTCHA Plus', 'unprotected')
         common.require(result.returncode == 0, 'CAPTCHA Plus probe failed')
         self.verified = (info.get('Id'), info['State'].get('StartedAt'))
+        self.unanswered = 0
         self.follow_gateway(info)
 
     def follow_gateway(self, info):
@@ -832,6 +860,7 @@ class Guard:
     def stop(self, info, reason):
         """Fail closed: no sign-in at all rather than with the host password alone."""
         self.verified = None
+        self.unanswered = 0
         result = subprocess.run(
             ['docker', 'stop', '-t', '10', info['Id']],
             stdin=subprocess.DEVNULL,
@@ -1003,6 +1032,12 @@ def main(argv=None):
     guard = Guard(dep)
     watcher = StartWatcher(dep.filters())
 
+    def front():
+        from manager import nginx_sites, overview, target
+
+        own = target.Target('docker', dep.compose, service=dep.service, project=dep.project)
+        return overview.names_in_front(own, nginx_sites.plain_files)
+
     def publish(
         state,
         tag,
@@ -1031,7 +1066,7 @@ def main(argv=None):
                 domain,
                 refused,
                 finished,
-                None if state == 'running' else proof_details(dep.home),
+                None if state == 'running' else proof_details(dep.home, front),
             ),
         )
 

@@ -3,6 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHostnameLog, hostnameState, originHostname, parseHostnames } from '../captcha/hostnames.js'
+import { browserHostname, hostnameView } from '../settings/hostname-view.js'
 import { createHealthMonitor, healthPolicy } from '../captcha/health.js'
 import { healthProviders } from '../captcha/health-probes.js'
 import { createLoginMfa } from '../login/engine.js'
@@ -136,10 +137,10 @@ test('one or several authorized domains sign in; the vendor confirms each', asyn
     assert.equal(await d.mfa.verifyCaptcha(login(hostname), Date.now(), asked.key), true)
     assert.equal(await d.mfa.verifyCaptcha(login(hostname), Date.now(), asked.key), false)
   }
-  const report = d.log.report(d.settings, ['turnstile', 'recaptcha'], 'https://' + good)
+  const report = d.log.report(d.settings, ['turnstile', 'recaptcha'])
   assert.deepEqual(report.providers.turnstile.expected.map(e => [e.name, e.confirmedAt > 0]), [[good, true], [other, true]])
   // Another site key: what the vendor confirmed for the old one is not shown.
-  assert.deepEqual(d.log.report({ ...d.settings, TURNSTILE_SITE_KEY: 'another_site_key' }, ['turnstile'], '').providers.turnstile.expected.map(e => e.confirmedAt), [null, null])
+  assert.deepEqual(d.log.report({ ...d.settings, TURNSTILE_SITE_KEY: 'another_site_key' }, ['turnstile']).providers.turnstile.expected.map(e => e.confirmedAt), [null, null])
 })
 
 test('an unauthorized domain gets no challenge, and nobody else notices', async () => {
@@ -156,7 +157,7 @@ test('an unauthorized domain gets no challenge, and nobody else notices', async 
   assert.deepEqual(d.signals, [])
   assert.deepEqual(d.calls.slice(before), [], 'no vendor is contacted')
   for (const provider of ['turnstile', 'recaptcha']) assert.equal(d.health.failoverActive(provider), false)
-  const { providers } = d.log.report(d.settings, ['turnstile', 'recaptcha', 'image'], 'https://' + other)
+  const { providers } = hostnameView(d.log.report(d.settings, ['turnstile', 'recaptcha', 'image']), other)
   assert.deepEqual([providers.turnstile.state, providers.turnstile.refused.count, providers.turnstile.refused.hostname], ['unauthorized', 20, other])
   assert.deepEqual([providers.recaptcha.state, providers.recaptcha.refused, providers.image], ['expected', null, undefined])
 })
@@ -225,10 +226,41 @@ test('providers with different lists: every one must allow the domain', async ()
   const d = deployment('turnstile,recaptcha,hcaptcha', { TURNSTILE_HOSTNAME: good, RECAPTCHA_HOSTNAME: other, HCAPTCHA_HOSTNAME: good + ',' + other })
   assert.equal((await d.ask(good)).status, 403)
   assert.equal((await d.ask(other)).status, 403)
-  const { providers } = d.log.report(d.settings, ['turnstile', 'recaptcha', 'hcaptcha'], 'https://' + other)
+  const { providers } = hostnameView(d.log.report(d.settings, ['turnstile', 'recaptcha', 'hcaptcha']), other)
   assert.deepEqual(Object.values(providers).map(p => p.state), ['unauthorized', 'expected', 'expected'])
   // A changed policy is a new engine; the list applies at once.
   assert.equal((await deployment('turnstile,recaptcha', { TURNSTILE_HOSTNAME: good + ',' + other, RECAPTCHA_HOSTNAME: other }).ask(other)).status, 200)
+})
+
+test('the console compares the lists with the address bar, as a sign-in would, and with nothing a proxy says', () => {
+  const env = { PUBLIC_ORIGIN: 'https://app.example.com:8443', TURNSTILE_SITE_KEY: 'fixture', TURNSTILE_HOSTNAME: 'app.example.com, login.example.org', RECAPTCHA_HOSTNAME: 'login.example.org' }
+  const log = createHostnameLog(() => 7)
+  log.confirm(env, 'turnstile', 'login.example.org')
+  const report = log.report(env, ['turnstile', 'recaptcha', 'geetest', 'image'])
+  // What the server sends has no name in use that could be a proxy's.
+  assert.deepEqual(Object.keys(report), ['canonical', 'providers'])
+  assert.ok(Object.values(report.providers).every(p => !('state' in p)))
+  for (const [address, current, turnstile, recaptcha, geetest] of [
+    ['https://app.example.com:8443/', 'app.example.com', 'expected', 'unauthorized', 'expected'],
+    ['https://APP.example.com./x', 'app.example.com', 'expected', 'unauthorized', 'expected'],
+    ['https://login.example.org/', 'login.example.org', 'expected', 'expected', 'unauthorized'],
+    ['https://other.example.net/', 'other.example.net', 'unauthorized', 'unauthorized', 'unauthorized'],
+    ['http://127.0.0.1:5600/', '127.0.0.1', 'unauthorized', 'unauthorized', 'unauthorized'],
+    ['http://[::1]:5600/', '[::1]', 'unknown', 'unknown', 'unknown'],
+    ['about:blank', null, 'unknown', 'unknown', 'unknown']
+  ]) {
+    const url = new URL(address)
+    const view = hostnameView(report, browserHostname(url))
+    assert.deepEqual([view.current, view.canonical], [current, 'app.example.com'])
+    assert.deepEqual(Object.values(view.providers).map(p => p.state), [turnstile, recaptcha, geetest], address)
+    // The same answer the sign-in on that address gets.
+    const origin = url.origin === 'null' ? '' : url.origin.replace(/\.(?=:|$)/, '')
+    for (const id of ['turnstile', 'recaptcha', 'geetest']) assert.equal(view.providers[id].state, hostnameState(env, id, origin), address)
+    // Listed is not confirmed: that is only what the vendor itself answered.
+    assert.deepEqual(view.providers.turnstile.expected, [{ name: 'app.example.com', confirmedAt: null }, { name: 'login.example.org', confirmedAt: 7 }])
+  }
+  assert.deepEqual(hostnameView(log.report({}, ['turnstile']), 'app.example.com').providers.turnstile.state, 'unknown')
+  assert.deepEqual(hostnameView(null, null), { current: null, canonical: null, providers: {} })
 })
 
 test('credentials, rate limits, expiry and unknown answers have their own names and never an outage', async () => {

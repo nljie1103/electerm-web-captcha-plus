@@ -10,7 +10,7 @@ import json
 import os
 from pathlib import Path
 
-from . import common, deploy, host_env, lang, persistence, systemd
+from . import common, components, deploy, host_env, lang, persistence, systemd
 
 SAFETY = (
     '先暂存并构建新版本，切换前备份当前扩展与宿主注册；服务未通过健康检查则自动回滚 / '
@@ -64,13 +64,6 @@ DOWNGRADE = (
     '{target} predates persistence and cannot replace this installation: uninstall with the '
     'current release first, then install {target}'
 )
-
-
-def tianai_state(destination, wanted):
-    runtime = destination / '.runtime'
-    if (runtime / 'tianai-enabled').is_file() or (runtime / 'jre').exists():
-        return 'preserve'
-    return 'install' if wanted else 'none'
 
 
 def source_unit(args, host):
@@ -176,7 +169,7 @@ def source(args, plan):
         "宿主程序、.env、数据目录与扩展的安全配置 / the host, its .env and data, and the extension's security settings",
     )
     describe_scope(plan, args, installed, source_version(host))
-    describe_tianai(plan, tianai_state(destination, args.tianai), destination)
+    describe_tianai(plan, destination, args.tianai)
     if unit and not predates_persistence(version):
         plan.note(
             'preserve' if guard == 'current' else 'install',
@@ -265,46 +258,33 @@ def describe_scope(plan, args, installed, host_version):
         )
 
 
-def _existing(path):
-    """The nearest existing directory at or above path (a plan runs before
-    the deployment's directories exist)."""
-    path = Path(path)
-    while not path.exists() and path != path.parent:
-        path = path.parent
-    return path
-
-
-def describe_tianai(plan, state, destination=None):
-    if state != 'none' and destination is not None:
-        from . import environment
-
-        place = environment.assess(_existing(destination.parent))
-        if place['state'] != 'supported':
-            where = place['baota']['root'] if place['state'] == 'protected_environment' else None
-            plan.note(
-                'caution',
-                (
-                    '天爱：此位置不支持（宝塔管理目录 '
-                    + where
-                    + '），将跳过天爱；CAPTCHA Plus 照常安装 / '
-                    'Tianai is not supported in this location (inside ' + where + ', a directory '
-                    'tree BaoTa resets permissions on) and is skipped; CAPTCHA Plus installs as usual'
-                )
-                if where
-                else (
-                    '天爱：无法确认此位置，将跳过天爱；CAPTCHA Plus 照常安装 / Tianai: this location '
-                    'could not be verified, so Tianai is skipped; CAPTCHA Plus installs as usual'
-                ),
-            )
-            return
-    if state == 'none':
+def describe_tianai(plan, destination, wanted):
+    """Whether the runtime can be used where the deployment is comes first,
+    then what this run does about it."""
+    present = components.runtime_present(destination)
+    if not present and not wanted:
         plan.note(
             'preserve',
             '天爱 Java 运行时：未选择，不安装 / Tianai Java runtime: not selected, not installed',
         )
-    elif state == 'preserve':
+        return
+    place = components.place(destination)
+    if place['state'] != 'supported' and wanted:
+        plan.note(
+            'caution',
+            lang.t(
+                '安装或修复内置天爱：无法执行。',
+                'Installing or repairing the built-in Tianai is not possible. ',
+            )
+            + components.unsupported(place)
+            + lang.t('本计划只执行其余操作。', ' This plan carries out only the rest.'),
+        )
+    elif place['state'] != 'supported':
+        # Chosen in an earlier release, and skipped as before.
+        plan.note('detected', lang.t(*components.unsupported_text(place)[0]))
+    elif present:
         plan.note('preserve', '天爱 Java 运行时 / the existing Tianai Java runtime')
-    elif state == 'install':
+    else:
         plan.note(
             'install',
             '天爱 Java 运行时（扩展私有，经校验的内置 Java 21）；不会因此成为必需的登录验证码 / '
@@ -317,6 +297,14 @@ def image_version(service):
     """The Electerm Web version an official image tag names, or None (latest)."""
     tag = (service.get('image') or '').split('@')[0].rpartition(':')[2]
     return tag if tag[:1].isdigit() else None
+
+
+def running_version(path, name, project):
+    """The Electerm Web version as the status of the deployment reads it: from
+    the container, whose image tag may name none (latest, a digest)."""
+    from .target import Target
+
+    return Target('docker', path, service=name, project=project).host_version()
 
 
 def docker(args, plan):
@@ -353,6 +341,15 @@ def docker(args, plan):
         )
         return path, name, installed
     common.require(args.action != 'upgrade' or installed, 'Install first.')
+    owner = compose_registration.owner(path) if registered == 'edited' else None
+    common.require(
+        owner in (None, name),
+        lang.t(
+            f'此 Compose 文件中的服务 {owner} 已安装 CAPTCHA Plus；同一文件目前只支持为一个服务安装，未做任何更改',
+            f'CAPTCHA Plus is already installed for the service {owner} of this Compose file; one service per file is '
+            'supported, nothing was changed',
+        ),
+    )
     common.require(
         registered != 'edited',
         'The CAPTCHA Plus mounts in ' + str(path) + ' were edited; restore or remove them first',
@@ -406,8 +403,9 @@ def docker(args, plan):
         if not alone
         else "容器的数据卷 / the container's volumes",
     )
-    describe_scope(plan, args, installed, image_version(service))
-    describe_tianai(plan, tianai_state(destination, args.tianai), destination)
+    found = running_version(path, name, args.project_name)
+    describe_scope(plan, args, installed, found or image_version(service))
+    describe_tianai(plan, destination, args.tianai)
     plan.note('restart', name + ': ' + lang.t('重建容器一次', 'container recreated once'))
     plan.note('safety', SAFETY)
     return path, name, installed

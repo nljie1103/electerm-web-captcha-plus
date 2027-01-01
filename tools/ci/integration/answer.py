@@ -31,7 +31,7 @@ PROMPT = re.compile(rb'\(y/N\)|type (?:UNINSTALL|PURGE); anything else cancels: 
 PASSWORD = re.compile(rb'\[sudo(?:\] password for [^:\n]*|: authenticate\] Password): ?\Z')
 # The menu's prompts (scripts/tui.py), colors removed.
 MENU = re.compile(
-    '(?:语言 / Language \\[1\\]|Select|请选择|Number or version|编号或版本号|Press Enter to go back|按回车键返回)'
+    '(?:语言 / Language \\[1\\]|Compose file or Electerm Web directory|Compose 文件或 Electerm Web 目录|Select|请选择|Number or version|编号或版本号|Press Enter to go back|按回车键返回)'
     '(?: \\[[^\\]\\n]*\\])?(?:: |：)\\Z'.encode()
 )
 ANSI = re.compile(rb'\x1b\[[0-9;]*m')

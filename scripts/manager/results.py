@@ -8,20 +8,10 @@ counts as verified.
 import time
 from contextlib import contextmanager
 
-from . import backups, command, lang, messages, report, status
+from . import backups, command, lang, messages, overview, report, status
 from .target import READ_ERRORS
 
 WAIT_SECONDS = 60
-
-
-class Plain:
-    """status.py's texts without colors, for a result that is also logged."""
-
-    def t(self, zh, en):
-        return lang.t(zh, en)
-
-    def paint(self, _color, text):
-        return text
 
 
 def snapshot(target):
@@ -45,7 +35,7 @@ def settled(target, wanted, seconds=WAIT_SECONDS):
         time.sleep(1)
 
 
-def rollback_state(target, before):
+def rollback_state(target, before, also=None):
     """'not-applicable' when the deployment was never touched, 'verified' when an
     inspection finds the earlier version, registration and behaviour again."""
     if not report.was_touched():
@@ -58,13 +48,13 @@ def rollback_state(target, before):
             after['answers'] = settled(target, before['answers'])
         else:
             after['answers'] = 'unreachable'
-        return 'verified' if after == before else 'failed'
+        return 'verified' if after == before and (also is None or also()) else 'failed'
     except READ_ERRORS:
         return 'failed'
 
 
 def service_text(target):
-    plain = Plain()
+    plain = overview.Plain()
     code = status.SERVICE.get(target.state(), 'unknown')
     text = status.shown(plain, code)
     if target.registered():
@@ -73,9 +63,10 @@ def service_text(target):
 
 
 @contextmanager
-def watched(target, before, unattended=False):
+def watched(target, before, unattended=False, also=None):
     """Run the changing part of an operation; a failure is recorded with what
-    an inspection of the deployment finds afterwards, then raised."""
+    an inspection of the deployment finds afterwards, then raised. also():
+    what else must be so for the operation's rollback to count as verified."""
     try:
         yield
     except (Exception, KeyboardInterrupt) as exc:
@@ -83,7 +74,7 @@ def watched(target, before, unattended=False):
             version = target.installed() if target.registered() else None
             report.fail(
                 messages.explain(exc),
-                rollback=None if unattended else rollback_state(target, before),
+                rollback=None if unattended else rollback_state(target, before, also),
                 version='v' + version
                 if version
                 else '未安装 CAPTCHA Plus / CAPTCHA Plus is not installed',
@@ -126,7 +117,7 @@ def public_origin(target):
 
 def deployment_facts(target):
     """The facts of a finished installation, upgrade or restore."""
-    plain = Plain()
+    plain = overview.Plain()
     found = status.collect(target)
     report.fact('CAPTCHA Plus', 'v' + found['version'] if found['version'] else None)
     report.fact('Electerm Web', found['electerm'] or lang.t('未知', 'unknown'))
@@ -146,6 +137,33 @@ def deployment_facts(target):
     return found
 
 
+REPAIR_IN_CONSOLE = (
+    '下一步请到安全控制台 → 访问防护 → 立即修复。',
+    'Next: open the security console → Access protection → Repair now.',
+)
+
+
+def after_grant(target):
+    """What the permission to repair is followed by. The permission says
+    nothing about the state of the sites: what holds now is looked up, and a
+    repair is only suggested where one is needed, not where nothing is known."""
+    plain = overview.Plain()
+    found = status.real_ip(target)
+    report.record('kept', '真实访客 IP / Real client IP', status.real_ip_text(plain, found))
+    advice = status.advice(found)
+    for _, zh, en in advice:
+        report.finish(lang.t(zh, en))
+    if found['real_ip'] == 'not-configured' or any(kind == 'repair' for kind, _, _ in advice):
+        report.finish(lang.t(*REPAIR_IN_CONSOLE))
+    elif found['real_ip'] == 'configured' and not advice:
+        report.finish(
+            lang.t(
+                '当前的代理信任尚未验证，请使用“检测与验证”。',
+                'The present proxy trust was not verified yet: use Detect and Verify.',
+            )
+        )
+
+
 def next_steps(target, found):
     summary = target.settings_summary()
     if summary is not None and not summary.get('captcha', {}).get('types'):
@@ -158,9 +176,12 @@ def next_steps(target, found):
         )
     if found['real_ip'] == 'not-configured' and found['domains']:
         report.finish(
-            lang.t(
-                '真实访客 IP 尚未配置：在“组件管理 → Nginx 反向代理管理”中执行“立即修复”。',
-                'The real client IP is not configured: use Component Management → Nginx Reverse Proxy Management → Repair Now.',
+            lang.t(*REPAIR_IN_CONSOLE)
+            if found['repair'] == 'valid'
+            else lang.t(
+                '真实访客 IP 尚未配置：在“组件管理 → Nginx 反向代理管理”中选择“在终端立即修复”。',
+                'The real client IP is not configured: use Component Management → Nginx Reverse Proxy Management → '
+                'Repair Now from the Terminal.',
             )
         )
 
