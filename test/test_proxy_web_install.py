@@ -72,7 +72,9 @@ class WebRepairTests(unittest.TestCase):
                     root_helper, 'helper_call'
                 ) as sudo, patch.object(systemd, 'SystemdControl') as control, patch.object(
                     systemd, 'check_source_http'
-                ), patch.object(root_helper, 'helper_inspect', return_value=[]), patch.object(
+                ), patch.object(
+                    root_helper, 'helper_report', return_value={'pending': False, 'sites': []}
+                ), patch.object(
                     nginx_route,
                     'request',
                     answer,

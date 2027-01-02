@@ -135,7 +135,7 @@ jobs:
   installer:
     name: Installer tests (${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    # About 12 minutes: many tests run the real commands on a stand-in host.
+    # 11 minutes for v0.16.1: many tests run the real commands on a stand-in host.
     timeout-minutes: 30
     strategy:
       fail-fast: false

@@ -148,12 +148,12 @@ def helper_call(helper, action, admin=False):
     return result.stdout
 
 
-def fixed_sudo(helper, action):
-    return helper_call(helper, action)
+def fixed_sudo(helper, action, admin=False):
+    return helper_call(helper, action, admin=admin)
 
 
-def helper_status(helper):
-    status = json.loads(helper_call(helper, 'status'))
+def helper_status(helper, admin=False):
+    status = json.loads(helper_call(helper, 'status', admin=admin))
     common.require(
         set(status) == {'protocol', 'pending'}
         and status['protocol'] == 2
@@ -163,22 +163,44 @@ def helper_status(helper):
     return status
 
 
-def helper_inspect(helper, admin=False):
-    """What the helper reports about each domain of its plan (proxy-root.py inspect).
-
-    An earlier release's helper has no such operation: an empty list, and
-    the callers use what those releases assumed.
-    """
+def helper_report(helper, admin=False):
+    """What the helper finds (proxy-root.py inspect): {'pending', 'sites'}, or
+    None from that of an earlier release, which has no such operation."""
     try:
         report = json.loads(helper_call(helper, 'inspect', admin=admin))
-        return [s for s in report['sites'] if isinstance(s['domain'], str)]
+        return {
+            'pending': report['pending'],
+            'sites': [s for s in report['sites'] if isinstance(s['domain'], str)],
+        }
     except HelperFailed as exc:
         if (
             exc.code in ('repair-not-authorized', 'invalid-request', 'helper-failed')
             and helper_state(helper) != 'current'
         ):
-            return []
+            return None
         raise
+
+
+def helper_inspect(helper, admin=False):
+    """What the helper reports about each domain of its plan; an empty list where
+    it cannot, and the callers use what the earlier releases assumed."""
+    return helper_finds(helper, admin)['sites'] or []
+
+
+def helper_finds(helper, admin=False):
+    """helper_report(), and from the helper of an earlier release what it can say:
+    whether something is pending; 'sites' is None then."""
+    report = helper_report(helper, admin)
+    return report or {'pending': helper_status(helper, admin)['pending'], 'sites': None}
+
+
+def nothing_pending(helper, admin=False):
+    """helper_finds() before a repair. What an earlier one left pending is not this
+    one's to undo, and what the helper finds then is not the state of before."""
+    found = helper_finds(helper, admin)
+    if found['pending'] is not False:
+        raise HelperFailed('Web repair helper: repair-pending', 'repair-pending')
+    return found
 
 
 def install_helper_files(helper):

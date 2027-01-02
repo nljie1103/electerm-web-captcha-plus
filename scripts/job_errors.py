@@ -43,6 +43,10 @@ CODES = frozenset(
         'proof-connect-failed',
         'proof-tls-failed',
         'proof-timeout',
+        # It answered with 429 or a server error, which proves nothing; or it
+        # gave both visitors of the check the proof.
+        'proof-http-error',
+        'proof-not-distinct',
         'rollback-incomplete',
         # Root helper (protocol 2); printed by proxy-root.py
         'helper-upgrade-required',

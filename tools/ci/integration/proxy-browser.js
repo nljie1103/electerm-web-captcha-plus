@@ -213,14 +213,20 @@ const actions = {
       return ['the console reports: Verified, ' + r.visitor]
     }
     // The repair succeeded then; r.other is not as it was left now.
-    if (r.expect === 'lost' || r.expect === 'unknown') {
+    if (['lost', 'alike', 'unknown'].includes(r.expect)) {
       const text = await shown(/^Proxy repair completed \(/)
-      const now = r.expect === 'lost' ? 'Now: 1 verified, 1 no longer in force' : 'Now: 1 verified, 1 not confirmed'
+      const now = r.expect === 'unknown' ? 'Now: 1 verified, 1 not confirmed' : 'Now: 1 verified, 1 no longer in force'
+      const why = {
+        lost: ': verified before; it answers, but no longer with a valid private proof.',
+        alike: ': the real visitor address check did not pass; it could not be confirmed that two sources are told apart. Repair it.',
+        unknown: ': cannot be confirmed now, Nginx answers with HTTP 502'
+      }[r.expect]
       must(await card.locator('[data-repair-result=warning]').count() === 1 && text.includes(now), 'the present state is not told: ' + text)
       must(text.includes(r.domain + ': verified over HTTPS on this host'), 'the good domain is not named: ' + text)
-      must(text.includes(r.other + (r.expect === 'lost' ? ': the site was changed after the repair' : ': cannot be confirmed now, Nginx answers with HTTP 502')), 'the other domain is not named: ' + text)
+      must(text.includes(r.other + why), 'the other domain is not named: ' + text)
       must(/Last complete verification: \d[^,]*, [\d:]+(?!, then only)/.test(text), 'the last complete verification is not dated: ' + text)
-      must(r.expect === 'lost' || text.includes('no reason to repair again'), 'no word on what to do: ' + text)
+      must(r.expect !== 'unknown' || text.includes('no reason to repair again'), 'no word on what to do: ' + text)
+      must(r.expect !== 'alike' || !/panel|valid private proof/.test(text), 'a cause is claimed that nobody saw: ' + text)
       return ['the console reports: ' + text]
     }
     // r.other is new beside two good ones: without an answer, or answering
@@ -229,7 +235,7 @@ const actions = {
       const text = await shown(/^Proxy repair completed \(/)
       const [now, why] = r.expect === 'newcomer'
         ? ['Now: 2 verified, 1 not confirmed', ': cannot be confirmed now, no TLS connection to it can be made']
-        : ['Now: 2 verified, 1 not repaired', ': the site answers without the private proof. Repair it.']
+        : ['Now: 2 verified, 1 not repaired', ': the site answers without a valid private proof. Repair it.']
       must(await card.locator('[data-repair-result=warning]').count() === 1 && text.includes(now), 'the present state is not told: ' + text)
       must(text.includes(r.other + why), 'the new domain is not named: ' + text)
       must(text.includes(', then only for ' + r.domain + ', '), 'the last complete verification is not told with its domains: ' + text)

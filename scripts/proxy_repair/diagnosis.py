@@ -51,9 +51,19 @@ SILENT = {
 def silent_text(why):
     """verification.silence()'s reason in words, 'Chinese / English'."""
     if (why or '').startswith('http-'):
-        status = why.removeprefix('http-')
+        status = why.partition('-')[2]
         return f'Nginx 返回 HTTP {status} / Nginx answers with HTTP {status}'
     return SILENT.get(why) or '没有可用的应答 / it gives no usable answer'
+
+
+# What a check that did not pass found out, and nothing more: the site answered,
+# but not with a valid proof, or it gave the proof to both visitors. Why that is
+# so (a panel, somebody's edit) cannot be seen from here. 'Chinese / English'.
+FAILED = {
+    'proxy-proof-failed': '站点能够应答，但没有得到有效的私有证明 / the site answers, but without a valid private proof',
+    verification.NOT_DISTINCT: '真实访客 IP 验证未通过，未能确认两个来源可以被正确区分 / the real client address check '
+    'did not pass; it could not be confirmed that two sources are told apart',
+}
 
 
 def helper_of(target):
@@ -295,13 +305,14 @@ def prove(target, helper, condition, trust, found, add, section):
                 )
                 continue
             result['refused'].append((domain, code))
+            zh, _, en = FAILED.get(code, FAILED['proxy-proof-failed']).partition(' / ')
             add(
                 section,
                 'error',
                 f'{domain}: '
                 + lang.t(
-                    '未通过：站点没有带上私有证明。可用“在终端立即修复”重新写入',
-                    'failed: the site does not carry the private proof; Repair Now from the Terminal writes it again',
+                    f'未通过：{zh}。可用“在终端立即修复”重新写入代理配置',
+                    f'failed: {en}; Repair Now from the Terminal writes the proxy configuration again',
                 ),
             )
             continue
@@ -312,8 +323,8 @@ def prove(target, helper, condition, trust, found, add, section):
             'ok',
             f'{domain}: '
             + lang.t(
-                '已验证：两个不同来源附带伪造的转发头经 HTTPS 访问，均得到各自的真实地址',
-                'verified: two sources with forged forwarding headers were each given their real address over HTTPS',
+                '已验证：两个不同来源附带伪造的转发头经 HTTPS 访问，被正确区分',
+                'verified: two sources with forged forwarding headers were told apart correctly over HTTPS',
             ),
         )
     directory = record_dir(target)

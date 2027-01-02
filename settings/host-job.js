@@ -40,6 +40,7 @@ export function repairToAnnounce(agent, seen, now = Date.now()) {
  *   repair failed, and no earlier one is in force either.
  * domains: [{ domain, state: 'holds'|'unknown'|'lost'|'left'|'gone'|'unchecked', why, code }].
  * silent: the host's task service does not run, so nobody looked.
+ * untouched: it failed before it changed anything, so nothing was undone.
  */
 export function repairState(agent) {
   const proof = agent.proof
@@ -63,10 +64,12 @@ export function repairState(agent) {
       ? (failed ? null : standing === 'in-force' ? 'unconfirmed' : standing)
       : has('lost') ? 'lost' : unknown ? 'unconfirmed' : has('left') ? 'partial' : 'verified',
     domains,
-    silent: agent.available === false
+    silent: agent.available === false,
+    untouched: failed && (['checking', 'backup'].includes(agent.phase) || proof?.untouched === true)
   }
 }
-// The host could not put back what the repair had changed.
+// The host could not put back what the repair had changed, or not find out
+// (scripts/proxy_repair/verification.py, UNFINISHED).
 const unfinished = ['rollback-incomplete', 'repair-pending', 'site-edited']
 
 const readSeen = () => {

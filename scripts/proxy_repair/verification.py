@@ -55,15 +55,22 @@ def digest(values):
 # proof_check: Nginx did not answer for the domain, which says nothing about
 # the proof.
 UNANSWERED = ('proof-connect-failed', 'proof-tls-failed', 'proof-timeout')
-# 502 to 504: Nginx reached no service; 429: its own rate limit. Neither says
-# anything about the proof.
-NO_SERVICE = (429, 502, 503, 504)
+# proof_check: both visitors got the proof, so they were not told apart.
+NOT_DISTINCT = 'proof-not-distinct'
+# The site answered, and the check did not pass: what a repair is for.
+NOT_PROVED = ('proxy-proof-failed', NOT_DISTINCT)
+
+
+def unusable(status):
+    """Whether this HTTP status says nothing about the proof: 429 is a rate
+    limit, and with 500 to 599 some server on the way failed."""
+    return status is not None and (status == 429 or 500 <= status <= 599)
 
 
 def silence(exc):
     """Why a failed proof says nothing about the site ('proof-timeout',
-    'http-502'), or None when the site did answer, without the proof."""
-    if exc.status in NO_SERVICE:
+    'http-500'), or None when the site did answer, without the proof."""
+    if unusable(exc.status):
         return f'http-{exc.status}'
     return exc.code if exc.code in UNANSWERED else None
 
@@ -113,7 +120,7 @@ def keep_proved(record, previous):
     never proved and gives no answer is not one a repair left out either. True
     when nothing had to be kept."""
     proved = previous.get('verified') or ()
-    again = [d for d, code in record['refused'] if code == 'proxy-proof-failed']
+    again = [d for d, code in record['refused'] if code in NOT_PROVED]
     kept = [d for d in (*again, *record['unanswered']) if d in proved]
     if not kept:
         return True
@@ -141,11 +148,75 @@ def full(record):
     return None
 
 
-def failed(directory, by, code):
-    """A repair that began and was undone (or not, 'rollback-incomplete').
-    What earlier ones proved is left as it is: it is asked for again anyway."""
+# Codes of a repair whose undo is not complete, or that found an earlier one's so
+# (settings/host-job.js has the same list).
+UNFINISHED = ('rollback-incomplete', 'repair-pending', 'site-edited')
+
+
+def failed(directory, by, code, cause=None, sites=None, untouched=False):
+    """A repair that began and was undone (or not, UNFINISHED).
+    What earlier ones proved is left as it is: it is asked for again anyway.
+    Next to one of UNFINISHED: cause, the code it failed with first, and sites,
+    where the proof was before it (undo.known), for a later run to compare with.
+    untouched: it ended before anything was changed."""
     record = load(directory) or {'version': 1}
     record['repair'] = {'at': int(time.time()), 'by': by, 'result': 'failed', 'code': code}
+    if cause and cause != code:
+        record['repair']['cause'] = cause
+    if sites:
+        record['repair']['sites'] = sites
+    if untouched:
+        record['repair']['untouched'] = True
+    write(directory, record)
+
+
+def unfinished_repair(record):
+    """last_repair(), when its undo is not complete as far as is known, or None."""
+    found = last_repair(record) or {}
+    left = found.get('result') == 'failed' and found.get('code') in UNFINISHED
+    return found if left and not found.get('settled') else None
+
+
+def sites_before(directory):
+    """{domain: where the proof was} before the repair that is unfinished, as far as
+    it is on record: one that was interrupted could not note it."""
+    found = (unfinished_repair(load(directory)) or {}).get('sites')
+    return found if isinstance(found, dict) else {}
+
+
+def unfinished(directory, code):
+    """A later run could not complete the undo either, or not find out (code)."""
+    later(directory, code if code in UNFINISHED else 'rollback-incomplete', True)
+
+
+def undone(directory):
+    """A later run completed the undo, and everything was found as before."""
+    later(directory, None, False)
+
+
+def settled(directory):
+    """Nothing of it is left to undo, but something was edited since, so that it
+    cannot be called undone; a new repair starts from what is there."""
+    record = load(directory) or {'version': 1}
+    if unfinished_repair(record):
+        record['repair']['settled'] = True
+        write(directory, record)
+
+
+def later(directory, code, pending):
+    """The repair keeps its date and its first reason. One that was interrupted
+    before it could note anything has neither."""
+    record = load(directory) or {'version': 1}
+    before = unfinished_repair(record) or {'at': int(time.time()), 'by': None}
+    cause = before.get('cause') or 'interrupted'
+    record['repair'] = {
+        'at': before['at'],
+        'by': before.get('by'),
+        'result': 'failed',
+        'code': code if pending else cause,
+    }
+    if pending:
+        record['repair'].update(cause=cause, sites=sites_before(directory))
     write(directory, record)
 
 
@@ -209,8 +280,8 @@ def ask(domain, target, proved=True):
     'holds'    the one visitor it names got it, and another one did not
     'unknown'  one of the two requests had no usable answer, why: silence()'s
                reason; whatever the other one says, that is not a proof
-    'lost'     the site answers without the proof, or gives it to everybody,
-               and passed before (proved)
+    'lost'     the site answers without a valid proof, or gives it to everybody
+               (why: NOT_DISTINCT), and passed before (proved)
     'left'     the same for a domain that never passed, why: the code"""
     from . import nginx_route
 
@@ -221,7 +292,9 @@ def ask(domain, target, proved=True):
         why = silence(exc)
         if why:
             return 'unknown', why
-        return ('lost', None) if proved else ('left', exc.code)
+        if not proved:
+            return 'left', exc.code
+        return 'lost', NOT_DISTINCT if exc.code == NOT_DISTINCT else None
     except (common.InstallError, OSError, ValueError, TypeError, KeyError):
         return 'unknown', None
     return 'holds', None
@@ -302,6 +375,8 @@ def report(trust, record, look=None, present=None):
         'refused': [],
         # Whether every site in front of the deployment could be seen.
         'listed': present is not None,
+        # The last repair failed before it changed anything.
+        'untouched': bool((last_repair(record) or {}).get('untouched')),
     }
     if out['state'] == 'restored':
         out['at'] = record['restored']['at']

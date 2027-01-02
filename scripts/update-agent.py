@@ -21,7 +21,7 @@ from pathlib import Path
 # Sibling modules resolve the same way when run as a script or loaded by path.
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-from job_errors import EXIT_HEALTH_CHECK, EXIT_INSTALLER_BUSY, JobError, failing_as
+from job_errors import CODES, EXIT_HEALTH_CHECK, EXIT_INSTALLER_BUSY, JobError, failing_as
 from manager import signature
 
 REPO = 'https://github.com/nljie1103/electerm-web-captcha-plus.git'
@@ -497,7 +497,8 @@ def repair_notice(settings, command):
 
 
 def recover_interrupted_repair(settings, command):
-    """(state, error code) after undoing a repair the previous worker left running."""
+    """(state, error code) after undoing a repair the previous worker left running,
+    or whose undo it could not complete. 'interrupted': it is undone now."""
     try:
         from proxy_repair import web_job
 
@@ -507,6 +508,46 @@ def recover_interrupted_repair(settings, command):
     except Exception:
         return 'failed', 'rollback-incomplete'
     return ('succeeded', None) if outcome == 'completed' else ('failed', 'interrupted')
+
+
+def first_reason(directory):
+    """Why the repair that is undone now failed, from its record (verification.undone)."""
+    from proxy_repair import verification
+
+    found = verification.last_repair(verification.load(directory)) or {}
+    return found.get('code') if found.get('code') in CODES else 'interrupted'
+
+
+def after_interruption(queue, settings, command):
+    """(state, error code, operation, notice) of a job the previous worker did not
+    finish, or None.
+
+    Never replays one that was interrupted by a crash; an interrupted repair is
+    undone before new jobs are accepted. A repair journal without active.json is a
+    crash between the two, a repair of the terminal that was interrupted, or one
+    whose undo is not complete. When one is running there right now, the journal is
+    its own: None.
+    """
+    active, request = queue / 'active.json', queue / 'request.json'
+    claimed = active.exists()
+    if not claimed and not (settings / 'proxy-repair-journal.json').exists():
+        return None
+    repair = not claimed
+    with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
+        repair = repair or read_private(request).get('action') == 'repair-ip'
+    state, code, notice = 'failed', 'interrupted', None
+    if repair:
+        state, code = recover_interrupted_repair(settings, command)
+        if code == 'interrupted':
+            notice, code = 'repair-recovered', first_reason(settings)
+        elif code == 'installer-busy':
+            if not claimed:
+                return None
+            # Not looked at, so not known to be undone.
+            code = 'rollback-incomplete'
+    request.unlink(missing_ok=True)
+    active.unlink(missing_ok=True)
+    return state, code, 'repair-ip' if repair else 'update', notice
 
 
 def discard_stale_request(queue):
@@ -633,11 +674,13 @@ def process_request(
     except Exception as exc:
         code = exc.code if isinstance(exc, JobError) else 'unexpected'
         cause = exc.__cause__ or exc
-        # Journal gets the code and exception class only; no paths or values.
+        # Journal gets the codes and exception class only; no paths or values.
+        first = getattr(cause, 'code', None)
         print(
             'Proxy repair failed:' if operation == 'repair-ip' else 'Online update failed:',
             code,
             type(cause).__name__,
+            *([first] if first in CODES and first != code else []),
             flush=True,
         )
         failed_domain = getattr(cause, 'domain', None)
@@ -721,31 +764,13 @@ def main():
         except (OSError, ValueError, TypeError):
             pass
         notice = None
-        # Never replay a job interrupted by a crash; undo an interrupted repair
-        # before accepting new jobs. A repair journal without active.json is a
-        # crash between the two, handled the same way.
-        if (queue / 'active.json').exists() or (settings / 'proxy-repair-journal.json').exists():
-            interrupted = 'update'
-            try:
-                job = read_private(queue / 'request.json')
-                if job.get('action') == 'repair-ip':
-                    interrupted = 'repair-ip'
-            except (OSError, ValueError, TypeError):
-                pass
-            if not (queue / 'active.json').exists():
-                interrupted = 'repair-ip'
-            if interrupted == 'repair-ip':
-                state, code = recover_interrupted_repair(settings, command)
-                error = None if state == 'succeeded' else 'interrupted'
-                notice = 'repair-recovered' if code == 'interrupted' else None
-            else:
-                state, error, code = 'failed', 'interrupted', 'interrupted'
-            operation = interrupted
+        ended = after_interruption(queue, settings, command)
+        if ended:
+            state, code, operation, notice = ended
+            error = None if state == 'succeeded' else 'interrupted'
             failed_domain, refused, finished = None, [], finished_now()
             tag = None
             phase = None
-            (queue / 'request.json').unlink(missing_ok=True)
-            (queue / 'active.json').unlink(missing_ok=True)
         while True:
             domain = None if args.no_repair else repair_capability(settings, command)
             write_status(

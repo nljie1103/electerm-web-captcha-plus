@@ -70,7 +70,7 @@ test('a finished repair: when it ended, and whether its proof is known to hold',
   const proof = { at: 5, domains: [['a.example', 'holds'], ['b.example', 'lost'], ['bad name', 'holds'], ['c.example', 'maybe'], 'x'] }
   // An agent of an earlier release: one date for everything, no reasons.
   const each = (domain, answer, why = null) => ({ domain, answer, why })
-  assert.deepEqual(read({ finishedAt: 9000, proof }).proof, { state: 'in-force', at: 5000, checked: null, full: undefined, domains: [each('a.example', 'holds'), each('b.example', 'lost')], refused: undefined, listed: false })
+  assert.deepEqual(read({ finishedAt: 9000, proof }).proof, { state: 'in-force', at: 5000, checked: null, full: undefined, domains: [each('a.example', 'holds'), each('b.example', 'lost')], refused: undefined, listed: false, untouched: false })
   assert.equal(q.status().finishedAt, 9000)
   // When it was looked at, and what the last repair left out; sixteen names of any length.
   const names = Array.from({ length: 16 }, (_, i) => i + '.' + Array(4).fill('x'.repeat(58)).join('.') + '.example')
@@ -83,8 +83,15 @@ test('a finished repair: when it ended, and whether its proof is known to hold',
   assert.deepEqual([read({ proof: null }).proof].map(({ state, domains }) => [state, domains]), [['unrecorded', []]])
   // This release: what the rest stands for, a reason for a missing answer, and
   // the last complete verification with the domains it was true for.
-  const now = { state: 'in-force', at: 5, checked: 9, full: { at: 4, domains: ['a.example', 'bad name'] }, domains: [['a.example', 'holds'], ['b.example', 'unknown', 'http-502'], ['c.example', 'unknown', '<b>'], ['d.example', 'unchecked'], ['e.example', 'gone']], refused: [], listed: true }
-  assert.deepEqual(read({ proof: now }).proof, { state: 'in-force', at: 5000, checked: 9000, full: { at: 4000, domains: ['a.example'] }, domains: [each('a.example', 'holds'), each('b.example', 'unknown', 'http-502'), each('c.example', 'unknown'), each('d.example', 'unchecked'), each('e.example', 'gone')], refused: [], listed: true })
+  const now = { state: 'in-force', at: 5, checked: 9, full: { at: 4, domains: ['a.example', 'bad name'] }, domains: [['a.example', 'holds'], ['b.example', 'unknown', 'http-502'], ['c.example', 'unknown', '<b>'], ['d.example', 'unchecked'], ['e.example', 'gone']], refused: [], listed: true, untouched: true }
+  assert.deepEqual(read({ proof: now }).proof, { state: 'in-force', at: 5000, checked: 9000, full: { at: 4000, domains: ['a.example'] }, domains: [each('a.example', 'holds'), each('b.example', 'unknown', 'http-502'), each('c.example', 'unknown'), each('d.example', 'unchecked'), each('e.example', 'gone')], refused: [], listed: true, untouched: true })
+  // Exactly the statuses that prove nothing, as the host writes them.
+  const why = (reason, answer = 'unknown') => read({ proof: { ...now, domains: [['b.example', answer, reason]] } }).proof.domains[0].why
+  for (const code of [429, ...Array.from({ length: 100 }, (_, i) => 500 + i)]) assert.equal(why('http-' + code), 'http-' + code)
+  for (const bad of ['http-200', 'http-404', 'http-428', 'http-430', 'http-499', 'http-600', 'http-5000', 'http-50', 'http-5٠٠', 'http-500 ', 'http-500\n', ' http-500', 'HTTP-500', 'http-500<b>', 'https-500', 'http-', 500, ['http-500'], { toString: () => 'http-500' }, true, 'proof-other', 'proof-not-distinct']) assert.equal(why(bad), null, String(bad))
+  // Two visitors that were not told apart: an answer, not a missing one.
+  assert.equal(why('proof-not-distinct', 'lost'), 'proof-not-distinct')
+  for (const [reason, answer] of [['http-500', 'lost'], ['http-500', 'holds'], ['proof-not-distinct', 'holds'], ['proxy-proof-failed', 'lost']]) assert.equal(why(reason, answer), null)
   assert.equal(read({ proof: { ...now, full: null } }).proof.full, null)
   for (const state of ['restored', 'off', 'changed', 'unrecorded']) assert.equal(read({ proof: { ...now, state, at: null, domains: [] } }).proof.state, state)
   assert.equal(read({ proof: { ...now, state: 'fine' } }).proof, undefined)
@@ -153,7 +160,7 @@ test('how a repair ended and what holds now are two things, for every domain', (
   assert.deepEqual(repairState({ ...done, notRepaired: left }).domains, [{ domain: 'left.example', state: 'left', code: 'nginx-route-unsupported' }])
   // Repaired later in the terminal: the site that was left out then is covered now.
   const covered = { ...done, notRepaired: [{ domain: '1.example', code: 'nginx-route-unsupported' }] }
-  assert.deepEqual(repairState({ ...covered, proof: proof(['holds', 'holds'], { refused: [] }) }), { then: 'partial', now: 'verified', domains: [{ domain: '0.example', state: 'holds' }, { domain: '1.example', state: 'holds' }], silent: false })
+  assert.deepEqual(repairState({ ...covered, proof: proof(['holds', 'holds'], { refused: [] }) }), { then: 'partial', now: 'verified', domains: [{ domain: '0.example', state: 'holds' }, { domain: '1.example', state: 'holds' }], silent: false, untouched: false })
   // Nothing in force any more, or nothing known: four different things.
   for (const state of ['restored', 'off', 'changed', 'unrecorded']) {
     const none = { state, at: null, full: null, domains: [], refused: [] }
@@ -163,7 +170,12 @@ test('how a repair ended and what holds now are two things, for every domain', (
   // A failure: undone, not completely undone, or made good later.
   const failed = { ...done, state: 'failed', errorCode: 'proof-connect-failed' }
   assert.deepEqual([repairState({ ...failed, proof: proof([]) })].map(({ then, now }) => [then, now]), [['failed', null]])
-  assert.equal(repairState({ ...failed, errorCode: 'rollback-incomplete', proof: proof([]) }).then, 'stuck')
+  for (const errorCode of ['rollback-incomplete', 'repair-pending', 'site-edited']) assert.equal(repairState({ ...failed, errorCode, proof: proof([]) }).then, 'stuck', errorCode)
+  // Or nothing had been changed yet, so that nothing was undone.
+  const early = { ...failed, errorCode: 'helper-check-failed' }
+  assert.deepEqual(['checking', 'backup', 'install', null].map(phase => repairState({ ...early, phase, proof: proof([]) }).untouched), [true, true, false, false])
+  assert.equal(repairState({ ...early, phase: 'install', proof: proof([], { untouched: true }) }).untouched, true)
+  assert.equal(repairState({ ...done, phase: 'checking', proof: proof(['holds'], { untouched: true }) }).untouched, false, 'it did not fail')
   assert.deepEqual([repairState({ ...failed, proof: proof(['holds'], { at: at + 1 }) })].map(({ then, now }) => [then, now]), [['resolved', 'verified']])
   assert.deepEqual([repairState({ ...failed, proof: proof(['unknown'], { at: at + 1 }) })].map(({ then, now }) => [then, now]), [['resolved', 'unconfirmed']])
   // Some of them proved since is not all of them.
@@ -199,11 +211,12 @@ test('the repair result in Chinese: no all-clear while a domain is missing, sile
   for (const [answer, why, words, count] of [
     ['unknown', 'proof-connect-failed', '在宿主上无法通过 HTTPS 连接到它', '1 个无法确认'],
     ['unknown', 'proof-tls-failed', '无法与它建立 TLS 连接', '1 个无法确认'],
-    ...[429, 502, 503, 504].map(code => ['unknown', 'http-' + code, '当前无法确认，Nginx 返回 HTTP ' + code, '1 个无法确认']),
+    ...[429, 500, 501, 502, 503, 504, 505, 599].map(code => ['unknown', 'http-' + code, '当前无法确认，Nginx 返回 HTTP ' + code, '1 个无法确认']),
     ['unknown', null, '没有应答', '1 个无法确认'],
     ['unchecked', null, '尚未检查。请在宿主运行“检测与验证”', '1 个尚未检查'],
     ['gone', null, '已没有以此域名指向本部署的站点', '1 个已没有站点'],
-    ['lost', null, '请重新修复', '1 个已失效']
+    ['lost', null, '能够应答，但不再有有效的私有证明', '1 个已失效'],
+    ['lost', 'proof-not-distinct', '真实访客 IP 验证未通过，未能确认两个来源可以被正确区分，需要修复。', '1 个已失效']
   ]) {
     const found = said({ domains: [a, b(answer, why)] })
     assert.equal(found.type, 'warning')
@@ -211,6 +224,7 @@ test('the repair result in Chinese: no all-clear while a domain is missing, sile
     assert.equal(found.text.split('\n').filter(line => line.startsWith('b.example：')).length, 1)
     assert.ok(found.text.includes(words), found.text)
     assert.equal(/需要修复|请重新修复/.test(found.text), answer === 'lost')
+    if (why === 'proof-not-distinct') assert.doesNotMatch(found.text, /面板|没有带上|不再|已回滚/)
   }
   // Verified together before the repair ended; that date is no all-clear.
   const half = said({ domains: [a, b('unknown', 'http-502')], full: { at, domains: ['a.example', 'b.example'] } })
@@ -219,7 +233,10 @@ test('the repair result in Chinese: no all-clear while a domain is missing, sile
   assert.match(half.text, /\n上次完整验证：[^，]+$/)
   const left = said({ domains: [a], refused: [{ domain: 'b.example', code: 'proxy-proof-failed' }] })
   assert.deepEqual([left.type, left.state], ['warning', 'partial'])
-  assert.match(left.text, /b\.example：站点能够应答，但没有带上私有证明，需要修复。/)
+  assert.match(left.text, /b\.example：站点能够应答，但没有有效的私有证明，需要修复。/)
+  const alike = said({ domains: [a], refused: [{ domain: 'b.example', code: 'proof-not-distinct' }] })
+  assert.match(alike.text, /b\.example：真实访客 IP 验证未通过，未能确认两个来源可以被正确区分，需要修复。/)
+  assert.doesNotMatch(alike.text, /面板|没有带上|已回滚/)
   assert.doesNotMatch(left.text, /已回滚/, 'nothing was rolled back')
   assert.match(said({ domains: [b('unknown')], full: null }).text, /这些域名尚未全部通过过完整验证/)
   // Only a restore on record is called one.

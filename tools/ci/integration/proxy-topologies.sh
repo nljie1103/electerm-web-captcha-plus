@@ -311,8 +311,8 @@ sed 's/^/    | /' <<<"$out"
 said "$out" 'Nginx: running'
 admin tee "$site" >/dev/null <<<"$original"
 reload
-said "$(ordinary status)" 'No longer valid' 'no longer sends the private proof'
-said "$(ordinary doctor)" 'no longer sends the private proof'
+said "$(ordinary status)" 'No longer valid' 'answers, but no longer with a valid private proof'
+said "$(ordinary doctor)" 'answers, but no longer with a valid private proof'
 admin systemctl stop nginx.service
 said "$(ordinary status)" 'Cannot be confirmed now'
 out=$(ordinary doctor)

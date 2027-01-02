@@ -275,7 +275,7 @@ test('an ordinary end of the session, and a result that is no longer true', { ti
   // A panel wrote the site again.
   await worker({ ...finished, proof: { ...holds(domains), domains: [[domains[0], 'holds'], [domains[1], 'lost']] } })
   await card.getByText(/^Now: 1 verified, 1 no longer in force/).waitFor()
-  await card.getByText(/^www\.fixture\.example: the site was changed after the repair/).waitFor()
+  await card.getByText(/^www\.fixture\.example: verified before; it answers, but no longer with a valid private proof/).waitFor()
   assert.equal(await card.locator('[data-repair-result=success]').count(), 0)
   // The original configuration was restored on the host.
   const without = state => ({ state, at: Math.floor(Date.now() / 1000), checked: Math.floor(Date.now() / 1000), full: null, domains: [], refused: [], listed: false })
@@ -308,7 +308,7 @@ test('an ordinary end of the session, and a result that is no longer true', { ti
   assert.equal(await card.locator('[data-repair-now]').count(), 0)
   await worker({ ...broken, errorCode: 'rollback-incomplete' })
   await card.getByText(/^Proxy repair failed, and undoing it was not completed \(/).waitFor()
-  await card.getByText(/Rollback was incomplete; inspect the host before retrying/).waitFor()
+  await card.getByText(/The rollback was not completed, or could not be confirmed/).waitFor()
   // Made good in the terminal later, and then lost again.
   await worker({ ...broken, errorCode: 'proof-connect-failed', proof: { at: Math.floor(Date.now() / 1000) + 5, domains: [[domains[0], 'holds'], [domains[1], 'lost']] } })
   await card.getByText(/^An earlier proxy repair failed \(/).waitFor()
@@ -346,14 +346,18 @@ const states = [
   { answers: ['holds'], left: ['shop.fixture.example'], full: 0, now: 'partial', type: 'warning', text: 'Now: 1 verified, 1 not repaired', title: 'Proxy repair completed for some domains only' },
   { answers: ['unknown', 'unknown'], now: 'unconfirmed', type: 'warning', text: 'Now: 2 not confirmed' },
   { answers: ['holds', 'lost'], now: 'lost', type: 'warning', text: 'Now: 1 verified, 1 no longer in force' },
+  { answers: ['holds', 'alike'], now: 'lost', type: 'warning', text: 'Now: 1 verified, 1 no longer in force' },
   { answers: ['lost', 'unknown'], now: 'lost', type: 'warning', text: 'Now: 1 not confirmed, 1 no longer in force' },
   { answers: ['lost', 'unknown'], left: ['shop.fixture.example'], now: 'lost', type: 'warning', text: 'Now: 1 not confirmed, 1 no longer in force, 1 not repaired', title: 'Proxy repair completed for some domains only' }
 ]
+// The second domain's answer is another one than the first one's.
+const status = ['502', '500']
 const line = {
   holds: /: verified over HTTPS on this host/,
-  unknown: /: cannot be confirmed now, Nginx answers with HTTP 502/,
+  unknown: /: cannot be confirmed now, Nginx answers with HTTP (?:502|500)/,
   unchecked: /: its site was found in Nginx and not checked yet/,
-  lost: /: the site was changed after the repair.*Repair again/
+  lost: /: verified before; it answers, but no longer with a valid private proof.*Repair again/,
+  alike: /: the real visitor address check did not pass; it could not be confirmed that two sources are told apart\. Repair it/
 }
 for (const kind of ['source', 'docker']) {
   test('the past outcome and what holds now, for every domain (' + kind + ')', { timeout: 240000 }, async (t) => {
@@ -373,6 +377,7 @@ for (const kind of ['source', 'docker']) {
         [seen.startsWith(title + ' ('), title],
         [seen.includes(text), text],
         ...answers.map((answer, i) => [new RegExp(domains[i].replaceAll('.', '\\.') + line[answer].source).test(seen), domains[i] + ' ' + answer]),
+        ...answers.map((answer, i) => [answer !== 'unknown' || seen.includes(domains[i] + ': cannot be confirmed now, Nginx answers with HTTP ' + status[i]), domains[i] + ' with its own status']),
         ...left.map(domain => [seen.includes(domain + ': not repaired, left as it was.'), domain + ' left out']),
         [!answers.includes('unknown') || /no reason to repair again: check that Nginx runs/.test(seen), 'what to do'],
         [answers.includes('lost') || !/Repair again/.test(seen), 'no repair asked for'],
@@ -381,7 +386,7 @@ for (const kind of ['source', 'docker']) {
       ]
       wrong.push(...expected.filter(([ok]) => !ok).map(([, what]) => name + ': ' + what))
     }
-    const report = ({ answers, left = [], full = answers.length }) => ({ state: 'succeeded', operation: 'repair-ip', phase: 'health', finishedAt, deployment: kind, notRepaired: left.map(domain => [domain, 'nginx-route-unsupported']), proof: { state: 'in-force', at: Math.floor(finishedAt / 1000), checked: Math.floor(Date.now() / 1000), full: full ? { at: Math.floor(finishedAt / 1000), domains: domains.slice(0, full) } : null, listed: true, domains: answers.map((answer, i) => [domains[i], answer, ...(answer === 'unknown' ? ['http-502'] : [])]), refused: left.map(domain => [domain, 'nginx-route-unsupported']) } })
+    const report = ({ answers, left = [], full = answers.length }) => ({ state: 'succeeded', operation: 'repair-ip', phase: 'health', finishedAt, deployment: kind, notRepaired: left.map(domain => [domain, 'nginx-route-unsupported']), proof: { state: 'in-force', at: Math.floor(finishedAt / 1000), checked: Math.floor(Date.now() / 1000), full: full ? { at: Math.floor(finishedAt / 1000), domains: domains.slice(0, full) } : null, listed: true, domains: answers.map((answer, i) => answer === 'alike' ? [domains[i], 'lost', 'proof-not-distinct'] : [domains[i], answer, ...(answer === 'unknown' ? ['http-' + status[i]] : [])]), refused: left.map(domain => [domain, 'nginx-route-unsupported']) } })
     // On the first page of the console, and in Access protection.
     for (const state of states) {
       await worker(report(state))

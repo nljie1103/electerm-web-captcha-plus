@@ -29,18 +29,28 @@ const domainOf = value => typeof value === 'string' && domainPattern.test(value)
 //   refused  [{ domain, code }] of domains without the proof although their
 //            site answers, or that the repair cannot cover
 //   listed   whether the host could see every site in front of the deployment
+//   untouched  the last repair failed before it changed anything
 // undefined: nothing is known, for example because the service is of an
 // earlier release that does not say, or no longer runs.
 const standings = new Set(['in-force', 'restored', 'off', 'changed', 'unrecorded'])
 const answers = new Set(['holds', 'lost', 'unknown', 'gone', 'unchecked'])
-const reasons = new Set(['proof-connect-failed', 'proof-tls-failed', 'proof-timeout', 'http-429', 'http-502', 'http-503', 'http-504'])
+// Why nothing is known of a domain (verification.py silence): no connection, or
+// exactly the status that proves nothing, a rate limit or a server's error.
+const silent = new Set(['proof-connect-failed', 'proof-tls-failed', 'proof-timeout'])
+const unusable = /^http-(?:429|5[0-9]{2})$/
+const reasonOf = (answer, why) => typeof why !== 'string'
+  ? null
+  : answer === 'unknown' && (silent.has(why) || unusable.test(why))
+    ? why
+    // Both visitors of the check were given the proof.
+    : answer === 'lost' && why === 'proof-not-distinct' ? why : null
 // Those proved before, those that never were, and those only seen in Nginx.
 const mostListed = 3 * mostDomains
 const seconds = value => Number.isSafeInteger(value) ? value * 1000 : null
 function proofOf(value, fresh) {
   // An earlier release said null for everything that is not in force, whether
   // the configuration was restored, the trust changed or nothing was proved.
-  if (value === null) return fresh ? { state: 'unrecorded', at: null, checked: null, full: null, domains: [], refused: undefined, listed: false } : undefined
+  if (value === null) return fresh ? { state: 'unrecorded', at: null, checked: null, full: null, domains: [], refused: undefined, listed: false, untouched: false } : undefined
   if (value === undefined || typeof value !== 'object') return undefined
   const state = value.state === undefined ? 'in-force' : value.state
   if (!standings.has(state) || !Array.isArray(value.domains) || (state === 'in-force' && seconds(value.at) === null)) return undefined
@@ -53,10 +63,11 @@ function proofOf(value, fresh) {
     checked: fresh ? seconds(value.checked) : null,
     // undefined: an earlier release has one date for everything.
     full: value.full === undefined ? undefined : seconds(value.full?.at) === null ? null : { at: seconds(value.full.at), domains: names(value.full.domains) },
-    domains: value.domains.slice(0, mostListed).filter(item => Array.isArray(item) && domainOf(item[0]) && answers.has(item[1])).map(([domain, answer, why]) => ({ domain, answer: fresh ? answer : 'unknown', why: fresh && reasons.has(why) ? why : null })),
+    domains: value.domains.slice(0, mostListed).filter(item => Array.isArray(item) && domainOf(item[0]) && answers.has(item[1])).map(([domain, answer, why]) => ({ domain, answer: fresh ? answer : 'unknown', why: fresh ? reasonOf(answer, why) : null })),
     // undefined: an agent of an earlier release does not name them here.
     refused: Array.isArray(value.refused) ? notRepaired(value.refused) : undefined,
-    listed: fresh && value.listed === true
+    listed: fresh && value.listed === true,
+    untouched: value.untouched === true
   }
 }
 function privateDirectory(path) {

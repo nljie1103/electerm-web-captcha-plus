@@ -8,6 +8,8 @@
 # to its passwordless grants. Also covers the helper's lifecycle:
 #   f2  an include a non-root user can write is refused before Nginx parses it
 #   f4  a repair interrupted between apply and commit is rolled back on restart
+#   reload  Nginx does not reload, neither for the change nor for undoing it:
+#       that is not called a rollback, and the next run completes it
 #   permissions  online update and console repair are independent: every
 #       combination, each withdrawn alone, without touching the repaired
 #       site; terminal repair needs no console permission; Detect and Verify
@@ -26,7 +28,7 @@ probe=(--resolve "$domain:443:127.0.0.1")
 settings=$HOME/electerm-data/captcha-plus
 site=$(site_path "$domain")
 untrusted=$(untrusted_include_path)
-default_steps='boundary f2 f4 repair permissions f3'
+default_steps='boundary f2 f4 reload repair permissions f3'
 [ "${LAYOUT:-system}" = panel ] && default_steps="$default_steps outside"
 STEPS=${STEPS:-$default_steps}
 
@@ -168,6 +170,54 @@ sudo -K
 [ ! -e "$settings/proxy-repair-journal.json" ] || fail 'repair journal left behind'
 wait_status 200 http://127.0.0.1:5577/ 60
 pass 'site, .env and service restored; console told'
+;;
+
+reload)
+step 'A reload that fails, also for the undo: not called a rollback, and completed by the next run'
+wait_capability
+helper_dir=$(dirname "$helper")
+unit=$(systemctl list-units --all --plain --no-legend 'captcha-plus-update-*' | awk '{print $1}' | head -1)
+# The last repair as the terminal shows it.
+last_repair() {
+  python3 - "$EXT_DIR/scripts" "$settings" <<'PY'
+import io
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+import tui
+from manager import status
+from proxy_repair import verification
+
+found = verification.last_repair(verification.load(Path(sys.argv[2])))
+print(status.last_repair_text(tui.UI(io.StringIO(), 'zh', False), {'last_repair': found}))
+PY
+}
+# A stopped master takes no reload: no new worker appears.
+master=$(pgrep -fo '^nginx: master process')
+admin kill -STOP "$master"
+enqueue_repair
+result=$(wait_repair)
+admin kill -CONT "$master"
+[ "$result" = 'failed rollback-incomplete' ] || { worker_journal; fail "repair without a reload: $result"; }
+[ "$(sudo -n "$helper" status)" = '{"protocol": 2, "pending": true}' ] || fail 'control: the helper has nothing to undo'
+[ -e "$settings/proxy-repair-journal.json" ] || fail 'the next run is not told'
+said=$(last_repair)
+grep -q '未完全撤销.*nginx-unavailable' <<<"$said" || fail "the terminal says: $said"
+! grep -q '已回滚' <<<"$said" || fail "the terminal says: $said"
+grep -q 'First failure: nginx-unavailable' <<<"$(worker_journal)" || { worker_journal; fail 'the log does not say why it failed first'; }
+pass "$said"
+admin systemctl restart "$unit"
+for _ in $(seq 60); do [ "$(status_field notice)" != repair-recovered ] || break; sleep 1; done
+[ "$(status_field notice) $(status_field errorCode)" = 'repair-recovered nginx-unavailable' ] || { worker_journal; fail 'the restarted service did not complete the undo'; }
+[ "$(sudo -n "$helper" status)" = '{"protocol": 2, "pending": false}' ] || fail 'helper still pending'
+[ ! -e "$helper_dir/pending.json" ] && [ ! -e "$settings/proxy-repair-journal.json" ] || fail 'a journal was left behind'
+cmp -s "$site" "$HOME/site.original" || { diff "$HOME/site.original" "$site" || true; fail 'site not restored'; }
+cmp -s "$HOST_DIR/.env" "$HOME/env.original" || fail '.env changed'
+expect_status 200 "https://$domain/" "${probe[@]}"
+said=$(last_repair)
+grep -q '失败，已回滚' <<<"$said" || fail "the terminal says: $said"
+pass "$said"
 ;;
 
 repair)

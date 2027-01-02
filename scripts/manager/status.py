@@ -2,9 +2,11 @@
 
 collect() only looks: files, `docker inspect`, `systemctl is-active`, the
 process list, one request to the service's own loopback listener and, after
-a proxy repair, one HTTPS request per repaired domain to this host's own
-Nginx (proxy_repair/verification.py). It never contacts GitHub, never starts or wakes Tianai, restarts nothing and
-writes nothing, so it can run every time the menu opens. What cannot be read
+a proxy repair, the whole proof of each domain in question: two HTTPS requests
+to this host's own Nginx, one for each of the two visitors, without retries
+(proxy_repair/verification.py). It never contacts GitHub, never starts or wakes
+Tianai, restarts nothing and writes nothing, so it can run every time the menu
+opens. What cannot be read
 is "unknown", never assumed to be fine; "verified" is used only for what was
 actually verified and recorded.
 """
@@ -339,16 +341,24 @@ REPAIRED_FROM = {
 def last_repair_text(ui, state):
     """The last repair as what it is, something of the past: neither the
     permission nor what holds now."""
+    from proxy_repair import verification
+
     found = state.get('last_repair')
     if not found:
         return ui.t('没有记录', 'none on record')
     zh, en, color = REPAIRED.get(found.get('result'), ('未知', 'unknown', '33'))
     if found.get('result') == 'failed':
-        undone = found.get('code') != 'rollback-incomplete'
-        zh += '，已回滚' if undone else '，未完全撤销'
-        en += ', rolled back' if undone else ', not undone completely'
-        reason = messages.code(found.get('code'), ui.lang).rstrip('。.')
-        zh, en = f'{zh}（{reason}）', f'{en} ({reason})'
+        code, cause = found.get('code'), found.get('cause')
+        if code in verification.UNFINISHED:
+            zh, en = zh + '，未完全撤销', en + ', not undone completely'
+        elif found.get('untouched'):
+            zh, en = zh + '，未作更改', en + ', nothing was changed'
+        else:
+            zh, en = zh + '，已回滚', en + ', rolled back'
+        reason = messages.code(code, ui.lang).rstrip('。.')
+        # The code alone: its text is that of a repair that was undone.
+        first = ui.t(f'；最初的失败：{cause}', f'; it failed first with: {cause}') if cause else ''
+        zh, en = f'{zh}（{reason}{first}）', f'{en} ({reason}{first})'
     where = REPAIRED_FROM.get(found.get('by'), ('', ''))
     return f'{when(found["at"])} ' + ui.t(where[0], where[1] + ' ') + ui.paint(color, ui.t(zh, en))
 
@@ -361,7 +371,7 @@ def answered(state, *answers, why=None):
 
 # (one answer of verification.current, in words for a count, for one domain).
 ANSWERS = {
-    'lost': (('个已失效', 'no longer in force'), ('不再发送私有证明', 'no longer sends the private proof')),
+    'lost': (('个已失效', 'no longer in force'), ('能够应答，但不再有有效的私有证明', 'answers, but no longer with a valid private proof')),
     'left': (('个未修复', 'not repaired'), ('未修复', 'not repaired')),
     'unknown': (('个无法确认', 'not confirmed'), ('没有可用的应答', 'gives no usable answer')),
     'gone': (('个已没有站点', 'without a site'), ('Nginx 中已没有指向本部署的站点', 'no site of Nginx leads here under this name any more')),
@@ -372,13 +382,19 @@ ANSWERS = {
 
 def why_text(answer, why):
     """(zh, en) of one domain's answer, with its reason."""
-    from proxy_repair import diagnosis
+    from proxy_repair import diagnosis, verification
 
     zh, en = ANSWERS[answer][1]
     if answer == 'unknown' and why:
         zh, _, en = diagnosis.silent_text(why).partition(' / ')
+    if why == verification.NOT_DISTINCT:
+        zh, _, en = diagnosis.FAILED[why].partition(' / ')
+        return f'{zh}，需要修复', f'{en}; needs a repair'
     if answer == 'left' and why == 'proxy-proof-failed':
-        return '没有带上私有证明，需要修复', 'does not carry the private proof; needs a repair'
+        return (
+            '能够应答，但没有有效的私有证明，需要修复',
+            'answers without a valid private proof; needs a repair',
+        )
     if answer == 'left' and why:
         # The fact; what to do about it is said by the check itself.
         reasons = messages.code(why, 'zh').split('。')[0], messages.code(why, 'en').split('. ')[0]
@@ -458,20 +474,33 @@ def advice(state):
     same in every view. 'repair': the site answers without the proof, only a
     repair puts it back; 'reach': no usable answer, which says nothing about
     the proof; 'check': nobody looked yet."""
+    from proxy_repair import diagnosis, verification
+
     out = []
-    lost, left = answered(state, 'lost'), answered(state, 'left', why='proxy-proof-failed')
+    mixed = answered(state, 'lost', 'left', why=verification.NOT_DISTINCT)
+    lost = ', '.join(
+        d
+        for d, answer, why in state.get('real_ip_domains') or ()
+        if answer == 'lost' and why != verification.NOT_DISTINCT
+    )
+    left = answered(state, 'left', why='proxy-proof-failed')
+    if mixed:
+        zh, _, en = diagnosis.FAILED[verification.NOT_DISTINCT].partition(' / ')
+        out.append(('repair', f'{mixed}：{zh}，需要修复。', f'{mixed}: {en}; it needs a repair.'))
     if lost:
         out.append((
             'repair',
-            f'{lost} 的 Nginx 站点在修复后被改动（例如面板重新生成了配置），真实访客 IP 已不可用，需要重新修复。',
-            f'The Nginx site of {lost} changed after the repair (a panel may have written it again); the real client '
-            'IP is no longer available and needs another repair.',
+            f'{lost} 此前已验证，现在能够应答，但不再有有效的私有证明，真实访客 IP 已不可用，需要重新修复。'
+            '修复后由面板或人工重新生成站点配置是常见原因。',
+            f'{lost} was verified before and answers, but no longer with a valid private proof; the real client IP is not '
+            'available and needs another repair. A site configuration written again since the repair, by a panel or by '
+            'hand, is a common cause.',
         ))  # fmt: skip
     if left:
         out.append((
             'repair',
-            f'{left} 的 Nginx 站点能够应答，但没有带上私有证明，需要修复。',
-            f'The Nginx site of {left} answers without the private proof and needs a repair.',
+            f'{left} 的 Nginx 站点能够应答，但没有有效的私有证明，需要修复。',
+            f'The Nginx site of {left} answers without a valid private proof and needs a repair.',
         ))  # fmt: skip
     silent = answered(state, 'unknown')
     if silent:

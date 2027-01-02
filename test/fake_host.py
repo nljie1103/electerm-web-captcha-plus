@@ -37,6 +37,25 @@ KEYS = {
 }
 
 
+# The installer's own loops ask a service again every second for up to half a
+# minute. What a stand-in answers changes only when a program tells it to, so the
+# time in between passes at once: the same questions, in the same order, until
+# the same deadline. Anything shorter is waited for as it is.
+CLOCK = """import time
+
+
+def quick(real=time.monotonic, wait=time.sleep, ahead=[0.0]):
+    def sleep(seconds):
+        if seconds < 1:
+            wait(seconds)
+        else:
+            ahead[0] += seconds
+
+    time.monotonic, time.sleep = lambda: real() + ahead[0], sleep
+
+
+quick()
+"""
 # Replaces manager.environment.builtin() in every program of the host.
 PANEL = """import importlib.util
 import sys
@@ -87,7 +106,9 @@ class Service(http.server.BaseHTTPRequestHandler):
 
 
 class Host:
-    def __init__(self, case):
+    def __init__(self, case, quick=True):
+        """quick=False: every wait takes its time, for a test about time."""
+        self.clock = CLOCK if quick else ''
         work = tempfile.TemporaryDirectory()
         case.addCleanup(work.cleanup)
         self.case = case
@@ -113,7 +134,15 @@ class Host:
             'LANG': 'C.UTF-8',
             'COLUMNS': '100',
             'NO_COLOR': '1',
+            'PYTHONPATH': str(self.customized()),
         }
+
+    def customized(self, more=''):
+        """What Python runs first in every program of this host."""
+        folder = self.root / 'site'
+        folder.mkdir(exist_ok=True)
+        (folder / 'sitecustomize.py').write_text(self.clock + more)
+        return folder
 
     def save(self, data):
         self.world.write_text(json.dumps(data))
@@ -261,12 +290,7 @@ class Host:
         jobs = self.root / 'panel' / 'class' / 'jobs.py'
         jobs.parent.mkdir(parents=True, exist_ok=True)
         jobs.write_text('# not read any further\n')
-        folder = self.root / 'site'
-        folder.mkdir(exist_ok=True)
-        (folder / 'sitecustomize.py').write_text(
-            PANEL.format(marker=str(jobs), roots=[str(r) for r in roots])
-        )
-        self.env['PYTHONPATH'] = str(folder)
+        self.customized(PANEL.format(marker=str(jobs), roots=[str(r) for r in roots]))
 
     # Running the command
 

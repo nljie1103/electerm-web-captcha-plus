@@ -47,7 +47,7 @@ from pathlib import Path
 
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-from job_errors import JobError, failing_as  # noqa: E402
+from job_errors import CODES, JobError, failing_as  # noqa: E402
 from manager import (  # noqa: E402
     common,
     compose_registration,
@@ -484,7 +484,9 @@ def process(queue, dep, release, progress_status, caps):
     except Exception as exc:
         code = exc.code if isinstance(exc, JobError) else 'unexpected'
         cause = exc.__cause__ or exc
-        print('Host job failed:', code, type(cause).__name__, flush=True)
+        first = getattr(cause, 'code', None)
+        also = [first] if first in CODES and first != code else []
+        print('Host job failed:', code, type(cause).__name__, *also, flush=True)
         failed_domain = getattr(cause, 'domain', None)
         result = 'failed'
         error = 'failed-' + phase
@@ -949,6 +951,32 @@ class StartWatcher:
         return [cid for cid in dict.fromkeys(ids) if cid]
 
 
+def after_interruption(queue, dep):
+    """(error code, operation, notice) of a job the previous agent did not finish,
+    or None; see update_agent.after_interruption."""
+    from proxy_repair import docker_job
+
+    claimed = queue.lstat('active.json') is not None
+    repair = docker_job.journal_exists(dep.home)
+    if not claimed and not repair:
+        return None
+    code, notice = 'interrupted', None
+    if repair:
+        try:
+            docker_job.recover(dep)
+            notice = 'repair-recovered'
+            code = update_agent.first_reason(docker_host.agent_dir(dep.home))
+        except Exception as exc:
+            code = exc.code if isinstance(exc, JobError) else 'rollback-incomplete'
+            if code == 'installer-busy':
+                if not claimed:
+                    return None
+                code = 'rollback-incomplete'
+    queue.unlink('request.json')
+    queue.unlink('active.json')
+    return code, 'repair-ip' if repair else 'update', notice
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--docker-home', required=True)
@@ -1003,19 +1031,9 @@ def main(argv=None):
                 refused=previous.get('notRepaired') or [],
                 finished=previous.get('finishedAt'),
             )
-    from proxy_repair import docker_job
-
-    interrupted_repair = docker_job.journal_exists(dep.home)
-    if queue.lstat('active.json') or interrupted_repair:
-        # Never replay a job interrupted by a crash; undo an interrupted repair.
-        operation = 'repair-ip' if interrupted_repair else 'update'
-        code = 'interrupted'
-        if interrupted_repair:
-            try:
-                docker_job.recover(dep)
-                last['notice'] = 'repair-recovered'
-            except Exception as exc:
-                code = exc.code if isinstance(exc, JobError) else 'rollback-incomplete'
+    ended = after_interruption(queue, dep)
+    if ended:
+        code, operation, notice = ended
         last.update(
             state='failed',
             tag=None,
@@ -1023,12 +1041,11 @@ def main(argv=None):
             error='interrupted',
             operation=operation,
             code=code,
+            notice=notice,
             domain=None,
             refused=[],
             finished=update_agent.finished_now(),
         )
-        queue.unlink('request.json')
-        queue.unlink('active.json')
     guard = Guard(dep)
     watcher = StartWatcher(dep.filters())
 

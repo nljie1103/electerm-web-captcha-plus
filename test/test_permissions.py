@@ -845,6 +845,29 @@ class AgentJobs(unittest.TestCase):
     def test_a_terminal_repair_of_a_source_host_covers_every_domain_of_its_plan(self):
         # Passing on the first domain made the second look like "the host
         # changed": repair-ip stopped on every source host with two domains.
+        applied, _ = self.terminal_repair(lambda *a, **k: {})
+        self.assertEqual(applied, [['a.example', 'b.example']])
+
+    def test_the_result_of_a_failed_terminal_repair_says_whether_it_was_undone(self):
+        # The version and the page are as before in both cases: only the journal
+        # says that something is left to undo.
+        for code, left, words in (
+            ('proof-http-error', False, 'Verified: the previous deployment is back'),
+            ('rollback-incomplete', True, 'Failed: the previous state could not be confirmed'),
+        ):
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as settings:
+
+                def repair(*args, code=code, left=left, settings=Path(settings), **options):
+                    if left:
+                        (settings / web_job.JOURNAL).write_text('{}')
+                    raise JobError(code)
+
+                _, text = self.terminal_repair(repair, Path(settings))
+                self.assertIn('Rollback status: ' + words, text)
+
+    def terminal_repair(self, repair, settings=Path('/s')):
+        """(the sites of each authorization, the report) of repair-ip for two domains."""
+
         def assess(args, settings, domain=None, web=True):
             domains = [domain] if domain else ['a.example', 'b.example']
             return {
@@ -854,7 +877,13 @@ class AgentJobs(unittest.TestCase):
                 'web': web, 'explicit': True, 'real_ip': None, 'source': 'Nginx',
             }  # fmt: skip
 
-        applied, target = [], SimpleNamespace(path=Path('/srv/e'), unit='e.service')
+        applied = []
+        target = SimpleNamespace(
+            path=Path('/srv/e'),
+            unit='e.service',
+            installed=lambda: '1.0.0',
+            registered=lambda: True,
+        )
         args = SimpleNamespace(host='/srv/e', systemd='e.service', domain=None, yes=True, extension_dir=None)  # fmt: skip
         for module in (report, consent):
             module.reset()
@@ -863,9 +892,10 @@ class AgentJobs(unittest.TestCase):
             for obj, name, value in (
                 (host_actions, 'standalone_target', lambda args: target),
                 (host_actions, 'describe_target', lambda plan, target: None),
-                (host_actions.results, 'snapshot', lambda target: None),
-                (host_actions.results, 'watched', lambda *a: contextlib.nullcontext()),
-                (terminal_setup, 'private_settings_dir', lambda host: Path('/s')),
+                (host_actions.results, 'snapshot', lambda target: {'answers': 'loaded'}),
+                (host_actions.results, 'settled', lambda target, wanted: wanted),
+                (host_actions.results, 'service_text', lambda target: 'active'),
+                (terminal_setup, 'private_settings_dir', lambda host: settings),
                 (terminal_setup, 'assess', assess),
                 (terminal_setup, 'apply', lambda found: applied.append(found['domains']) or True),
                 (terminal_setup, 'record_result', lambda result: None),
@@ -873,12 +903,14 @@ class AgentJobs(unittest.TestCase):
                 (terminal_setup.deploy, 'managed', lambda path: True),
                 (terminal_setup.deploy, 'version', lambda path: '1.0.0'),
                 (terminal_setup.os, 'geteuid', lambda: 1000),
-                (web_job, 'repair_job', lambda *a, **k: {}),
+                (web_job, 'repair_job', repair),
             ):  # fmt: skip
                 stack.enter_context(patch.object(obj, name, value))
+            stack.enter_context(patch.dict('os.environ', {'CAPTCHA_PLUS_LANG': 'en'}))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
-            self.assertTrue(host_actions.run_repair_ip(args))
-        self.assertEqual(applied, [['a.example', 'b.example']])
+            with contextlib.suppress(JobError):
+                self.assertTrue(host_actions.run_repair_ip(args))
+            return applied, report.render()
 
     def test_a_docker_repair_names_the_domains_it_left_as_they_were(self):
         from proxy_repair import docker_job

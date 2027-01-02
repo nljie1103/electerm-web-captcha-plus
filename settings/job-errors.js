@@ -30,7 +30,9 @@ const text = {
   'proof-connect-failed': ['The change was applied, but Nginx could not be reached over HTTPS on this host; it was rolled back.', '修改已写入，但在本机无法通过 HTTPS 连接到 Nginx，已回滚。'],
   'proof-tls-failed': ['The change was applied, but the HTTPS connection to this site failed (TLS); it was rolled back. Check the site\'s certificate settings.', '修改已写入，但与该站点的 HTTPS 连接失败（TLS），已回滚。请检查站点的证书设置。'],
   'proof-timeout': ['The change was applied, but the site did not answer the HTTPS check in time; it was rolled back.', '修改已写入，但站点未在规定时间内响应 HTTPS 检查，已回滚。'],
-  'rollback-incomplete': ['Rollback was incomplete; inspect the host before retrying.', '回滚未完全完成，请先检查主机再重试。'],
+  'proof-http-error': ['The change was applied, but the site answered the HTTPS check with an HTTP error (429 or 5xx), so the result could not be confirmed; it was rolled back. Check the site and its service, then repair again.', '修改已写入，但站点以 HTTP 错误（429 或 5xx）应答 HTTPS 检查，无法确认修复结果，已回滚。请先排查站点与服务，再重新修复。'],
+  'proof-not-distinct': ['The change was applied, but the real visitor address check did not pass and it could not be confirmed that two sources are told apart; it was rolled back.', '修改已写入，但真实访客 IP 验证未通过，未能确认两个来源可以被正确区分，已回滚。'],
+  'rollback-incomplete': ['The rollback was not completed, or could not be confirmed. Check Nginx, the .env file or proxy trust, and the service on the host; the next repair completes the rollback first.', '撤销未完成或无法确认。请先检查宿主上的 Nginx、代理信任设置与服务；下一次修复会先补做撤销。'],
   'helper-upgrade-required': ['The web repair helper is from an earlier release. Run authorize-repair in the host terminal once to upgrade it.', '网页修复器来自旧版本。请在主机终端运行一次 authorize-repair 完成升级。'],
   'helper-busy': ['The privileged helper was busy with another operation; try again.', '特权修复器正在执行其他操作，请稍后重试。'],
   'helper-plan-invalid': ['The privileged helper plan is missing or invalid; re-authorize in the host terminal.', '特权修复器的计划缺失或无效，请在主机终端重新授权。'],
@@ -44,7 +46,7 @@ const text = {
   'nginx-route-unsupported': ['The site\'s location / contains something the repair cannot change safely. Run authorize-repair in the host terminal to see the directive.', '该站点的 location / 含有修复器无法安全处理的内容。请在宿主终端运行 authorize-repair 查看具体指令。'],
   'nginx-real-ip-unsafe': ['The site\'s real-IP settings would let visitors forge their address, or hide it. Run authorize-repair in the host terminal to see the directive.', '该站点的真实 IP 设置会让访客伪造地址，或无法得到访客地址。请在宿主终端运行 authorize-repair 查看具体指令。'],
   'nginx-test-failed': ['nginx -t rejected the configuration; nothing was reloaded.', 'nginx -t 未通过，未重新加载。'],
-  'repair-pending': ['An earlier repair was interrupted and is awaiting rollback; restart the updater service.', '之前的修复被中断，正在等待回滚；请重启更新服务。'],
+  'repair-pending': ['An earlier repair is still waiting to be undone, and was left as it is. Repair again, which completes that first, or restart the host task service.', '之前的修复仍在等待撤销，本次未作改动。请再次修复（会先补做撤销），或重启宿主任务服务。'],
   'site-edited': ['The Nginx site was edited after the repair; it was left unchanged for manual recovery.', '修复后 Nginx 站点被修改过，已保持原样以便手动恢复。']
 }
 

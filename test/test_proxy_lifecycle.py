@@ -174,12 +174,19 @@ class RecoveryTests(Workspace):
             )
             path.chmod(0o600)
 
-    def recover(self, pending, state='current'):
+    def recover(self, pending, state='current', left=False, sites=(), healthy=True):
+        undone = {'pending': left, 'sites': list(sites)}
+        plan = self.settings / 'proxy-repair.json'
+        plan.write_text(json.dumps({'domain': 'a.example', 'port': 5577, 'token': 'a' * 64}))
+        plan.chmod(0o600)
+        unwell = None if healthy else common.InstallError('down', 'health-check-failed')
         with patch.object(root_helper, 'helper_state', return_value=state), patch.object(
             root_helper, 'helper_status', return_value={'protocol': 2, 'pending': pending}
         ), patch.object(root_helper, 'fixed_sudo') as sudo, patch.object(
-            systemd, 'SystemdControl'
-        ) as control:
+            root_helper, 'helper_report', return_value=undone
+        ), patch.object(systemd, 'SystemdControl') as control, patch.object(
+            systemd, 'check_source_http', side_effect=unwell
+        ):
             outcome = web_job.recover_repair(self.settings, self.command)
         return (
             outcome,
@@ -193,10 +200,48 @@ class RecoveryTests(Workspace):
         self.assertEqual((self.host / '.env').read_text(), self.original)
         self.assertFalse((self.settings / web_job.JOURNAL).exists())
 
+    def test_a_rollback_that_undid_nothing_is_not_called_one(self):
+        self.prepare(self.updated)
+        with self.assertRaises(job_errors.JobError) as caught:
+            self.recover(True, left=True)
+        self.assertEqual(caught.exception.code, 'rollback-incomplete')
+        self.assertTrue((self.settings / web_job.JOURNAL).exists())
+
     def test_committed_repair_is_kept(self):
         self.prepare(self.updated)
         self.assertEqual(self.recover(False), ('completed', [], ['start']))
         self.assertEqual((self.host / '.env').read_text(), self.updated)
+
+    def test_an_undo_that_only_the_env_resisted_is_not_a_committed_repair(self):
+        # Nothing is pending and .env is the repair's, as after a commit. Two things
+        # tell: the proof is not in the sites, or the record says how it ended.
+        self.prepare(self.updated)
+        missing = [{'domain': 'a.example', 'proof': 'missing'}]
+        self.assertEqual(self.recover(False, sites=missing), ('recovered', [], ['stop', 'start']))
+        self.assertEqual((self.host / '.env').read_text(), self.original)
+
+    def test_the_record_of_an_incomplete_undo_is_enough_to_go_on_with_it(self):
+        self.prepare(self.updated)
+        verification.failed(self.settings, 'console', 'rollback-incomplete', 'proof-timeout')
+        self.assertEqual(self.recover(False), ('recovered', [], ['stop', 'start']))
+        repair = verification.last_repair(verification.load(self.settings))
+        self.assertEqual((repair['code'], repair['by']), ('proof-timeout', 'console'))
+
+    def test_a_service_that_does_not_answer_is_not_called_recovered(self):
+        self.prepare(self.original)
+        with self.assertRaises(job_errors.JobError) as caught:
+            self.recover(True, healthy=False)
+        self.assertEqual(caught.exception.code, 'rollback-incomplete')
+        self.assertTrue((self.settings / web_job.JOURNAL).exists())
+
+    def test_the_journal_of_a_repair_that_is_running_is_left_alone(self):
+        self.prepare(self.updated)
+        with common.operation_lock(self.host / web_job.LOCK):
+            with self.assertRaises(job_errors.JobError) as caught:
+                self.recover(True)
+        self.assertEqual(caught.exception.code, 'installer-busy')
+        self.assertEqual((self.host / '.env').read_text(), self.updated)
+        self.assertIsNone(verification.load(self.settings))
 
     def test_crash_before_env_change(self):
         self.prepare(self.original)

@@ -5,7 +5,7 @@
 //   configured-unverified   proxy trust is set, but this request did not come through it
 //   degraded                the trusted proxy no longer sends its private proof
 //   verified                this request's client address is verified
-//   repair-failed           the last repair failed (it was rolled back)
+//   repair-failed           the last repair failed (host-job.js says how it ended)
 export function proxyRepairState({ ipStatus, agent, whitelistEnabled = false }) {
   if (agent?.operation === 'repair-ip' && agent.state === 'failed') return 'repair-failed'
   if (ipStatus?.currentIp) return 'verified'

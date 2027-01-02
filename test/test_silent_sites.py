@@ -1,6 +1,6 @@
 """Sites that give no usable answer, asked for real: a server on loopback refuses
-the connection, breaks TLS, stays silent or answers 429, 502, 503 or 504, and
-the check, the record, the menu, the permission's result and what the console is
+the connection, breaks TLS, stays silent or answers 429 or 500 to 599, and the
+check, the record, the menu, the permission's result and what the console is
 told are read afterwards, for a source host and for a Docker deployment.
 
 Made up are only the sites Nginx has and the root helper. A missing answer is
@@ -57,11 +57,14 @@ SILENT = {
     'tls': ('无法与它建立 TLS 连接', 'proof-tls-failed'),
     'timeout': ('它没有在规定时间内应答', 'proof-timeout'),
     '429': ('Nginx 返回 HTTP 429', 'http-429'),
+    '500': ('Nginx 返回 HTTP 500', 'http-500'),
     '502': ('Nginx 返回 HTTP 502', 'http-502'),
     '503': ('Nginx 返回 HTTP 503', 'http-503'),
     '504': ('Nginx 返回 HTTP 504', 'http-504'),
+    '599': ('Nginx 返回 HTTP 599', 'http-599'),
 }
 NO_REPAIR = '这不代表需要重新修复'
+ALIKE = '真实访客 IP 验证未通过，未能确认两个来源可以被正确区分'
 REPAIR = '下一步请到安全控制台 → 访问防护 → 立即修复。'
 
 
@@ -83,7 +86,9 @@ class Sites:
         self.folder = Path(tempfile.mkdtemp())
         self.ports, self.closing = {}, []
         subprocess.run(
-            ['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=fixture',
+            ['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes',
+             '-days', '2', '-subj', '/CN=fixture',
+             '-addext', 'subjectAltName=' + ','.join(f'DNS:{name}.example' for name in ('a', 'b', 'c', 'old')),
              '-keyout', self.folder / 'key', '-out', self.folder / 'certificate'],
             check=True, capture_output=True,
         )  # fmt: skip
@@ -147,10 +152,12 @@ class Sites:
 
 
 class Deployment:
-    """What is in front of one deployment, and what each view says of it."""
+    """What is in front of one deployment, and what each view says of it.
+    trusted: this host trusts the sites' certificate; if not, every request is
+    made a second time without that, as with a CDN's origin certificate."""
 
-    def __init__(self, sites, folder, kind='source'):
-        self.sites, self.folder, self.kind = sites, folder, kind
+    def __init__(self, sites, folder, kind='source', trusted=True):
+        self.sites, self.folder, self.kind, self.trusted = sites, folder, kind, trusted
         self.trust = TRUST
         self.names = {}
         self.target = SimpleNamespace(kind=kind, answers=lambda: 'loaded', home=folder)
@@ -176,9 +183,15 @@ class Deployment:
         def request(domain, target, *args, source='127.0.0.2', **more):
             # A name without a site gets the default server, which knows no proof.
             second = source != '127.0.0.2'
-            where = self.sites.target(self.names.get(domain, '404'), int(second))
+            kind = self.names.get(domain, '404')
+            where = self.sites.target(kind, int(second))
             self.asked.append((domain, 2 if second else 1))
-            return real(domain, where, *args, **{**more, 'source': source, 'seconds': 1})
+            # One that stays silent never answers: no use in waiting long for
+            # it. The others get more time than they need, on a busy machine too.
+            silent = (kind[second] if isinstance(kind, tuple) else kind) == 'timeout'
+            return real(
+                domain, where, *args, **{**more, 'source': source, 'seconds': 0.3 if silent else 10}
+            )
 
         with contextlib.ExitStack() as stack:
             for obj, name, value in (
@@ -203,7 +216,12 @@ class Deployment:
             ):  # fmt: skip
                 stack.enter_context(patch.object(obj, name, value))
             stack.enter_context(patch.object(root_helper, 'helper_call', side_effect=changed))
-            stack.enter_context(patch.dict('os.environ', {'CAPTCHA_PLUS_LANG': 'zh'}))
+            known = {'CURL_CA_BUNDLE': str(self.sites.folder / 'certificate')}
+            stack.enter_context(
+                patch.dict(
+                    'os.environ', {'CAPTCHA_PLUS_LANG': 'zh', **(known if self.trusted else {})}
+                )
+            )
             yield
 
     def check(self, wait=0):
@@ -214,7 +232,11 @@ class Deployment:
         found = {}
         for _, level, text in rows:
             for domain in self.names:
-                if text.startswith(domain + ': ') and 'IP' not in text:
+                if (
+                    text.startswith(domain + ': ')
+                    and 'real-IP' not in text
+                    and '真实 IP' not in text
+                ):
                     found[domain] = (level, text)
         return found
 
@@ -260,6 +282,8 @@ class Deployment:
 
 
 class Asked(unittest.TestCase):
+    trusted = True
+
     @classmethod
     def setUpClass(cls):
         cls.sites = Sites()
@@ -269,10 +293,12 @@ class Asked(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.addCleanup(report.reset)
-        return Deployment(self.sites, Path(folder.name), kind)
+        return Deployment(self.sites, Path(folder.name), kind, self.trusted)
 
 
 class NothingVerifiedBefore(Asked):
+    trusted = False
+
     def test_no_answer_from_any_site_is_not_a_failure(self):
         for kind in ('source', 'docker'):
             for behaviour, (reason, why) in SILENT.items():
@@ -299,7 +325,7 @@ class NothingVerifiedBefore(Asked):
         self.assertEqual({level for level, _ in host.check().values()}, {'error'})
         code, line, warned, granted = host.shown()
         self.assertEqual(code, 'failed')
-        self.assertIn('a.example, b.example：没有带上私有证明，需要修复', line)
+        self.assertIn('a.example, b.example：能够应答，但没有有效的私有证明，需要修复', line)
         self.assertIn('在终端立即修复', warned[0])
         self.assertIn(REPAIR, granted)
         self.assertNotIn(NO_REPAIR, granted)
@@ -308,7 +334,7 @@ class NothingVerifiedBefore(Asked):
             host = self.deployment().now(**neighbours, b='404')
             host.check()
             code, line, warned, granted = host.shown()
-            self.assertIn('b.example：没有带上私有证明，需要修复', line)
+            self.assertIn('b.example：能够应答，但没有有效的私有证明，需要修复', line)
             self.assertIn(REPAIR, granted)
             self.assertEqual(NO_REPAIR in granted, neighbours != {'a': 'proof'})
             for name in neighbours:
@@ -372,7 +398,7 @@ class ANewDomain(Asked):
         # Back without the proof: a repair is what it needs.
         code, line, _, granted = host.now(a='proof', b='404').shown()
         self.assertEqual(code, 'partial')
-        self.assertIn('b.example：没有带上私有证明，需要修复', line)
+        self.assertIn('b.example：能够应答，但没有有效的私有证明，需要修复', line)
         self.assertIn(REPAIR, granted)
         # Back with it, for the one visitor it names and nobody else.
         code, line, _, _ = host.now(a='proof', b='proof').shown()
@@ -543,15 +569,21 @@ class TheSecondVisitor(Asked):
         for kind in ('source', 'docker'):
             host, before = self.host(kind, 'a', 'b')
             host.now(a=('proof', '204'), b='proof')
-            self.assertEqual(host.check()['a.example'][0], 'error')
+            level, text = host.check()['a.example']
+            self.assertEqual(level, 'error')
+            self.assertIn(ALIKE, text)
             code, line, warned, granted = host.shown()
             self.assertEqual(code, 'stale')
+            for text in (line, warned[0], granted):
+                self.assertIn(ALIKE, text)
+                # Nobody saw a panel write anything, nor that the proof is missing.
+                self.assertNotRegex(text, '面板|改动|没有带上|不再')
             self.assertTrue(line.startswith('1 个已验证，1 个已失效（a.example：'), line)
             self.assertIn('在终端立即修复', warned[0])
             self.assertIn(REPAIR, granted)
             self.assertNotIn(NO_REPAIR, granted)
             self.assertEqual(host.doctor()[0][0], 'error')
-            self.assertEqual(sorted(host.told()['domains']), [['a.example', 'lost'], ['b.example', 'holds']])  # fmt: skip
+            self.assertEqual(sorted(host.told()['domains']), [['a.example', 'lost', 'proof-not-distinct'], ['b.example', 'holds']])  # fmt: skip
             self.assertEqual(verification.load(host.folder)['full'], before['full'])
 
     def test_records_of_earlier_releases_do_not_hide_it(self):

@@ -22,7 +22,7 @@ import proxy_config
 from job_errors import JobError, failing_as
 from manager import common, docker_host, docker_install
 
-from . import nginx_route, repair_plan, root_helper, sudo_rule, verification
+from . import nginx_route, repair_plan, root_helper, sudo_rule, undo, verification
 
 JOURNAL = 'repair-journal.json'
 
@@ -125,6 +125,11 @@ def repair(dep, target, progress, web):
             stack.enter_context(
                 common.operation_lock(dep.home / 'install.lock', common.GUARD_WAIT_SECONDS)
             )
+        if journal_exists(dep.home):
+            # An earlier repair left its undo incomplete, or was interrupted.
+            undo.recovered(
+                docker_host.agent_dir(dep.home), lambda: undo_interrupted(dep, later_edits=True)
+            )
         with failing_as('host-config-changed'):
             env, port, network, address = live_facts(dep)
             common.require(
@@ -138,26 +143,36 @@ def repair(dep, target, progress, web):
         trust = docker_host.trust_file(dep.home)
         old = docker_host.read_host_file(trust)
         progress('backup')
+
+        def journal(updated):
+            # updated: what is about to be written, or None before that.
+            record = {'trust': old, 'helper': str(helper), 'updated': updated}
+            docker_host.atomic_private(journal_path(dep.home), json.dumps(record))
+
         with failing_as('env-update-failed'):
             docker_host.ensure_agent_dir(dep.home)
-            docker_host.atomic_private(
-                journal_path(dep.home), json.dumps({'trust': old, 'helper': str(helper)})
-            )
-        applied = changed = False
+            journal(None)
+        sites = None
+        # tried: the helper was asked to change Nginx, whatever came of it.
+        tried = applied = changed = fresh = False
         try:
             progress('install')
             with failing_as('helper-check-failed'):
                 root_helper.helper_call(helper, 'check', admin=True)
-                sites = nginx_route.survey_domains(domains, helper, admin=True)
+                found = root_helper.nothing_pending(helper, admin=True)
+                sites = nginx_route.survey_domains(domains, helper, True, found)
             with failing_as('helper-apply-failed'):
+                tried = True
                 root_helper.helper_call(helper, 'apply', admin=True)
             applied = True
             # Always restarted: the running process may predate the trust file.
             with failing_as('env-update-failed'):
+                journal(root_helper.sha256(desired))
                 changed = True
                 set_trust(dep, desired)
             with failing_as('service-restart-failed'):
                 restart(dep)
+                fresh = desired == old
             progress('health')
             with failing_as('health-check-failed'):
                 docker_install.check_http(dep.cmd, dep.service, True)
@@ -167,18 +182,27 @@ def repair(dep, target, progress, web):
             with failing_as('helper-apply-failed'):
                 root_helper.helper_call(helper, 'commit', admin=True)
         except BaseException as exc:
-            failures = rollback(dep, old, helper, applied, changed)
-            verification.failed(
+            back = None
+            # What another repair left pending is not touched, and not judged.
+            if tried and undo.reason(exc) != 'repair-pending':
+                back = undo.Undo(undo.known(sites))
+                if changed:
+                    # fresh: the container has started with this very trust.
+                    back.step(lambda: put_back(dep, desired, old, fresh))
+                # When apply failed, the helper has undone it, or failed at that
+                # too: it is asked below, and not made to try once more.
+                if applied:
+                    back.step(lambda: root_helper.helper_call(helper, 'rollback', admin=True))
+                back.step(lambda: undo.require_sites(helper, back.before, admin=True))
+                back.step(lambda: require_trust(dep, old))
+                back.step(lambda: docker_install.check_http(dep.cmd, dep.service, True))
+            undo.conclude(
                 docker_host.agent_dir(dep.home),
                 'console' if web else 'terminal',
-                'rollback-incomplete' if failures else getattr(exc, 'code', None) or 'interrupted',
+                journal_path(dep.home),
+                exc,
+                back,
             )
-            if failures:
-                print('Proxy repair rollback incomplete; inspect host logs and backups', flush=True)
-                if isinstance(exc, Exception):
-                    raise JobError('rollback-incomplete') from exc
-            else:
-                journal_path(dep.home).unlink(missing_ok=True)
             raise
         journal_path(dep.home).unlink(missing_ok=True)
         verification.save(
@@ -190,35 +214,80 @@ def repair(dep, target, progress, web):
         return result
 
 
-def rollback(dep, old, helper, applied, changed):
-    failures = []
+def put_back(dep, written, old, fresh=False):
+    """The proxy trust as it was, unless somebody changed it since, and the
+    container restarted with it."""
+    if docker_host.read_host_file(docker_host.trust_file(dep.home)) == written != old:
+        set_trust(dep, old)
+    if not fresh:
+        restart(dep)
 
-    def attempt(fn):
-        try:
-            fn()
-        except Exception as e:
-            failures.append(type(e).__name__)
 
-    if changed:
-        attempt(lambda: set_trust(dep, old))
-        attempt(lambda: restart(dep))
-    if applied:
-        attempt(lambda: root_helper.helper_call(helper, 'rollback', admin=True))
-    return failures
+def require_trust(dep, old):
+    undo.require(
+        docker_host.read_host_file(docker_host.trust_file(dep.home)) == old,
+        'The proxy trust differs from that of before the repair',
+    )
 
 
 def recover(dep):
-    """Undo a repair the previous agent left half done (journal present)."""
-    raw = docker_host.read_private(journal_path(dep.home))
-    record = json.loads(raw) if raw else {}
-    common.require(set(record) == {'trust', 'helper'}, 'Invalid repair journal')
-    helper = Path(record['helper'])
-    common.require(helper.parent.parent == root_helper.ROOT, 'Invalid repair journal')
-    now = docker_host.read_host_file(docker_host.trust_file(dep.home))
-    failures = rollback(dep, record['trust'], helper, helper.exists(), now != record['trust'])
-    if failures:
-        raise JobError('rollback-incomplete')
-    journal_path(dep.home).unlink(missing_ok=True)
+    """Undo a repair the previous agent left half done (journal present).
+    'recovered', or JobError. installer-busy: another run holds the deployment,
+    nothing was touched, and the journal may be that run's own."""
+
+    def locked():
+        with contextlib.ExitStack() as stack:
+            with failing_as('installer-busy'):
+                stack.enter_context(common.operation_lock(dep.home / 'install.lock'))
+            return undo_interrupted(dep)
+
+    return undo.recovered(docker_host.agent_dir(dep.home), locked)
+
+
+def undo_interrupted(dep, later_edits=False):
+    """What recover does, for a caller that holds the operation lock.
+
+    The helper restores the sites only while its own journal is pending, and only
+    if they still match the digests it recorded; the trust only if it still is what
+    that repair wrote. One changed since then needs a person, or stays as it is for
+    a repair that writes its own (later_edits).
+    """
+    with failing_as('rollback-incomplete'):
+        raw = docker_host.read_private(journal_path(dep.home))
+        record = json.loads(raw) if raw else {}
+        # Releases before v0.16.2 did not note what they were about to write ('updated').
+        common.require(
+            set(record) in ({'trust', 'helper'}, {'trust', 'helper', 'updated'}),
+            'Invalid repair journal',
+        )
+        helper, old = Path(record['helper']), record['trust']
+        common.require(helper.parent.parent == root_helper.ROOT, 'Invalid repair journal')
+        now = docker_host.read_host_file(docker_host.trust_file(dep.home))
+        if 'updated' in record:
+            changed = record['updated'] is not None
+            ours = changed and now is not None and root_helper.sha256(now) == record['updated']
+        else:
+            changed = ours = now != old
+        # Another trust by now was written by somebody else.
+        same = ours or now == old
+        undo.require(same or later_edits, 'The proxy trust was changed since the repair')
+        if helper.exists():
+            pending = root_helper.helper_status(helper, admin=True)['pending']
+            before = verification.sites_before(docker_host.agent_dir(dep.home))
+            if pending:
+                root_helper.helper_call(helper, 'rollback', admin=True)
+            # Nothing pending and nothing known of before: there is nothing to see.
+            if pending or before:
+                same = undo.require_sites(helper, before, True, later_edits) and same
+        if ours and now != old:
+            set_trust(dep, old)
+            require_trust(dep, old)
+        if changed:
+            # Whether the container started again with it is not known.
+            restart(dep)
+        docker_install.check_http(dep.cmd, dep.service, True)
+        journal_path(dep.home).unlink(missing_ok=True)
+    return 'recovered' if same else 'settled'
 
 
 def assess(dep, domain, registered=True):

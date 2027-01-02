@@ -42,24 +42,24 @@ export default function ProxyRepairPanel({ lang, disabled, call, job, ip, peer, 
       setSending(false)
     }
   }
+  const ended = repair && ['succeeded', 'failed'].includes(agent.state)
+  const result = ended ? repairState(agent) : null
   const states = {
     'not-configured': ['default', t('Not configured', '未配置')],
     'configuration-required': ['orange', t('Configuration required', '需要配置')],
     'configured-unverified': ['blue', t('Configured, not verified for this connection', '已配置，当前连接未验证')],
-    'degraded': ['orange', t('Degraded: the proxy no longer sends its proof', '降级：代理不再发送私有证明')],
+    'degraded': ['orange', t('Degraded: no valid proof from the proxy', '降级：代理没有发送有效的私有证明')],
     'verified': ['green', t('Verified', '已验证')],
-    'failed': ['red', t('Repair failed (rolled back)', '修复失败（已回滚）')],
+    'failed': ['red', result?.untouched ? t('Repair failed, nothing was changed', '修复失败，未作更改') : t('Repair failed (rolled back)', '修复失败（已回滚）')],
     'stuck': ['red', t('Repair failed, not undone completely', '修复失败，未完全撤销')]
   }
-  const ended = repair && ['succeeded', 'failed'].includes(agent.state)
   // This connection's own state comes first: a failed repair that a later one
   // made good, or an address verified otherwise, is not a failure now.
-  const result = ended ? repairState(agent) : null
   const shown = ['failed', 'stuck'].includes(result?.then) && state !== 'verified' ? result.then : state
   // A repair that worked before and does not now (settings/ip-whitelist.js).
   const why = {
     'untrusted-peer': t('This connection did not come from the trusted proxy. If you opened this page through the site\'s domain, the proxy\'s address has changed, for example because the Docker network was recreated: repair again.', '当前连接不是来自受信任的代理。如果您是通过站点域名打开本页，说明代理地址已变化（例如 Docker 网络被重建），请重新修复。'),
-    'proxy-proof-missing': t('The site in front of this console no longer sends the private proof. Its Nginx configuration was probably regenerated, or this domain is not covered: repair again.', '当前站点不再发送私有证明：其 Nginx 配置可能已被重新生成，或该域名不在修复范围内，请重新修复。')
+    'proxy-proof-missing': t('This connection came through the trusted proxy without a valid private proof. The Nginx configuration of the site may have been written again, or this domain is not covered: repair again.', '当前连接经过受信任的代理，但没有带来有效的私有证明：站点的 Nginx 配置可能已被重新生成，或该域名不在修复范围内，请重新修复。')
   }[state === 'degraded' || state === 'configured-unverified' ? reason : null]
   const [stateColor, stateText] = states[shown] || states['not-configured']
   const grant = agent?.capabilities?.repair

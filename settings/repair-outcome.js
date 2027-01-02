@@ -23,6 +23,10 @@ const silence = (why, t) => ({
   'proof-timeout': t('it does not answer in time', '它没有在规定时间内应答')
 }[why] || (why ? t('Nginx answers with HTTP ', 'Nginx 返回 HTTP ') + why.slice(5) : t('it gave no answer over HTTPS on this host', '在宿主上经 HTTPS 访问时没有应答')))
 
+// Both visitors of the check got the proof. More is not known: neither that a
+// panel wrote the site again, nor that the proof is missing.
+const notDistinct = 'proof-not-distinct'
+
 // { type, title, now, lines }: title is the outcome with its date, a thing of
 // the past; now says what holds at present; lines explain, domain by domain,
 // and when all of them were last verified together.
@@ -41,6 +45,7 @@ export function repairOutcome(agent, t, lang) {
     stuck: dated('Proxy repair failed, and undoing it was not completed', '代理修复失败，且未能完全撤销修改'),
     resolved: dated('An earlier proxy repair failed', '较早的一次代理修复曾失败')
   }
+  const apart = t(': the real visitor address check did not pass; it could not be confirmed that two sources are told apart. Repair it.', '：真实访客 IP 验证未通过，未能确认两个来源可以被正确区分，需要修复。')
   const lines = []
   if (['failed', 'stuck'].includes(then)) {
     lines.push([
@@ -64,12 +69,16 @@ export function repairOutcome(agent, t, lang) {
       unknown: () => silent
         ? t(': cannot be confirmed now, because nobody looked', '：当前无法确认，因为没有进行检查')
         : t(': cannot be confirmed now, ', '：当前无法确认，') + silence(why, t),
-      lost: () => t(': the site was changed after the repair, for example written again by a panel, and no longer sends the private proof. Repair again.', '：站点在修复后被改动（例如面板重新生成了配置），不再发送私有证明，请重新修复。'),
+      lost: () => why === notDistinct
+        ? apart
+        : t(': verified before; it answers, but no longer with a valid private proof. A site written again since the repair, for example by a panel, is a common cause. Repair again.', '：此前已验证，现在能够应答，但不再有有效的私有证明。修复后站点配置被重新生成（例如由面板）是常见原因，请重新修复。'),
       gone: () => t(': verified before, but no site of Nginx leads to this deployment under this name any more. If that was intended, run “Detect and Verify” on the host.', '：此前已验证，但 Nginx 中已没有以此域名指向本部署的站点。如属有意移除，请在宿主运行“检测与验证”。'),
       unchecked: () => t(': its site was found in Nginx and not checked yet. Run “Detect and Verify” on the host.', '：在 Nginx 中发现了它的站点，但尚未检查。请在宿主运行“检测与验证”。'),
-      left: () => code === 'proxy-proof-failed'
-        ? t(': the site answers without the private proof. Repair it.', '：站点能够应答，但没有带上私有证明，需要修复。')
-        : t(': not repaired, left as it was. ', '：未修复，保持原样。') + jobErrorText(code, lang)
+      left: () => code === notDistinct
+        ? apart
+        : code === 'proxy-proof-failed'
+          ? t(': the site answers without a valid private proof. Repair it.', '：站点能够应答，但没有有效的私有证明，需要修复。')
+          : t(': not repaired, left as it was. ', '：未修复，保持原样。') + jobErrorText(code, lang)
     }[state]()))
     if (now && (count('unknown') || (now === 'unconfirmed' && !domains.length))) {
       lines.push(silent || !count('unknown')

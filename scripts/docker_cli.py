@@ -321,8 +321,13 @@ def run_repair(args):
     report.stage('nginx')
     common.require(consent.approved('docker-repair-run', facts, lambda p: None), 'Not approved')
     docker_job.install_helper(found)
-    report.touched()
-    result = docker_job.repair(dep, found, terminal_setup.show_progress, web=False)
+    target = Target('docker', dep.compose, service=dep.service, project=dep.project)
+    # With a journal left, the repair was not undone completely.
+    with results.watched(
+        target, results.snapshot(target), also=lambda: not docker_job.journal_exists(dep.home)
+    ):
+        report.touched()
+        result = docker_job.repair(dep, found, terminal_setup.show_progress, web=False)
     terminal_setup.record_result(result)
     return True
 

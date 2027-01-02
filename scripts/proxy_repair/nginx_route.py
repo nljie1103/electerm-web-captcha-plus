@@ -473,8 +473,9 @@ def proof_check(domain, target=None, seconds=10, wait=None):
     The helper of an earlier release returns while Nginx is still changing
     to the new configuration, so a missing proof is asked for again briefly
     (wait, in seconds). The second visitor's request counts only when it was
-    really answered: an error of Nginx or its rate limit is not the refusal
-    that is looked for.
+    really answered: a rate limit or the error of a server (verification.unusable)
+    is not the refusal that is looked for. The failure's code says which of the
+    three it was: no usable answer, no valid proof, or two visitors not told apart.
     """
     target = target or DEFAULT_TARGET
     deadline = time.monotonic() + (RELOAD_SECONDS if wait is None else wait)
@@ -489,17 +490,32 @@ def proof_check(domain, target=None, seconds=10, wait=None):
             time.sleep(0.5)
 
     status, trusted = ask('127.0.0.2', lambda status: status == 204)
+    if verification.unusable(status):
+        raise ProofFailed(
+            domain,
+            f'the first visitor of the check got no usable answer (HTTP {status})',
+            'proof-http-error',
+            status,
+        )
     if status != 204:
         raise ProofFailed(
-            domain, f'the HTTPS route does not carry the proxy proof (HTTP {status})', status=status
+            domain, f'the HTTPS route carries no valid proxy proof (HTTP {status})', status=status
         )
-    other, _ = ask('127.0.0.3', lambda status: status not in verification.NO_SERVICE)
-    if other in verification.NO_SERVICE:
+    other, _ = ask('127.0.0.3', lambda status: not verification.unusable(status))
+    if verification.unusable(other):
         raise ProofFailed(
-            domain, f'the second visitor of the check got no answer (HTTP {other})', status=other
+            domain,
+            f'the second visitor of the check got no usable answer (HTTP {other})',
+            'proof-http-error',
+            other,
         )
     if other == 204:
-        raise ProofFailed(domain, 'two visitors were given the same address')
+        raise ProofFailed(
+            domain,
+            'the real client address check did not pass; it could not be confirmed that two sources are told apart '
+            '(HTTP 204 for both)',
+            verification.NOT_DISTINCT,
+        )
     return trusted
 
 
@@ -532,13 +548,15 @@ def behaviour(domain, target):
         return None
 
 
-def survey_domains(domains, helper, admin=False):
+def survey_domains(domains, helper, admin=False, found=None):
     """Before a repair: where each domain is served and how it behaves now.
 
     Returns {domain: {'target', 'before', 'refused'}}; the helper of an
     earlier release cannot say, and gets what those releases assumed.
+    found: helper_finds()'s answer, where the caller has just asked.
     """
-    seen = {s['domain']: s for s in root_helper.helper_inspect(helper, admin)}
+    listed = found['sites'] or () if found else root_helper.helper_inspect(helper, admin)
+    seen = {s['domain']: s for s in listed}
     out = {}
     for domain in domains:
         site = seen.get(domain, DEFAULT_TARGET)
@@ -575,7 +593,7 @@ def verify_domains(sites):
                     f'the site answers differently since the change ({site["before"]} before, {after} after)',
                 )
         except ProofFailed as exc:
-            messages.say('Repair check failed:', exc, flush=True)
+            messages.say('Repair check failed:', messages.text(exc), flush=True)
             raise
         out['verified'].append(domain)
         out['targets'][domain] = listener(site['target'])

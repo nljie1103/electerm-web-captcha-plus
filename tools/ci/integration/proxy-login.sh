@@ -14,8 +14,9 @@
 # independent deployment with a domain of its own, and an unrelated site.
 #   permissions  online update and console repair: all four combinations, as
 #                the console shows them and as the host enforces them
-#   rollback     a route that cannot be verified: the console's repair fails,
-#                everything is as before, and the console says so
+#   rollback     a route that cannot be verified, and one that answers the
+#                second visitor of the check with HTTP 500: the console's repair
+#                fails, everything is as before, and the console says so
 #   partial      a site that cannot be repaired safely is left as it was; the
 #                console names it instead of reporting a plain success
 #   web          Repair now in the console; both domains used end to end
@@ -24,13 +25,15 @@
 #                beside two verified ones: neither a failure nor an all-clear,
 #                and no reason to repair; a site that answers without the proof is
 #   half         after a complete success only one of the proof's two visitors
-#                gets an answer: every view says unknown until both do, the
-#                dates of before stay, and looking changes nothing
+#                gets an answer (429, 500 to 599): every view says unknown until
+#                both do, the dates of before stay, and looking changes nothing;
+#                the proof for both is a failure, called just that
 #   neighbour    untouched so far; repaired from its own console, and then
 #                neither deployment disturbs the other
 #   withdraw     both permissions withdrawn: the repaired proxy keeps working
-#   terminal     original configuration restored, then repair-ip; with the
-#                distribution's Nginx once more with both names in one file
+#   terminal     original configuration restored, then repair-ip, first against
+#                HTTP 500, which undoes it; with the distribution's Nginx once
+#                more with both names in one file
 # On the way the terminal's own words: authorizing says that Nginx was not
 # changed, and neither writes nor reloads it; permission, last repair and what
 # holds now are three lines of the menu; a check that gets no answer forgets
@@ -359,6 +362,21 @@ as_before || fail 'an authorization changed Nginx'
 undisturbed 'authorizing'
 pass 'deployment, backend port, both site files and domains identified; helper current; nothing changed yet'
 
+second_visitor() { # <address> <directive>: what this one gets from the site on stdin
+  sed "s#server_name [^;]*;#&\n    if (\$remote_addr = $1) { $2 }#"
+}
+answers() { # <domain> <first> <second>: once the new workers have taken over
+  local got=
+  for _ in $(seq 40); do
+    got="$(proof "$1") $(proof "$1" 127.0.0.3)"
+    [ "$got" = "$2 $3" ] && return
+    sleep 0.5
+  done
+  fail "control: $1 answers the two visitors with $got, not $2 $3"
+}
+# The two sites with their owners and modes, and what the deployment trusts.
+all_now() { admin stat -c '%n %U %G %a' "$first" "$second" </dev/null; admin sha256sum "$first" "$second" </dev/null; trust main; }
+
 step 'A route that cannot be verified: the repair is rolled back and reported'
 # fault <text>: the location of the first site starts with it.
 fault() {
@@ -378,6 +396,25 @@ admin nginx -t -q </dev/null || fail 'invalid Nginx configuration left behind'
 browser main report "$domain" '' failed || fail 'the console does not report the failure'
 screen "Last Repair: $stamp from the web console failed, rolled back \(.+\)" 'Real Client IP: Not configured'
 write "$first" <"$HOME/first.original"
+reload
+# The proof arrives, and the visitor that must not get it is answered with an
+# error. That is no refusal: the repair is not kept.
+second_visitor 127.0.0.3 'return 500;' <"$HOME/second.original" | write "$second"
+reload || fail 'control: the site is not valid'
+sleep 1
+all_before=$(all_now)
+outage "http://127.0.0.1:$(port main)/" 45 'a console repair that is undone' browser main repair "$alias" '' failed || fail 'the repair in the console did not go as it should'
+settled main failed told
+[ "$(field main errorCode) $(field main failedDomain)" = "proof-http-error $alias" ] || fail "recorded: $(field main errorCode) $(field main failedDomain)"
+[ "$(all_now)" = "$all_before" ] || { diff <(all_now) <(echo "$all_before") || true; fail 'not everything is as before the repair'; }
+[ "$(others "$first" "$second")" = "$others_before" ] || fail 'other Nginx files were changed'
+admin nginx -t -q </dev/null || fail 'invalid Nginx configuration left behind'
+[ "$(proof "$alias")" != 204 ] || fail 'the site still carries the proof'
+out=$(browser main report "$alias" '' failed) || { echo "$out"; fail 'the console does not report the failure'; }
+echo "$out"
+grep -qF 'HTTP error (429 or 5xx), so the result could not be confirmed; it was rolled back' <<<"$out" || fail 'the console does not say why'
+screen "Last Repair: $stamp from the web console failed, rolled back \(.*HTTP error.*\)" 'Real Client IP: Not configured'
+write "$second" <"$HOME/second.original"
 reload
 used main "$domain" '' 'after the rollback'
 undisturbed 'a rolled back repair'
@@ -454,7 +491,7 @@ write "$second" <"$HOME/second.original"
 reload
 looked "$domain:holds $alias:lost"
 browser main report "$domain" "$(visitor)" lost "$alias" || fail 'the console does not tell the outcome from what holds now'
-told "1 verified, 1 no longer in force ($alias: no longer sends the private proof; $domain: holds now"
+told "1 verified, 1 no longer in force ($alias: answers, but no longer with a valid private proof; $domain: holds now"
 sed "s#127.0.0.1:$(port main)#127.0.0.1:9#" "$HOME/second.repaired" | write "$second"
 reload
 # The workers of before the reload may still take this request or the next.
@@ -572,7 +609,7 @@ write "$(location_file "$fresh")" <"$HOME/fresh.original"
 reload
 looked "$domain:holds $alias:holds"
 [ "$(field main proof.refused.0.domain) $(field main proof.refused.0.code)" = "$fresh proxy-proof-failed" ] || fail "left out: $(field main proof.refused.0.domain)"
-told "2 verified, 1 not repaired ($fresh: does not carry the private proof; needs a repair; $domain, $alias: holds now"
+told "2 verified, 1 not repaired ($fresh: answers without a valid private proof; needs a repair; $domain, $alias: holds now"
 browser main report "$domain" "$(visitor)" without "$fresh" || fail 'the console does not say what the new site needs'
 # Taken away again: no longer in question.
 admin rm -f "$vhosts/sites-enabled/$fresh.conf" "$(location_file "$fresh")" </dev/null
@@ -601,18 +638,6 @@ step 'Only the first of the two visitors of the proof gets an answer'
 looked "$domain:holds $alias:holds"
 full_before=$(field main proof.full.at) identity_before=$(identity main) trust_now=$(trust main)
 [ -n "$full_before" ] || fail 'control: no complete verification on record'
-second_visitor() { # <address> <directive>: what this one gets from the site on stdin
-  sed "s#server_name [^;]*;#&\n    if (\$remote_addr = $1) { $2 }#"
-}
-answers() { # <domain> <first> <second>: once the new workers have taken over
-  local got=
-  for _ in $(seq 40); do
-    got="$(proof "$1") $(proof "$1" 127.0.0.3)"
-    [ "$got" = "$2 $3" ] && return
-    sleep 0.5
-  done
-  fail "control: $1 answers the two visitors with $got, not $2 $3"
-}
 doctor() { "$(command -v electerm-captcha || echo "$HOME/.local/bin/electerm-captcha")" --lang en --deployment "$(file_of_deployment)" doctor </dev/null 2>&1 || true; }
 # half <status>: every view, after one check, each time without writing anything
 half() {
@@ -640,9 +665,9 @@ half() {
   [ "$(sites_sum)" = "$sites_now" ] || fail 'a check or a look changed a site'
   [ "$(master) $(workers)" = "$nginx_before" ] || fail 'a check or a look reloaded Nginx'
   [ "$(identity main) $(trust main)" = "$identity_before $trust_now" ] || fail 'a check or a look restarted the deployment or changed its trust'
-  pass "HTTP $1 for the second visitor of $alias: unknown everywhere, nothing written, the dates stay"
+  pass "HTTP $1 for ${2:-the second visitor} of $alias: unknown everywhere, nothing written, the dates stay"
 }
-for code in 429 502 503 504; do
+for code in 429 500 502 503 504 599; do
   repaired_again
   answers "$alias" 204 404
   looked "$domain:holds $alias:holds"
@@ -652,14 +677,22 @@ for code in 429 502 503 504; do
   answers "$domain" 204 404
   half "$code"
 done
+# The same for the first visitor.
+repaired_again
+second_visitor 127.0.0.2 'return 500;' <"$HOME/b.repaired" | write "$server_b"
+reload || fail 'control: the site is not valid'
+answers "$alias" 500 404
+half 500 'the first visitor'
 nginx_before="$(master) $(workers)"
 manage main authorize-repair
 only_granted "$nginx_before" 'no next'
 grep -qF "$alias cannot be confirmed now: check that the site and Nginx can be reached" "$HOME/manage.log" || { cat "$HOME/manage.log"; fail "the permission's result does not say what to do"; }
 # The same for both sites: then nothing at all is confirmed.
 second_visitor 127.0.0.3 'return 504;' <"$HOME/a.repaired" | write "$server_a"
+second_visitor 127.0.0.3 'return 504;' <"$HOME/b.repaired" | write "$server_b"
 reload || fail 'control: the sites are not valid'
 answers "$domain" 204 504
+answers "$alias" 204 504
 looked "$domain:unknown $alias:unknown"
 told "Cannot be confirmed now ($domain, $alias: Nginx answers with HTTP 504; last complete check: "
 browser main report "$domain" "$(visitor)" half-none "$alias" || fail 'the console gives an all-clear'
@@ -669,10 +702,15 @@ sed "s#server_name [^;]*;#&\n    if (\$request_uri = /captcha-settings/proxy-che
 reload || fail 'control: the site is not valid'
 answers "$alias" 204 204
 check=$(cli_check) || true
-grep -qF "$alias: failed" <<<"$check" || { echo "$check"; fail 'Detect and Verify does not see the same address for everybody'; }
+# What the check found out, and neither who did it nor that the proof is missing.
+alike='the real client address check did not pass; it could not be confirmed that two sources are told apart'
+grep -qF "$alias: failed: $alike" <<<"$check" || { echo "$check"; fail 'Detect and Verify does not see the same address for everybody'; }
 looked "$domain:holds $alias:lost"
-told "1 verified, 1 no longer in force ($alias: "
-browser main report "$domain" "$(visitor)" lost "$alias" || fail 'the console gives an all-clear'
+told "1 verified, 1 no longer in force ($alias: $alike; needs a repair; $domain: holds now"
+out=$(doctor)
+grep -qF "$alias: $alike; it needs a repair" <<<"$out" || { echo "$out"; fail 'the health check does not say what was found'; }
+! grep -qE 'a panel|without a valid private proof|no longer with' <<<"$out$check" || { echo "$out$check"; fail 'a cause is claimed that nobody saw'; }
+browser main report "$domain" "$(visitor)" alike "$alias" || fail 'the console gives an all-clear, or claims a cause'
 # Both visitors again: seen by looking, dated by a check.
 repaired_again
 answers "$alias" 204 404
@@ -718,6 +756,20 @@ manage main revoke-repair
 as_before || fail 'the original sites were not restored byte for byte'
 [ "$(proof "$domain")" != 204 ] || fail 'control: the restored site still carries the proof'
 browser main report "$domain" '' restored || fail 'the console still shows a success'
+# From the terminal too, an error for the second visitor is not a success.
+second_visitor 127.0.0.3 'return 500;' <"$HOME/second.original" | write "$second"
+reload || fail 'control: the site is not valid'
+sleep 1
+all_before=$(all_now)
+! asked main repair-ip || { cat "$HOME/manage.log"; fail 'a repair that could not be confirmed was kept'; }
+grep -qF "$alias: the second visitor of the check got no usable answer (HTTP 500)" "$HOME/manage.log" || { cat "$HOME/manage.log"; fail 'the terminal does not say why'; }
+[ "$(all_now)" = "$all_before" ] || { diff <(all_now) <(echo "$all_before") || true; fail 'not everything is as before the repair'; }
+serving main
+screen "Last Repair: $stamp from the terminal failed, rolled back \(.*HTTP error.*\)" 'Real Client IP: Not configured'
+write "$second" <"$HOME/second.original"
+reload
+undisturbed 'a terminal repair that is undone'
+pass 'the terminal repair against HTTP 500 was undone: both sites, their modes and the trust are as before'
 manage main repair-ip
 for name in "$domain" "$alias"; do grep -q "$name: .*Verified over HTTPS" "$HOME/manage.log" || { cat "$HOME/manage.log"; fail "$name was not verified"; }; done
 permissions false false 'a terminal repair grants nothing'

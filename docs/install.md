@@ -3,7 +3,7 @@
 For a built Electerm Web with the official login extension API. Linux/macOS with Bash, Python 3, Git and tar are required. Source mode requires Node.js 24+ and npm; Docker mode uses Node inside the official image and requires Docker Engine, a compatible Compose v2+ CLI and Docker permissions. The installer does not install OS packages or elevate the build process. Managing systemd services may request sudo authorization.
 
 ```bash
-git clone --branch v0.16.1 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
+git clone --branch v0.16.2 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
 cd electerm-web-captcha-plus
 ```
 
@@ -52,7 +52,7 @@ None of them includes another. Since v0.14.2 `--online-update` no longer grants 
 Back up existing host data and keys first. Review and trust [bootstrap.sh](../bootstrap.sh). Run in an interactive terminal with curl, Git, Python 3, Bash and tar:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.1/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.2/bootstrap.sh | bash
 ```
 
 This opens the management menu. It first detects deployments read-only (one is selected directly; with several you choose; with none you enter a path or create a new Docker deployment), then shows the system, the deployment, versions, the state of the service, the extension and the Tianai runtime, both permissions, the real client address and the domains. Opening the menu asks GitHub nothing, wakes no sleeping runtime, restarts nothing and changes nothing.
@@ -102,7 +102,7 @@ Installing Tianai does not make it a required sign-in CAPTCHA, and authorizing t
 Explicit arguments run the same single-plan flow. Without a terminal, add `--yes` to accept the plan, after backup:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.1/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml --yes
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.2/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml --yes
 ```
 
 ## Release signatures
@@ -131,7 +131,7 @@ What this does and does not cover:
 
 ```bash
 printf 'nljie1103 namespaces="git" ssh-ed25519 %s\n' AAAAC3NzaC1lZDI1NTE5AAAAIKaMTru/13DQskVAnExoZ6Uw7By3E/iB/4H89y1O6Jk4 > /tmp/captcha-plus-signers
-git -c gpg.ssh.allowedSignersFile=/tmp/captcha-plus-signers tag -v v0.16.1
+git -c gpg.ssh.allowedSignersFile=/tmp/captcha-plus-signers tag -v v0.16.2
 ```
 
 This needs Git 2.34 and OpenSSH 8.2 or newer; the installer's own check needs only Python 3.
@@ -158,7 +158,7 @@ The default installation directory is electerm-web-captcha-plus-installed beside
 
 ```bash
 ./install.sh source status --host /opt/electerm-web
-./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.16.1
+./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.16.2
 ./install.sh source uninstall --host /opt/electerm-web --stopped
 ```
 
@@ -208,7 +208,7 @@ The generated `config.js` checks the image before loading CAPTCHA Plus: an Elect
 
 ```bash
 ./install.sh docker status --compose-file /opt/electerm/docker-compose.yml
-./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.16.1
+./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.16.2
 ./install.sh docker uninstall --compose-file /opt/electerm/docker-compose.yml
 ```
 
@@ -220,7 +220,7 @@ When the official image was started directly with `docker run`, without a Compos
 
 ```bash
 ./install.sh docker install --container electerm-web
-./install.sh docker upgrade --container electerm-web --version v0.16.1
+./install.sh docker upgrade --container electerm-web --version v0.16.2
 ./install.sh docker uninstall --container electerm-web
 ```
 
@@ -239,7 +239,7 @@ This section applies to every Linux host whose Docker is administered as root; n
 Most Docker hosts, including BT/aaPanel's Docker Compose (`/www/server/panel/data/compose/<name>/docker-compose.yaml`), are administered as root, and the official image runs as root inside the container. Run the installer as root there; it then sets up the optional host components as a root **host agent**:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.1/bootstrap.sh | bash -s -- docker upgrade --compose-file /www/server/panel/data/compose/<project>/docker-compose.yaml --online-update
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.2/bootstrap.sh | bash -s -- docker upgrade --compose-file /www/server/panel/data/compose/<project>/docker-compose.yaml --online-update
 ```
 
 **Persistence guard.** On these hosts the agent always runs, whatever else is enabled, and keeps CAPTCHA Plus registered: when the CAPTCHA Plus lines are missing from the Compose file (for example the panel saved its own copy) it puts them back (verified as above); when the container runs without the CAPTCHA Plus mounts (for example the panel recreated it from another copy of the file) it recreates it from the registered file; and when CAPTCHA Plus does not answer inside a newly started container, it **stops the container** rather than leave sign-in protected by the host password alone. A container that somebody restarts or stops while it is being asked is not taken for one without an answer; its next start is checked by itself. It never touches a container while an installer runs. `docker status` shows its last action; uninstall stops it before removing the registration.
@@ -270,9 +270,9 @@ bash -s -- docker revoke-web-repair --compose-file …
 bash -s -- docker revoke-repair --compose-file …
 ```
 
-(A terminal repair neither needs nor uses the console's grant. Prefix each with `curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.1/bootstrap.sh |`.) A repair adds the private proof to the site through the fixed root helper (Nginx tested before reload), writes the matching trust to `host/proxy-trust.env` (root-owned, mounted read-only and read by the generated `config.js`; a value set in the Compose file always wins), restarts the container, and requires the real HTTPS route to prove the client address end to end; any failure rolls everything back. The console prints the exact `docker authorize-repair` command for its own deployment.
+(A terminal repair neither needs nor uses the console's grant. Prefix each with `curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.2/bootstrap.sh |`.) A repair adds the private proof to the site through the fixed root helper (Nginx tested before reload), writes the matching trust to `host/proxy-trust.env` (root-owned, mounted read-only and read by the generated `config.js`; a value set in the Compose file always wins), restarts the container, and requires the real HTTPS route to prove the client address end to end; any failure rolls everything back. The console prints the exact `docker authorize-repair` command for its own deployment.
 
-**Console states.** Access protection shows one of: *Not configured* (no trusted IP source and nothing needs one), *Configuration required* (a local proxy or Docker gateway is in front, or the whitelist needs a source), *Configured, not verified for this connection* (for example the request bypassed Nginx), *Degraded* (the proxy no longer sends its proof, for example after the site was regenerated), *Verified*, *Repair failed (rolled back)*.
+**Console states.** Access protection shows one of: *Not configured* (no trusted IP source and nothing needs one), *Configuration required* (a local proxy or Docker gateway is in front, or the whitelist needs a source), *Configured, not verified for this connection* (for example the request bypassed Nginx), *Degraded* (the proxy sends no valid proof, for example after the site was regenerated), *Verified*, *Repair failed (rolled back)*, *Repair failed, nothing was changed*, *Repair failed, not undone completely*.
 
 **Recreated without the extension.** Because the registration is in the Compose file, rebuilding from it keeps CAPTCHA Plus. A container created some other way without the CAPTCHA Plus mounts is reported by `docker status` and the menu, and on hosts administered as root the guard recreates or stops it; `docker upgrade` re-registers it.
 
@@ -369,9 +369,13 @@ Both show one plan, ask once and check at the end that the official service is b
 
 A standard uninstallation keeps the security settings, and without the extension nothing would end a [temporary change of the sign-in CAPTCHAs](#sign-in-captchas-from-the-command-line). So a change in force is ended first and read back from the settings; only then is anything removed. If that cannot be confirmed, because the service cannot be reached, the settings cannot be read or written, or somebody changed them meanwhile, the command stops with an error, uninstalls nothing and says what to do. If the uninstallation fails later, the original CAPTCHAs stay in force. A different choice made in the web security console, and keys replaced meanwhile, are kept. The complete uninstallation deletes the settings and does not need this.
 
-## Migrating to v0.16.1
+## Migrating to v0.16.2
 
 A normal upgrade is enough. Settings, CAPTCHA credentials, permissions, backups and a finished Nginx repair stay as they are, and so do the sign-in CAPTCHAs that are on.
+
+- Earlier releases took a server error other than HTTP 502, 503 and 504 for the refusal that completes the check of the real visitor address, so a domain could be shown as verified, and a repair as completed, although nothing was proved. Run Detect and Verify once after the upgrade: it says what holds now and dates the last complete verification again. The repair itself does not have to be repeated because of this.
+
+Coming from v0.16.0 or earlier, also note what v0.16.1 changed:
 
 - The main menu, its submenus and their numbers are the same; with several deployments a list to choose from is shown first. The status now starts with the domains, the deployment method, the backend address, the service state and the extension state: a script that reads the output of `status` line by line needs to be adapted.
 - `status`, `version` and `config` list every deployment that is found. They used to list only recorded ones as soon as there was a record, so numbers can differ from before. Use `--deployment PATH` in scripts.
@@ -425,29 +429,37 @@ Component Management → Nginx Reverse Proxy Management, or the matching command
 | Revoke Web Repair Authorization | `revoke-web-repair` | the console can no longer start a repair; the repaired configuration, token and trust stay in force |
 | Restore Original Proxy Configuration | `revoke-repair` (or `restore-proxy`) | restores the Nginx sites and removes the proxy trust, the helper and the console's permission |
 
-The menu shows three things apart: the **web repair authorization** (whether the console may repair now), the **last repair** (its date, where it was started and how it ended) and the **real client IP** (what holds now, domain by domain). A permission that expired or was used takes no repair back. A domain without a usable answer (no connection, a TLS failure, a timeout, or 429, 502, 503 or 504 from Nginx) cannot be confirmed at the moment: the reason is named, what was proved before stays as history with its date and does not count as holding now, and it is no reason to repair again, also when it is every domain and none was ever verified. A domain that was added later and could not be confirmed stays in the list until it passes the same complete check as the others. *Last complete verification* means the last time that all domains passed together, and says which ones these were.
+The menu shows three things apart: the **web repair authorization** (whether the console may repair now), the **last repair** (its date, where it was started and how it ended) and the **real client IP** (what holds now, domain by domain). A permission that expired or was used takes no repair back. A domain without a usable answer (no connection, a TLS failure, a timeout, or HTTP 429 or any of 500 to 599 from Nginx) cannot be confirmed at the moment: the reason is named, what was proved before stays as history with its date and does not count as holding now, and it is no reason to repair again, also when it is every domain and none was ever verified. A domain that was added later and could not be confirmed stays in the list until it passes the same complete check as the others. *Last complete verification* means the last time that all domains passed together, and says which ones these were.
 
 ### Authorizing and repairing are two steps
 
 1. **Authorize**: install the fixed root helper in the host terminal and let the console use it. This changes nothing in Nginx; the result says so, and names the next step only where a repair is needed. **Choosing the Nginx component on installation already did this; it does not have to be repeated.** If it was not chosen, authorize it in the menu, or run:
 
-        curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.1/bootstrap.sh | bash -s -- source authorize-repair
+        curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.2/bootstrap.sh | bash -s -- source authorize-repair
 
 2. **Repair**: press Repair now under Access protection → Reverse proxy IP repair (the Electerm password is asked once per session), or run it in the host terminal:
 
-        curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.1/bootstrap.sh | bash -s -- source repair-ip
+        curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.2/bootstrap.sh | bash -s -- source repair-ip
 
    Both run the same job through the same helper. The terminal shows its plan, asks once and uses your own sudo; on a host without a helper it installs one first but grants no passwordless rule.
 
 **In the console, step by step.** Before you press Repair now, the page says that Nginx is reloaded and Electerm Web restarted once, and that this signs out everybody, you included. While the job runs, its stages are shown and a second one cannot be started. When the restart ends your session, the page says that this belongs to the repair, that the repair goes on and finishes on the host, and offers to sign in. The restart ends every session, open terminal and file transfer in progress. No result is shown before you have signed in and opened the console: then its first page names this deployment and the outcome for every domain: repaired, left as it was with the reason and what to do, or failed and rolled back. An undo restarts Electerm Web a second time, which can mean signing in again. A session that ends for any other reason is reported as before.
 
-**A result is a record, not a promise.** The console shows the date and outcome of the last repair, and separately what holds now, for every domain: verified, not confirmed, no longer in force, or not repaired with the reason. *Not confirmed* means that a site or the host service gave no usable answer when it was asked. It says nothing against the repair and is no reason to repeat it: check that Nginx runs and that the site opens; the host looks again every minute. *No longer in force* means that a site answers without the proof, for example because its file was changed; that is what another repair is for. *Original proxy configuration restored* is said only after the repair was really revoked; a missing verification record and a trust setting that was changed since are named as what they are. The time of this check, of the last repair and of the last complete verification are shown apart, and an earlier complete verification counts only for the domains it included. `status`, `doctor` and the menu tell the same states.
+**A result is a record, not a promise.** The console shows the date and outcome of the last repair, and separately what holds now, for every domain: verified, not confirmed, no longer in force, or not repaired with the reason. *Not confirmed* means that a site or the host service gave no usable answer when it was asked. It says nothing against the repair and is no reason to repeat it: check that Nginx runs and that the site opens; the host looks again every minute. *No longer in force* means that a site answers without a valid proof, for example because its file was changed, or that it gives the proof to both sources of the check, so that it could not be confirmed that they are told apart; that is what another repair is for. *Original proxy configuration restored* is said only after the repair was really revoked; a missing verification record and a trust setting that was changed since are named as what they are. The time of this check, of the last repair and of the last complete verification are shown apart, and an earlier complete verification counts only for the domains it included. `status`, `doctor` and the menu tell the same states.
 
-**Every look is a complete one.** The proof takes two sources: the visitor it names gets it, and another one does not. Whenever a state is shown, each domain is asked once from both, without waiting for retries. When one of them gets no usable answer, the domain is not confirmed, with the reason, even though it passed before and the first source still gets the proof. When both get the proof, every visitor would be taken for the same address, which counts as no longer in force. Looking writes nothing and moves neither the date of the last repair nor that of the last complete verification; Detect and Verify asks a source without an answer again for about five seconds, and moves the date of the complete verification only when all domains pass together. While everything is well, the task service on the host goes by a look up to three minutes old, whose time is shown; after Detect and Verify it looks again at once. A record of an earlier release cannot tell that the last check of a domain had no result, so what holds now is always asked for and never taken from the record.
+**Every look is a complete one.** The proof takes two sources: the visitor it names gets it, and another one does not. Whenever a state is shown, each domain is asked once from both, without waiting for retries. When one of them gets no usable answer (HTTP 429 and 500 to 599 included, which are not the refusal the second source has to get), the domain is not confirmed, with the reason, even though it passed before and the first source still gets the proof. When both get the proof, it could not be confirmed that two sources are told apart, which counts as no longer in force; the check cannot see why. Looking writes nothing and moves neither the date of the last repair nor that of the last complete verification; Detect and Verify asks a source without an answer again for about five seconds, and moves the date of the complete verification only when all domains pass together. While everything is well, the task service on the host goes by a look up to three minutes old, whose time is shown; after Detect and Verify it looks again at once. A record of an earlier release cannot tell that the last check of a domain had no result, so what holds now is always asked for and never taken from the record.
 
 The installer reads the running Nginx, finds every domain whose HTTPS traffic it forwards to this service, and lists the domains, site files, listening addresses, real-IP source and permissions in one plan. `--domain login.example.com` limits a first authorization to one domain; an existing one always follows all sites Nginx has now.
 
-The repair checks the authorized route, backs up, writes the change and tests it with `nginx -t`, reloads Nginx, updates the trust settings and restarts Electerm, and then verifies end to end. **Only that last check counts as success**: from two different local addresses it opens the real HTTPS site with forged X-Forwarded-For, X-Real-IP, CF-Connecting-IP and private headers, and each request must be identified by its own address; the login page and a WebSocket request must answer as they did before. If any step fails, Nginx and the trust settings are restored and the console shows the stage, the domain and the reason. A job that is interrupted (crash, reboot, power loss) is undone when the host worker starts again. The host does not have to trust the site's certificate (a CDN origin certificate, for example); you are told when it does not.
+The repair checks the authorized route, backs up, writes the change and tests it with `nginx -t`, reloads Nginx, updates the trust settings and restarts Electerm, and then verifies end to end. **Only that last check counts as success**: from two different local addresses it opens the real HTTPS site with forged X-Forwarded-For, X-Real-IP, CF-Connecting-IP and private headers, and each request must be identified by its own address; the login page and a WebSocket request must answer as they did before. If any step fails, also when a site answers the check with HTTP 429 or 500 to 599 until the retries of about five seconds are over, Nginx and the trust settings are restored and the console shows the stage, the domain and the reason. A job that is interrupted (crash, reboot, power loss) is undone when the host worker starts again. The host does not have to trust the site's certificate (a CDN origin certificate, for example); you are told when it does not.
+
+**What is said after a failure.** When Nginx does not reload, the helper undoes its own change, and that can fail as well. So the job does not go by the absence of an error, but looks again: whether every Nginx change is undone, whether the private proof of each domain is where it was before, whether the proxy trust is as before, and whether the service answers.
+
+- **Rolled back**: all of that is as before the repair, and the first reason is kept. It is looked at also when the trust had not been changed; the service is not restarted for that.
+- **Nothing was changed**: the repair stopped before it changed anything.
+- **Not undone completely**: something differs from before, or could not be confirmed, for example because the helper did not name a domain again. The first reason is in the status and the log, and the records needed for recovery stay: the next repair completes the undo first, and so does a restart of the task service on the host.
+
+An undo takes back only what the repair wrote. A site file or `.env` that somebody changed since is left as it is; a site file that was changed before the undo was complete is not restored automatically any more: once you are sure that it says what you want to keep, delete `pending.json` in the helper's directory (`/usr/local/lib/captcha-plus-proxy/<id>/`) as root, and repair again, or remove the repair with `revoke-repair`. A helper of v0.14.0 or earlier can only say whether a change is still waiting to be undone, not confirm each domain; run `authorize-repair` once in the terminal to update it.
 
 ### Requirements
 
@@ -503,7 +515,7 @@ Afterwards refresh the console, compare the current trusted IP with your own pub
 
 Unlike withdrawing the console's permission, this undoes the repair. Uninstalling with the designated systemd service, or running
 
-    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.1/bootstrap.sh | bash -s -- source revoke-repair
+    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.2/bootstrap.sh | bash -s -- source revoke-repair
 
 removes the passwordless rule first and then, with your own sudo, restores the Nginx site, deletes the private include, helper, plan and backups, and removes the proxy keys from .env if they still hold the authorized values. If an administrator changed the same place since the repair, it stops before changing anything and explains the conflict.
 

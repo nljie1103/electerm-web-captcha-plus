@@ -179,7 +179,11 @@ class MultiDomain(unittest.TestCase):
             (docker_job, 'restart', lambda dep: None),
             (docker_job.docker_install, 'check_http', lambda *a: None),
             (docker_job.nginx_route, 'behaviour', lambda domain, target: (200, 401)),
-            (docker_job.nginx_route.root_helper, 'helper_inspect', lambda *a: inspected),
+            (
+                docker_job.root_helper,
+                'helper_report',
+                lambda *a: {'pending': False, 'sites': inspected},
+            ),
             (
                 docker_job.nginx_route,
                 'proof_check',
@@ -238,7 +242,11 @@ class MultiDomain(unittest.TestCase):
             (docker_job, 'set_trust', lambda dep, text: None),
             (docker_job, 'restart', lambda dep: None),
             (docker_job.docker_install, 'check_http', lambda *a: None),
-            (docker_job.nginx_route.root_helper, 'helper_inspect', lambda *a: []),
+            (
+                docker_job.root_helper,
+                'helper_report',
+                lambda *a: {'pending': False, 'sites': []},
+            ),
             (docker_job.nginx_route, 'behaviour', lambda domain, target: (200, 401)),
             (docker_job.nginx_route, 'proof_check', proof),
         ):

@@ -344,7 +344,7 @@ def run_authorize_repair(args):
 def run_repair_ip(args):
     """Repair now with the administrator's own sudo; the console's permission is
     neither needed nor changed."""
-    from proxy_repair import terminal_setup
+    from proxy_repair import terminal_setup, web_job
 
     report.stage('requirements')
     target = standalone_target(args)
@@ -372,7 +372,9 @@ def run_repair_ip(args):
         return False
     report.stage('nginx')
     common.require(consent.approved('repair-run', run, lambda plan: None), 'Repair not approved')
-    with results.watched(target, results.snapshot(target)):
+    # With a journal left, the repair was not undone completely.
+    journal = settings / web_job.JOURNAL
+    with results.watched(target, results.snapshot(target), also=lambda: not journal.exists()):
         report.touched()
         # The same sites as in the plan: naming the first one would leave out
         # the others and stop at the difference.

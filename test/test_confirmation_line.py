@@ -52,7 +52,8 @@ WORD = {'zh': '确认执行以上全部操作，请输入 UNINSTALL；其他任�
 
 class ConfirmationLine(unittest.TestCase):
     def setUp(self):
-        self.host = Host(self)
+        # What arrives late, and when, is what is tested here.
+        self.host = Host(self, quick=False)
         self.path, settings = self.host.compose('one', ['web'])
         self.settings = settings['web']
         self.source, _ = self.host.source('src/electerm-web', 'electerm-web.service')

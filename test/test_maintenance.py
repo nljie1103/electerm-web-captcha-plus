@@ -566,7 +566,7 @@ class DetectAndVerify(unittest.TestCase):
 
     def test_no_answer_is_neither_a_failure_nor_a_reason_to_repair(self):
         silent = [(code, None) for code in verification.UNANSWERED]
-        for code, answer in (*silent, ('proxy-proof-failed', 502)):
+        for code, answer in (*silent, ('proof-http-error', 502), ('proof-http-error', 500)):
             rows, result = self.run_diagnosis(failing=['b.example'], code=code, status=answer)
             self.assertEqual((result['verified'], result['unanswered']), (['a.example'], ['b.example']))  # fmt: skip
             (level, text), = [(level, text) for _, level, text in rows if text.startswith('b.example: cannot')]  # fmt: skip
@@ -575,14 +575,21 @@ class DetectAndVerify(unittest.TestCase):
             # What a repair would say of itself does not belong here.
             self.assertNotIn('rolled back', text)
             # Its reason is named, and nothing calls this a complete check.
-            self.assertIn('Nginx answers with HTTP 502' if answer else diagnosis.SILENT[code].split(' / ')[1], text)  # fmt: skip
+            self.assertIn(f'Nginx answers with HTTP {answer}' if answer else diagnosis.SILENT[code].split(' / ')[1], text)  # fmt: skip
             record = verification.load(self.record)
             self.assertEqual((record['refused'], record['unanswered']), ([], ['b.example']))
             self.assertEqual(record['targets']['b.example']['port'], 443)
             self.assertEqual(verification.state(TRUST, record), 'partial')
             self.assertIsNone(verification.full(record))
         rows, _ = self.run_diagnosis(failing=['b.example'])
-        self.assertIn('Repair Now from the Terminal writes it again', '\n'.join(t for _, _, t in rows))  # fmt: skip
+        self.assertIn('failed: the site answers, but without a valid private proof; Repair Now from the Terminal writes the proxy configuration again', '\n'.join(t for _, _, t in rows))  # fmt: skip
+        # Both visitors got the proof: what is known of it, and no more.
+        rows, result = self.run_diagnosis(failing=['b.example'], code=verification.NOT_DISTINCT)
+        self.assertEqual(result['refused'], [('b.example', verification.NOT_DISTINCT)])
+        (level, text), = [(level, text) for _, level, text in rows if text.startswith('b.example: failed')]  # fmt: skip
+        self.assertEqual(level, 'error')
+        self.assertIn('it could not be confirmed that two sources are told apart; Repair Now from the Terminal', text)  # fmt: skip
+        self.assertNotRegex(text, 'panel|does not carry|without')
 
     def test_without_trust_or_helper_nothing_is_verified(self):
         rows, result = self.run_diagnosis(trust={})
@@ -680,7 +687,7 @@ class Verification(unittest.TestCase):
 
         for answer, meaning in (
             (204, 'holds'), (404, 'lost'), (200, 'lost'), (302, 'lost'),
-            (502, 'unknown'), (503, 'unknown'), (504, 'unknown'), (429, 'unknown'),
+            (500, 'unknown'), (502, 'unknown'), (503, 'unknown'), (504, 'unknown'), (429, 'unknown'),
             (nginx_route.ProofFailed('a.example', 'refused', 'proof-connect-failed'), 'unknown'),
             (FileNotFoundError('curl'), 'unknown'),
         ):  # fmt: skip
@@ -701,14 +708,22 @@ class Verification(unittest.TestCase):
             return answers[source], True
 
         refused, lost = ('left', 'proxy-proof-failed'), ('lost', None)
+        alike = verification.NOT_DISTINCT
         for first, second, meaning, before in (
             (204, 404, ('holds', None), ('holds', None)),
             # The site sends the proof, but the same address for everybody.
-            (204, 204, refused, lost),
+            (204, 204, ('left', alike), ('lost', alike)),
             (404, 404, refused, lost),
             (502, 404, ('unknown', 'http-502'), ('unknown', 'http-502')),
             # The refusal that completes the proof was never seen.
-            *((204, code, *[('unknown', f'http-{code}')] * 2) for code in (429, 502, 503, 504)),
+            *((204, code, *[('unknown', f'http-{code}')] * 2) for code in (429, *range(500, 600))),
+            *((code, 404, *[('unknown', f'http-{code}')] * 2) for code in (429, *range(500, 600))),
+            # Any other answer is a refusal, as before: a site may have a page of its own for 404.
+            *(
+                (204, code, ('holds', None), ('holds', None))
+                for code in (200, 301, 302, 400, 401, 403, 410, 421, 428, 430, 444, 499)
+            ),
+            *((code, 404, refused, lost) for code in (200, 301, 403, 428, 430, 499)),
         ):
             answers = {'127.0.0.2': first, '127.0.0.3': second}
             for proved, expected in ((False, meaning), (True, before)):
@@ -716,8 +731,8 @@ class Verification(unittest.TestCase):
                 with self.subTest(first=first, second=second, proved=proved), patch.object(nginx_route, 'request', request):  # fmt: skip
                     self.assertEqual(verification.ask('b.example', {}, proved), expected)
                     self.assertEqual(asked, ['127.0.0.2', '127.0.0.3'][: 2 if first == 204 else 1])
-        # A repair waits for a rate limit to pass before it judges.
-        answers = {'127.0.0.2': [204], '127.0.0.3': [429, 404]}
+        # A repair waits for a rate limit or an error to pass before it judges.
+        answers = {'127.0.0.2': [500, 204], '127.0.0.3': [429, 599, 404]}
         with patch.object(nginx_route, 'request', lambda d, t, p, source, **k: (answers[source].pop(0), True)), patch.object(nginx_route.time, 'sleep'):  # fmt: skip
             self.assertTrue(nginx_route.proof_check('b.example'))
 
@@ -910,8 +925,14 @@ class Verification(unittest.TestCase):
         self.assertIn('1 verified, 1 not confirmed (b.example: it does not answer in time; a.example: holds now; last complete check', text['en'])  # fmt: skip
         state, text, warned, proof = self.surfaces({'a.example': 'lost', 'b.example': silent})
         self.assertEqual(state, 'stale')
-        self.assertIn('a.example：不再发送私有证明；b.example：它没有在规定时间内应答', text['zh'])
-        self.assertIn('The Nginx site of a.example changed', warned['en'])
+        self.assertIn(
+            'a.example：能够应答，但不再有有效的私有证明；b.example：它没有在规定时间内应答',
+            text['zh'],
+        )
+        self.assertIn(
+            'a.example was verified before and answers, but no longer with a valid private proof',
+            warned['en'],
+        )
         self.assertIn('b.example cannot be confirmed now', warned['en'])
         state, text, warned, proof = self.surfaces({'a.example': 'holds', 'b.example': 'holds'})
         self.assertEqual((state, warned['en']), ('verified', ''))
@@ -929,7 +950,7 @@ class TerminalRepair(unittest.TestCase):
             'skipped': [], 'ignored': [], 'existing': {}, 'source': 'Nginx', 'real_ip': None,
             'sites': [{'domain': d, 'configs': [f'/etc/nginx/{d}.conf']} for d in ('a.example', 'b.example')],
         }  # fmt: skip
-        dep = SimpleNamespace(home=Path('/x'), standalone=True, compose=Path('/x/c'), service='s')
+        dep = SimpleNamespace(home=Path('/x'), standalone=True, compose=Path('/x/c'), service='s', project='p')  # fmt: skip
         result = {
             'verified': ['a.example'], 'refused': [('b.example', 'nginx-route-unsupported')],
             'untrusted': [], 'ignored': [],
@@ -945,6 +966,10 @@ class TerminalRepair(unittest.TestCase):
                 (docker_job, 'assess', lambda dep, domain: found),
                 (docker_job, 'install_helper', lambda found: None),
                 (docker_job, 'repair', lambda dep, found, progress, web: self.assertFalse(web) or result),
+                (docker_cli.results, 'snapshot', lambda target: {'answers': 'loaded'}),
+                (docker_cli.results, 'settled', lambda target, wanted: wanted),
+                (docker_cli.results, 'service_text', lambda target: 'active'),
+                (docker_cli.Target, 'registered', lambda target: False),
                 (docker_host, 'capabilities', lambda home: self.fail('read the console grant')),
                 (docker_host, 'save_capabilities', lambda home, caps: self.fail('changed it')),
             ):  # fmt: skip
@@ -952,12 +977,24 @@ class TerminalRepair(unittest.TestCase):
             stack.enter_context(patch.dict('os.environ', {'CAPTCHA_PLUS_LANG': 'en'}))
             shown = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             self.assertTrue(docker_cli.run_repair(SimpleNamespace(domain=None, yes=True)))
-            text = report.render()
+            text, status_then = report.render(), report.status()
+            # One that failed: "the previous deployment is back" only without
+            # anything left to undo.
+            for left, words in (
+                (False, 'Verified: the previous deployment is back'),
+                (True, 'Failed: the previous state could not be confirmed'),
+            ):
+                error = docker_job.JobError('rollback-incomplete' if left else 'proof-http-error')
+                with patch.object(docker_job, 'repair', side_effect=error), patch.object(
+                    docker_job, 'journal_exists', lambda home, left=left: left
+                ), self.assertRaises(docker_job.JobError):
+                    docker_cli.run_repair(SimpleNamespace(domain=None, yes=True))
+                self.assertIn('Rollback status: ' + words, report.render())
         # The plan names every file it changes, not only the first one.
         for name in ('a.example', 'b.example'):
             self.assertIn(f'{name} → /etc/nginx/{name}.conf', shown.getvalue())
         # Domains are reported separately: one repaired, one left as it was.
-        self.assertEqual(report.status(), 'partial')
+        self.assertEqual(status_then, 'partial')
         self.assertIn('Real client address: a.example: Verified over HTTPS', text)
         self.assertIn('Real client address: b.example: NOT repaired', text)
 

@@ -63,7 +63,7 @@ def tags(timeout=60):
     versions = []
     for line in result.stdout.splitlines():
         ref = line.split('\t')[-1]
-        match = TAG.fullmatch(ref.removeprefix('refs/tags/'))
+        match = TAG.fullmatch(ref.split('refs/tags/')[-1])
         if match:
             versions.append(tuple(int(x) for x in match.groups()))
     common.require(versions, 'No release tags found in ' + deploy.REPO)

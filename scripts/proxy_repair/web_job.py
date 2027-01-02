@@ -15,9 +15,10 @@ import provision_updater
 import proxy_config
 from manager import common, deploy, host_env, messages, systemd
 
-from . import env_file, nginx_route, repair_plan, root_helper, sudo_rule, verification
+from . import env_file, nginx_route, repair_plan, root_helper, sudo_rule, undo, verification
 
 JOURNAL = 'proxy-repair-journal.json'
+LOCK = '.captcha-plus-install.lock'
 
 
 ENV_BACKUP_PREFIX = '.captcha-plus-proxy-backup-'
@@ -35,7 +36,8 @@ def prune_env_backups(host, keep):
         ):
             backups.append((entry.stat().st_mtime_ns, entry))
     for _, entry in sorted(backups, reverse=True)[max(1, keep) :]:
-        shutil.rmtree(entry)
+        # The repair is kept by now; a leftover copy does not make it fail.
+        shutil.rmtree(entry, ignore_errors=True)
 
 
 def repair_job(settings, destination, command, progress, admin=False):
@@ -60,23 +62,31 @@ def repair_job(settings, destination, command, progress, admin=False):
     names = repair_plan.domains(plan)
     with contextlib.ExitStack() as stack:
         with job_errors.failing_as('installer-busy'):
-            stack.enter_context(common.operation_lock(host / '.captcha-plus-install.lock'))
+            stack.enter_context(common.operation_lock(host / LOCK))
+        if (settings / JOURNAL).exists():
+            # An earlier repair left its undo incomplete, or was interrupted.
+            undo.recovered(
+                settings,
+                lambda: undo_interrupted(settings, host, unit, helper, admin, later_edits=True),
+            )
         with job_errors.failing_as('host-config-changed'):
             path, original, env, port = repair_plan.live_env(host, unit)
             for name in names:
                 repair_plan.verify_domain(name, env)
             common.require(port == plan['port'], 'Listener changed since authorization')
             expected = dict(zip(proxy_config.KEYS, ('trusted-proxy', '127.0.0.1', plan['token'])))
+            trusted = all(env.get(k) == v for k, v in expected.items())
             common.require(
                 (
                     env.get(proxy_config.KEYS[0], 'disabled') in ('', 'disabled')
                     and not env.get(proxy_config.KEYS[2])
                 )
-                or all(env.get(k) == v for k, v in expected.items()),
+                or trusted,
                 'Existing trust differs from authorized plan',
             )
         with job_errors.failing_as('env-update-failed'):
-            new = env_file.edit_env(original, expected, env_file.parse_env)
+            # Right as it is: .env is not written, and nothing is restarted.
+            new = original if trusted else env_file.edit_env(original, expected, env_file.parse_env)
         progress('backup')
         with job_errors.failing_as('env-update-failed'):
             backup = Path(tempfile.mkdtemp(prefix=ENV_BACKUP_PREFIX, dir=host))
@@ -93,24 +103,25 @@ def repair_job(settings, destination, command, progress, admin=False):
                 ),
             )
         control = systemd.SystemdControl(unit)
-        changed = False
-        attempted = False
-        applied = False
+        sites = None
+        # tried: the helper was asked to change Nginx, whatever came of it.
+        tried = applied = changed = False
         try:
             progress('install')
             with job_errors.failing_as('helper-check-failed'):
                 helper_op('check')
-                sites = nginx_route.survey_domains(names, helper, admin)
+                found = root_helper.nothing_pending(helper, admin)
+                sites = nginx_route.survey_domains(names, helper, admin, found)
             with job_errors.failing_as('helper-apply-failed'):
+                tried = True
                 helper_op('apply')
             applied = True
             if path.read_text() != original:
                 raise job_errors.JobError('host-config-changed')
-            if not all(env.get(k) == v for k, v in expected.items()):
+            if not trusted:
                 with job_errors.failing_as('env-update-failed'):
                     env_file.atomic_env(path, new)
                     changed = True
-                attempted = True
                 with job_errors.failing_as('service-restart-failed'):
                     control.command('stop')
                     control.command('start')
@@ -123,32 +134,22 @@ def repair_job(settings, destination, command, progress, admin=False):
             with job_errors.failing_as('helper-apply-failed'):
                 helper_op('commit')
         except BaseException as exc:
-            failures = []
-
-            def recover(fn):
-                try:
-                    fn()
-                except Exception as e:
-                    failures.append(type(e).__name__)
-
-            if changed:
-                recover(lambda: env_file.atomic_env(path, original))
-            if applied:
-                recover(lambda: helper_op('rollback'))
-            if attempted:
-                recover(lambda: control.command('stop'))
-                recover(lambda: control.command('start'))
-            verification.failed(
-                settings,
-                'terminal' if admin else 'console',
-                'rollback-incomplete' if failures else getattr(exc, 'code', None) or 'interrupted',
+            back = None
+            # What another repair left pending is not touched, and not judged.
+            if tried and undo.reason(exc) != 'repair-pending':
+                back = undo.Undo(undo.known(sites))
+                if changed:
+                    back.step(lambda: put_back(control, path, new, original))
+                # When apply failed, the helper has undone it, or failed at that
+                # too: it is asked below, and not made to try once more.
+                if applied:
+                    back.step(lambda: helper_op('rollback'))
+                back.step(lambda: undo.require_sites(helper, back.before, admin))
+                back.step(lambda: require_trust(path, original))
+                back.step(lambda: systemd.check_source_http(unit, ('127.0.0.1', port, '')))
+            undo.conclude(
+                settings, 'terminal' if admin else 'console', settings / JOURNAL, exc, back
             )
-            if failures:
-                print('Proxy repair rollback incomplete; inspect host logs and backups', flush=True)
-                if isinstance(exc, Exception):
-                    raise job_errors.JobError('rollback-incomplete') from exc
-            else:
-                (settings / JOURNAL).unlink(missing_ok=True)
             raise
         (settings / JOURNAL).unlink(missing_ok=True)
         verification.save(settings, expected, result, 'terminal' if admin else 'console')
@@ -181,50 +182,119 @@ def read_journal(settings):
     return record
 
 
+def put_back(control, path, written, original):
+    """.env as it was, and the service with it; when somebody changed .env since,
+    it is theirs and stays. Stopped first: if that fails, .env still says that a
+    restart is due, and the next run can complete this."""
+    if path.read_text() == written:
+        control.command('stop')
+        try:
+            env_file.atomic_env(path, original)
+        finally:
+            control.command('start')
+    else:
+        # Our own restart may have been what failed.
+        control.command('start')
+
+
+def require_trust(path, original):
+    """What the repair may have changed in .env; other lines are not its own."""
+
+    def trust(text):
+        env = env_file.parse_env(text)
+        return [env.get(key) or '' for key in proxy_config.KEYS]
+
+    text = path.read_text()
+    undo.require(
+        text == original or trust(text) == trust(original),
+        'The proxy trust differs from that of before the repair',
+    )
+
+
 def recover_repair(settings, command):
-    """Undo a repair-ip job the worker was running when it died.
+    """Undo a repair-ip job the worker was running when it died, or whose undo it
+    could not complete.
 
     Called by a restarted worker before it accepts new jobs. Returns
     'completed' when the job had already committed, otherwise 'recovered'.
-    The helper restores the site only while its own journal is pending, and
-    only if the site still matches the digests it recorded; .env is restored
-    only if it still holds exactly what this job wrote.
+    JobError installer-busy: another run holds the deployment; nothing was
+    touched, and the journal may be that run's own.
     """
     if command[:2] != ['source', 'upgrade']:
         raise job_errors.JobError('repair-not-authorized')
     host = Path(command[command.index('--host') + 1]).resolve()
     unit = command[command.index('--systemd') + 1]
     helper = root_helper.helper_for(host, unit)
+
+    def locked():
+        with contextlib.ExitStack() as stack:
+            with job_errors.failing_as('installer-busy'):
+                stack.enter_context(common.operation_lock(host / LOCK))
+            return undo_interrupted(settings, host, unit, helper)
+
+    return undo.recovered(settings, locked)
+
+
+def undo_interrupted(settings, host, unit, helper, admin=False, later_edits=False):
+    """What recover_repair does, for a caller that holds the operation lock.
+
+    The helper restores the sites only while its own journal is pending, and
+    only if they still match the digests it recorded; .env is restored only if
+    it still holds exactly what that job wrote. A .env changed since then needs
+    a person, or stays as it is for a repair that starts from it (later_edits).
+    """
     with job_errors.failing_as('repair-plan-invalid'):
         record = read_journal(settings)
     if root_helper.helper_state(helper) not in root_helper.USABLE:
         raise job_errors.JobError('helper-upgrade-required')
     with job_errors.failing_as('helper-check-failed'):
-        pending = root_helper.helper_status(helper)['pending']
-    if pending:
-        with job_errors.failing_as('rollback-incomplete'):
-            root_helper.fixed_sudo(helper, 'rollback')
-    outcome = 'recovered'
-    control = systemd.SystemdControl(unit)
-    if record:
+        pending = root_helper.helper_status(helper, admin)['pending']
+    with job_errors.failing_as('rollback-incomplete'):
+        if pending:
+            root_helper.fixed_sudo(helper, 'rollback', admin)
+        control = systemd.SystemdControl(unit)
+        before = verification.sites_before(settings)
+
+        def require_sites():
+            # Nothing pending and nothing known of before: there is nothing to see.
+            return not (pending or before) or undo.require_sites(helper, before, admin, later_edits)
+
+        if not record:
+            # It ended before it changed .env, or anything.
+            require_sites()
+            control.command('start')
+            return 'recovered'
         path = host / '.env'
-        with job_errors.failing_as('rollback-incomplete'):
-            current = root_helper.sha256(path.read_text())
-            if current == record['updated'] and not pending:
-                outcome = 'completed'
-            elif current == record['updated']:
-                saved = (host / record['backup'] / 'env').read_text()
-                common.require(
-                    root_helper.sha256(saved) == record['original'], 'Repair backup changed'
-                )
-                env_file.atomic_env(path, saved)
-                control.command('stop')
-            else:
-                common.require(current == record['original'], '.env changed outside the repair')
+        text = path.read_text()
+        current = root_helper.sha256(text)
+        if current == record['updated'] and not pending and committed(settings, helper, admin):
+            (settings / JOURNAL).unlink()
+            with job_errors.failing_as('service-restart-failed'):
+                control.command('start')
+            return 'completed'
+        if current == record['updated'] != record['original']:
+            saved = (host / record['backup'] / 'env').read_text()
+            common.require(root_helper.sha256(saved) == record['original'], 'Repair backup changed')
+            put_back(control, path, text, saved)
+        else:
+            control.command('start')
+        # Another .env by now was written by somebody else.
+        same = root_helper.sha256(path.read_text()) == record['original']
+        undo.require(same or later_edits, '.env changed outside the repair')
+        same = require_sites() and same
+        port = repair_plan.read_plan(settings)['port']
+        systemd.check_source_http(unit, ('127.0.0.1', port, ''))
         (settings / JOURNAL).unlink()
-    with job_errors.failing_as('service-restart-failed'):
-        control.command('start')
-    return outcome
+    return 'recovered' if same else 'settled'
+
+
+def committed(settings, helper, admin):
+    """Whether the job of the journal had come to its good end. Nothing pending and
+    the new .env are not enough: an undo that only the .env resisted looks the same."""
+    if verification.unfinished_repair(verification.load(settings)):
+        return False
+    sites = root_helper.helper_finds(helper, admin)['sites'] or ()
+    return all(site.get('refused') or site.get('proof') == 'active' for site in sites)
 
 
 def revoke_console(args):
