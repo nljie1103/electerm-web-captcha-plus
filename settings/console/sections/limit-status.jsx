@@ -48,6 +48,12 @@ const reasons = {
   'login-backoff': ['Login pause', '登录暂停'],
   'ip-ban': ['IP ban', 'IP 封禁']
 }
+// Who waits after failed sign-ins (login/visitor-budget.js).
+const hostDelay = {
+  'per-visitor': ['green', 'Sign-in delay: each visitor on its own', '登录失败等待：按访问者分别计算'],
+  'shared-unknown-visitors': ['orange', 'Sign-in delay: shared by all visitors of a reverse proxy; repair the proxy IP to separate them', '登录失败等待：反向代理后的访问者共用，修复代理 IP 后可分别计算'],
+  'shared-host-not-known': ['orange', 'Sign-in delay: shared by all visitors of a reverse proxy; not yet checked with this Electerm Web version', '登录失败等待：反向代理后的访问者共用，尚未核对此版本的 Electerm Web']
+}
 const spans = ['lastMinute', 'lastHour', 'last24h']
 
 /** Totals of a statistics group for the three spans. */
@@ -94,10 +100,12 @@ export default function LimitStatus({ status, t }) {
   const onOff = on => on ? t('on', '已启用') : t('off', '未启用')
   return (
     <>
+      {status.severalProcesses && <Alert type="error" showIcon data-several-processes message={t('Several Electerm Web processes use these settings', '有多个 Electerm Web 进程正在使用同一份设置')} description={t('Sessions, CAPTCHAs and limits are kept per process, so sign-ins fail at random behind a load balancer and limits are multiplied. Run one process per site; a second one can wait with PLUS_SINGLE_ACTIVE=1.', '会话、验证码与限流都按进程保存：经负载均衡访问时登录会随机失败，限流额度也会成倍增加。每个站点请只运行一个进程；需要备用进程时，请设置 PLUS_SINGLE_ACTIVE=1。')} />}
       <div className="console-status-tags">
         <Tag color={status.enabled ? 'green' : 'orange'}>{status.enabled ? t('Rate limiting on', '限流已启用') : t('Only mandatory ceilings', '仅强制上限')}</Tag>
         {pressure.saturated && <Tag color="red">{t('Under pressure', '负载较高')}</Tag>}
         {status.account?.backoff > 0 && <Tag color="orange">{t('Account backoff', '账户退避')}: {status.account.backoff} {t('s', '秒')}</Tag>}
+        {hostDelay[status.hostDelay?.mode] && <Tag color={hostDelay[status.hostDelay.mode][0]}>{t(...hostDelay[status.hostDelay.mode].slice(1))}</Tag>}
       </div>
       <dl className="plus-runtime-status" data-limit-facts>
         <dt>{t('Temporary IP bans', '单 IP 临时封禁')}</dt>

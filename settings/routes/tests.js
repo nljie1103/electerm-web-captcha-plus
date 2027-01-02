@@ -126,7 +126,7 @@ export function mountTests(app, ctx) {
   async function checkConnectivity(entry) {
     await Promise.all(entry.result.parts.map(async (part) => {
       const answer = await entry.engine.connectivity(part.provider)
-      part.connectivity = { ok: 'passed', local: 'local', unchecked: 'unchecked', config: 'failed', unavailable: 'failed' }[answer.result] || 'unknown'
+      part.connectivity = { ok: 'passed', reachable: 'passed', local: 'local', unchecked: 'unchecked', config: 'failed', unavailable: 'failed' }[answer.result] || 'unknown'
       if (answer.code && part.connectivity !== 'passed') part.connectivityCode = answer.result === 'config' ? 'credentials-rejected' : String(answer.code).slice(0, 40)
     }))
   }

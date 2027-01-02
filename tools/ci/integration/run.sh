@@ -15,7 +15,9 @@
 # two of them also run vendor-login, the commercial CAPTCHAs with simulated
 # vendors, which can be started alone (vendor-login, docker-vendor-login).
 # docker-standalone also runs deployments, two of them on one host, which can
-# be started alone as well; source-lifecycle in the same way source-deployments.
+# be started alone as well; source-lifecycle in the same way source-deployments,
+# login-limiter workers (two processes of one site) and authorization-reuse
+# mixed-deployments (a source installation beside a Compose one).
 # docker-compose uses the local Docker engine with a uniquely named project
 # that is removed afterwards. CI_SCRATCH_DIR, a directory on a disk with more
 # space than Docker's own, takes the deployment user's files of a container
@@ -124,7 +126,10 @@ docker_host() {
   volumes=$(docker info --format '{{.DockerRootDir}}')/volumes
   containers+=("$name")
   local mounts=()
-  case $1 in proxy-login|vendor-login) visitor_browser; mounts=(--volume "$shared:/browser");; esac
+  case $1 in
+    proxy-login|vendor-login) visitor_browser; mounts=(--volume "$shared:/browser");;
+    mixed-deployments) mounts=(--volume "$(cd "${HOST_DIR:?set HOST_DIR for the source installation}" && pwd -P):/host-src:ro");;
+  esac
   docker run --detach --name "$name" --privileged --cgroupns=private --network host "${mounts[@]}" \
     --tmpfs /run --tmpfs /run/lock \
     --volume "$volumes:$volumes" \
@@ -162,12 +167,17 @@ run_one() {
     # Two source deployments that share a port: no job of its own.
     source-lifecycle) in_container "$1"; next_one; in_container source-deployments ;;
     proxy-login) in_container proxy-login; next_one; in_container vendor-login ;;
+    # Two processes of one site; a source and a Compose deployment on one
+    # machine: no jobs of their own.
+    login-limiter) in_container "$1"; next_one; in_container workers ;;
+    authorization-reuse) in_container "$1"; next_one; docker_host mixed-deployments debian-12 ;;
+    mixed-deployments) docker_host "$1" debian-12 ;;
     docker-vendor-login) docker_host vendor-login debian-12 ;;
     docker-proxy-login-panel) docker_host proxy-login panel ;;
     *-panel-sudo-rs) in_container "${1%-panel-sudo-rs}" panel-ubuntu-26.04 ;;
     *-sudo-rs) in_container "${1%-sudo-rs}" ubuntu-26.04 ;;
     *-panel) in_container "${1%-panel}" panel ;;
-    source-deployments|nginx-repair|helper-upgrade|terminal-migration|authorization-reuse|proxy-topologies|vendor-login|login-limiter) in_container "$1" ;;
+    source-deployments|nginx-repair|helper-upgrade|terminal-migration|proxy-topologies|vendor-login|workers) in_container "$1" ;;
     *) echo "unknown scenario: $1" >&2; exit 2 ;;
   esac
   echo "PASS integration $1"

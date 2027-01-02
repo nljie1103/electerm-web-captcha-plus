@@ -292,6 +292,26 @@ class Parameters(unittest.TestCase):
         text = self.run_at(1, '--captcha-status')
         self.assertIn('Running service: the same as saved', text)
         self.assertRegex(text, r'hCaptcha \[hcaptcha\] +on, completely configured; monitor: unavailable')  # fmt: skip
+        # Five facts and one next step for each, as the service reports them.
+        at = now.timestamp() * 1000
+        status['commercial'] = {
+            'turnstile': {'browser': {'state': 'answered', 'at': at}, 'server': {'state': 'reached', 'at': at}, 'interface': {'state': 'answers', 'at': at}, 'verified': {'state': 'yes', 'at': at}, 'fallback': {'state': 'waiting'}, 'advice': 'none'},
+            'hcaptcha': {'browser': {'state': 'no-answer-yet', 'at': at}, 'server': {'state': 'service-error', 'at': at}, 'interface': {'state': 'service-error', 'at': at}, 'verified': {'state': 'not-seen'}, 'fallback': {'state': 'no-hostname'}, 'advice': 'vendor'},
+        }  # fmt: skip
+        file.write_text(json.dumps(status))
+        text = ' '.join(self.run_at(1, '--captcha-status', lang='zh').split())
+        for words in (
+            r'浏览器组件：已加载并交回结果 \([\d: -]+\)；服务器连接平台：可连接 \([\d: -]+\)；核验接口：有响应',
+            '核验接口：返回服务错误',
+            '真实通过：启动以来没有；备用验证：不可用：未设置登录域名 建议：平台返回服务错误',
+        ):
+            self.assertRegex(text, words)
+        # An old report says nothing about now.
+        status['writtenAt'] = (now - datetime.timedelta(minutes=5)).isoformat()
+        file.write_text(json.dumps(status))
+        self.assertNotIn('Next:', self.run_at(1, '--captcha-status'))
+        status['writtenAt'] = now.isoformat()
+        file.write_text(json.dumps(status))
         store(self.docker, {'CAPTCHA_TYPE': 'altcha', 'TURNSTILE_SECRET_KEY': '', 'GEETEST_KEY': '', 'GEETEST_ID': ''})  # fmt: skip
         text = self.run_at(1, '--captcha-status', lang='zh')
         self.assertIn('运行中的服务：与已保存的不同，当前为：Cloudflare Turnstile、hCaptcha', text)

@@ -182,6 +182,9 @@ that got past the CAPTCHA, every further sign-in waits 1, 2, 4… seconds, at
 most `RL_ACCOUNT_MAX_DELAY_SECONDS`. Failures rejected at the CAPTCHA stage do
 not count. A successful sign-in clears it. Allowlisted addresses are exempt
 from the account backoff, never from the per-client and global limits.
+One visitor with a verified address counts for less than half of what is
+needed, however often he fails: it takes the failures of several to make
+everybody wait. Where addresses are not verified every failure counts.
 
 The existing login guard (`ENABLE_LOGIN_IP_BAN`, `ENABLE_LOGIN_GLOBAL_PAUSE`)
 keeps its settings; its refusals are counted in the same statistics
@@ -196,10 +199,14 @@ clients (`login-busy`), so a ban is never dropped to make room.
 ## The host's own backoff
 
 The official host counts every sign-in that does not succeed per TCP peer and
-backs off after five (src/app/lib/browser-auth.js). A 429 written by CAPTCHA
-Plus before the password check counts there as a failure too, as the login
-guard's 429 always has. Behind a reverse proxy the host sees every client as
-the proxy address; see the known limitation in [install.md](install.md).
+backs off after five (src/app/lib/browser-auth.js). Three things are easily
+confused: the limits above, which are CAPTCHA Plus's own and count per verified
+client; the account backoff, the global pause and the global limits, which are
+shared on purpose; and this backoff, which the host shares among all visitors of
+a proxy only because it cannot tell them apart. Since v0.16.3 CAPTCHA Plus
+keeps the host's count per visitor where the address is verified
+(login/visitor-budget.js); otherwise it is shared as before
+([install.md](install.md#the-hosts-login-backoff-behind-a-proxy)).
 
 ## Monitoring
 
@@ -242,10 +249,11 @@ transaction, so a burst of 20 sign-ins costs 1.0 ms instead of 19 ms.
 ## Restart and several instances
 
 All counters live in the memory of one process. A restart starts them again
-(and clears the account backoff); the saved limits stay. When several
-instances serve the same host, for example behind a load balancer, each
-instance counts separately, so the effective global limit is the sum over the
-instances. CAPTCHA Plus does not share state between processes.
+(and clears the account backoff); the saved limits stay. Several processes of one
+site are not supported, because the host keeps its sessions per process; each of
+them would also count separately. CAPTCHA Plus says so when it notices them, and
+a second process can wait for its turn
+([One site, one process](install.md#one-site-one-process)).
 
 ## Upstream protection
 

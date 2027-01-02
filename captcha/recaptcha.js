@@ -1,11 +1,13 @@
 import { isIP } from 'node:net'
-import { probeError, probeHttp, probeSignal } from './errors.js'
+import { noAnswer, probeError, probeHttp, probeSignal } from './errors.js'
 import { validHostnames } from './hostnames.js'
 import { vendorRequest } from './vendor-http.js'
 
 const api = 'https://recaptchaenterprise.googleapis.com'
 
 const action = 'LOGIN'
+// What a refusal is filed under (captcha/outcomes.js).
+const outcomes = { 'configuration': 'config', 'rate-limited': 'rate-limited', 'service-unavailable': 'service-error', 'token-expired': 'expired', 'hostname-mismatch': 'hostname' }
 const key = value => typeof value === 'string' && value.length >= 20 && value.length <= 128 && !/[^A-Za-z0-9_-]/.test(value)
 export function createRecaptcha(env, request = vendorRequest) {
   const project = env.RECAPTCHA_PROJECT_ID
@@ -43,10 +45,11 @@ export function createRecaptcha(env, request = vendorRequest) {
         return result?.tokenProperties?.valid === false ? { result: 'ok' } : { result: 'inconclusive', code: 'unexpected-answer' }
       } catch (e) { return probeError(e) }
     },
-    async verify(proof, ip, _challengeId, diagnose = () => {}, { hostname, confirm } = {}) {
-      const reject = (reason) => {
+    async verify(proof, ip, _challengeId, diagnose = () => {}, { hostname, confirm, observe = () => {} } = {}) {
+      const reject = (reason, outcome = outcomes[reason] || 'refused') => {
         console.warn('[reCAPTCHA] assessment rejected:', reason)
         diagnose('recaptcha-' + reason)
+        observe(outcome)
         return false
       }
       if (!proof || typeof proof !== 'object' || Array.isArray(proof)
@@ -77,10 +80,11 @@ export function createRecaptcha(env, request = vendorRequest) {
         else if (!(typeof score === 'number' && Number.isFinite(score) && score >= Number(threshold) && score <= 1)) reason = 'risk-score-rejected'
         if (reason) return reject(reason)
         confirm?.(token.hostname)
+        observe('verified')
         return true
-      } catch {
+      } catch (e) {
         console.warn('[reCAPTCHA] assessment network or response error')
-        return reject('service-unavailable')
+        return reject('service-unavailable', noAnswer(e))
       }
     }
   })

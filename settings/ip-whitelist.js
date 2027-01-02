@@ -121,12 +121,14 @@ export function createIpWhitelist(env, source = createIpSource(env)) {
   if (enabled && (!entries.length || !env.ENABLE_AUTH || source.mode === 'disabled')) throw new TypeError('IP whitelist requires authentication, entries and a trusted IP source')
   const lists = { 4: new BlockList(), 6: new BlockList() }
   for (const { ip, family, length } of entries) lists[family].addSubnet(ip, length, family === 4 ? 'ipv4' : 'ipv6')
-  const matches = (req) => {
-    if (!enabled) return null
-    const ip = source.resolve(req)
-    if (!ip) return null
-    const family = isIP(ip)
-    return lists[family].check(ip, family === 4 ? 'ipv4' : 'ipv6') ? ip : null
+  // An address this source verified earlier, never one from a request as is.
+  const includes = (ip) => {
+    const family = isIP(ip || '')
+    return enabled && !!family && lists[family].check(ip, family === 4 ? 'ipv4' : 'ipv6')
   }
-  return { enabled, matches }
+  const matches = (req) => {
+    const ip = enabled ? source.resolve(req) : null
+    return includes(ip) ? ip : null
+  }
+  return { enabled, matches, includes }
 }

@@ -73,7 +73,8 @@ export function ConsoleGate({ t, onVerified, onSessionEnd }) {
 }
 
 // cause: 'repair' or 'update' when this page last heard of a task on the host
-// that restarts Electerm; anything else is an ordinary end of the session.
+// that restarts Electerm, 'policy' when what was saved here ended this session
+// too (login/sessions.js); anything else is an ordinary end of the session.
 // The sign-in page leads back here (form.jsx); what the task did is shown
 // only after signing in.
 export function SessionEnded({ t, home, cause, dirty }) {
@@ -88,6 +89,12 @@ export function SessionEnded({ t, home, cause, dirty }) {
       title: t('Electerm restarted for the update', 'Electerm 已为更新而重启'),
       text: t('You were signed out because the update needs a restart. The update was not lost: it goes on and finishes on the host.', '更新需要重启服务，因此您被退出登录。更新没有中断，会在宿主上继续完成。'),
       advice: t('After signing in, open Online update for the result.', '登录后可在“在线更新”中查看结果。'),
+      button: t('Sign in to Electerm', '重新登录 Electerm')
+    },
+    policy: {
+      title: t('Saved. Sign in again with the new requirements', '设置已保存，请按新要求重新登录'),
+      text: t('This sign-in did not meet the requirements you just saved, so it was ended like the others.', '当前登录不符合刚保存的要求，已与其他不符合的登录一并退出。'),
+      advice: t('If you cannot sign in: a recovery code replaces the authenticator; “electerm-captcha recover-captcha” on the host replaces a CAPTCHA that nobody can pass; its menu can restore a backup of the earlier settings.', '如果无法登录：身份验证器不可用时使用恢复码；验证码无法通过时，在宿主终端运行 electerm-captcha recover-captcha；也可在其菜单中恢复之前的设置备份。'),
       button: t('Sign in to Electerm', '重新登录 Electerm')
     }
   }[cause]

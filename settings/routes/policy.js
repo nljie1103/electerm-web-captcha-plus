@@ -11,6 +11,10 @@ import { needsEmailEnrollment } from '../email-enrollment.js'
 import { policyChanges } from '../policy-changes.js'
 import { enrollmentHostname, totpEnrollment } from '../totp-label.js'
 
+// How long a save waits for the host to end sessions; what is left is retried.
+const endingMs = 5000
+const needsTotpEnrollment = (before, after) => enabled(after.ENABLE_TOTP) && (!enabled(before.ENABLE_TOTP) || before.TOTP_SECRET !== after.TOTP_SECRET)
+
 export function mountPolicy(app, ctx) {
   const { bootstrap, candidate, change, changeLimit, consoleSessions, enrollment, err, failed, manage, movesSecret, open, proofLimit, runtime, snapshot, tests, testResults } = ctx
   // A save that carries a one-time code is an attempt at that code.
@@ -64,7 +68,16 @@ export function mountPolicy(app, ctx) {
     try {
       store = open()
       const { before, effective } = candidate(store, req.body)
-      res.json({ valid: true, limitWarnings: limitWarnings(effective), emailConfirmation: needsEmailEnrollment(before, effective), totpConfirmation: enabled(effective.ENABLE_TOTP) && (!enabled(before.ENABLE_TOTP) || before.TOTP_SECRET !== effective.TOTP_SECRET) })
+      const emailConfirmation = needsEmailEnrollment(before, effective)
+      const totpConfirmation = needsTotpEnrollment(before, effective)
+      res.json({
+        valid: true,
+        limitWarnings: limitWarnings(effective),
+        emailConfirmation,
+        totpConfirmation,
+        // Signed-in browsers this change would end, this one included or not.
+        sessions: runtime.previewSessions(req, effective, { email: emailConfirmation, totp: totpConfirmation })
+      })
     } catch (e) { failed(res, e) } finally {
       store?.close()
     }
@@ -111,7 +124,8 @@ export function mountPolicy(app, ctx) {
       store = open()
       const { before, effective, restore } = candidate(store, body)
       if (needsEmailEnrollment(before, effective) && !enrollment.verify(req, body.revision, effective, body.emailId, body.emailCode)) return err(res, 422, 'email-confirmation-required')
-      if (enabled(effective.ENABLE_TOTP) && (!enabled(before.ENABLE_TOTP) || before.TOTP_SECRET !== effective.TOTP_SECRET)) {
+      const totpProved = needsTotpEnrollment(before, effective)
+      if (totpProved) {
         if (typeof body.totpCode !== 'string' || !/^\d{6}$/.test(body.totpCode) || createTotp(effective.TOTP_SECRET).validate({ token: body.totpCode, window: 1 }) === null) return err(res, 422, 'totp-confirmation-required')
       }
       // Prepare all providers before committing. No awaits between durable
@@ -135,7 +149,12 @@ export function mountPolicy(app, ctx) {
       enrollment.clear()
       tests.clear()
       testResults.clear()
-      res.json(snapshot(store, req))
+      // Sessions that do not meet the new policy end now, through the host. This
+      // one is answered first. A host that does not answer is asked again later.
+      const ending = runtime.enforceSessions(req, { email: needsEmailEnrollment(before, effective), totp: totpProved })
+      const sessions = await Promise.race([ending, new Promise(resolve => setTimeout(() => resolve(runtime.endingSessions()), endingMs).unref())])
+      if (sessions.own) res.once('close', () => runtime.endOwnSession(req))
+      res.json({ ...snapshot(store, req), sessions })
     } catch (e) { failed(res, e) } finally {
       store?.close()
     }

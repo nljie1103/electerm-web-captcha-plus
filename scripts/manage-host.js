@@ -8,7 +8,8 @@
 //              that would drop CAPTCHA Plus or with a host that would not
 //              enforce it (fail closed)
 //   verify     after every service start (ExecStartPost): CAPTCHA Plus must
-//              answer on its management route, or the start fails
+//              answer on its management route, or the start fails. A process
+//              with PLUS_SINGLE_ACTIVE=1 may also be waiting for its turn
 import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { request } from 'node:http'
@@ -108,7 +109,7 @@ if (action === 'verify') {
     try {
       for (const item of readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0')) {
         const at = item.indexOf('=')
-        if (['PORT', 'HOST', 'BASE_PATH'].includes(item.slice(0, at))) env[item.slice(0, at)] = item.slice(at + 1)
+        if (['PORT', 'HOST', 'BASE_PATH', 'DB_PATH', 'CAPTCHA_SETTINGS_DIR', 'PLUS_SINGLE_ACTIVE'].includes(item.slice(0, at))) env[item.slice(0, at)] = item.slice(at + 1)
       }
     } catch {
       // Not readable: the .env values stand.
@@ -128,6 +129,15 @@ if (action === 'verify') {
     req.on('timeout', () => req.destroy())
     req.end()
   })
+  // A second process of one site (runtime/instances.js): its port is closed
+  // until the first one ends, and CAPTCHA Plus itself keeps it closed.
+  const { addressOf, isWaiting } = env.PLUS_SINGLE_ACTIVE === '1' ? await import('../runtime/instances.js') : {}
+  const directory = env.CAPTCHA_SETTINGS_DIR || join(env.DB_PATH || 'data', 'captcha-plus')
+  const waits = () => {
+    try {
+      return !!isWaiting?.(resolve(host, directory), addressOf(env))
+    } catch { return false }
+  }
   // Well within systemd's default start timeout (90 s); a host that answers
   // without CAPTCHA Plus for five seconds fails at once.
   const deadline = Date.now() + 45000
@@ -135,6 +145,10 @@ if (action === 'verify') {
   let without = 0
   while (Date.now() < deadline && ![401, 403].includes(status) && without < 5) {
     status = await probe()
+    if (!status && waits()) {
+      say('CAPTCHA Plus: another process is active for these settings; this one waits with its port closed.', 'CAPTCHA Plus：已有另一进程在使用这份设置；当前进程保持端口关闭并等待。')
+      process.exit(0)
+    }
     if (status) without++
     if (![401, 403].includes(status)) await new Promise(resolve => setTimeout(resolve, 1000))
   }

@@ -16,7 +16,7 @@ import { createHash, randomInt } from 'node:crypto'
 import { createAltcha } from '../captcha/altcha.js'
 import { generateCharacterCaptcha, verifyCharacterCaptcha } from '../captcha/character.js'
 import { generateCharacterCaptchaJs } from '../captcha/character-js.js'
-import { EXPIRED, MISCONFIGURED, ProviderUnavailable, RATE_LIMITED, UNAVAILABLE } from '../captcha/errors.js'
+import { BYPASSED, EXPIRED, MISCONFIGURED, ProviderUnavailable, RATE_LIMITED, UNAVAILABLE } from '../captcha/errors.js'
 import { createTencent } from '../captcha/cloud.js'
 import { cloudTypes, createCloudAdapter } from '../captcha/configuration.js'
 import { HOSTNAME_NOT_AUTHORIZED, hostnameState, originHostname } from '../captcha/hostnames.js'
@@ -57,7 +57,7 @@ export function parseCaptchaPolicy(env) {
   return { types, tianaiTypes, tianaiMode, tianaiAll, type }
 }
 
-export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, type }, { captchaFactory, characterFactory = captchaFactory ? () => captchaFactory('image') : generateCharacterCaptcha, altchaProvider, cloudProvider, cloudProviders = {}, tianaiProvider, securityState = {}, clientKey = peerKey, health = null, protection = null, sessionKey = browserKey => browserKey, vendorRequest, tianaiFrame = () => null, hostnameLog = null, fallbackRenderers = { native: generateCharacterCaptcha, js: generateCharacterCaptchaJs } } = {}) {
+export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, type }, { captchaFactory, characterFactory = captchaFactory ? () => captchaFactory('image') : generateCharacterCaptcha, altchaProvider, cloudProvider, cloudProviders = {}, tianaiProvider, securityState = {}, clientKey = peerKey, health = null, protection = null, sessionKey = browserKey => browserKey, vendorRequest, tianaiFrame = () => null, hostnameLog = null, outcomeLog = null, fallbackRenderers = { native: generateCharacterCaptcha, js: generateCharacterCaptchaJs } } = {}) {
   // A page may stay open this long before its challenge as a whole ends.
   const pageLifetime = 30 * minute
   const validFor = validityMs(env)
@@ -225,6 +225,7 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
       if (captchas.get(captchaId) !== entry || !bound(entry, req, Date.now())) return res.sendStatus(410)
       if (cloud) {
         part.waiting = true
+        outcomeLog?.issued(env, requirement.provider)
         warmCloud(requirement.provider)
       }
       if (!cloud) entry.deadlines.set(key, Math.min(entry.expires, Date.now() + challengeMs))
@@ -350,7 +351,11 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
       const effective = Object.fromEntries([...fallback].map(key => [key, 'image']))
       const entry = { answers, requirements, effective, ip, origin: req.headers.origin, browserKey, publicData, independent, deadlines, verified: new Set(), failed: new Set(), expired: new Set(), busy: new Set(), receipt: null, sequence: 0, expires: created + lifetime }
       captchas.set(id, entry)
-      for (const { provider, key } of requirements) if (cloudTypes.has(provider) && !fallback.has(key)) warmCloud(provider)
+      for (const { provider, key } of requirements) {
+        if (!cloudTypes.has(provider) || fallback.has(key)) continue
+        outcomeLog?.issued(env, provider)
+        warmCloud(provider)
+      }
       res.json(browserKey ? { ...publicData, expiresInMs: lifetime, ...partState(entry, created) } : publicData)
     } catch (e) {
       if (limitedBy(e)) return refused(res, e.answer)
@@ -389,6 +394,8 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
       usedProofs.set(hash, { expires: now + usedProofMs })
     }
     let passed = false
+    let outcome = null
+    if (cloudTypes.has(provider)) outcomeLog?.returned(env, provider)
     try {
       passed = provider === 'altcha'
         ? await altcha.verify(entry.answers[key], proof)
@@ -398,7 +405,10 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
           // otherwise the TCP peer (Tencent requires an address).
           : await (await getCloud(provider)).verify(proof, clientKey(req), id, diagnose, {
               hostname: originHostname(entry.origin),
-              confirm: hostname => hostnameLog?.confirm(env, provider, hostname)
+              confirm: hostname => hostnameLog?.confirm(env, provider, hostname),
+              observe: (found) => {
+                outcome = found
+              }
             })
       return passed === true
     } catch (e) {
@@ -409,6 +419,11 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
       }
       return false
     } finally {
+      if (cloudTypes.has(provider)) {
+        outcomeLog?.record(env, provider, outcome || (passed === true ? 'verified' : 'refused'))
+        // No answer is no evidence of an outage, but a reason to look earlier.
+        if (['service-error', 'timeout', 'network', 'bypass'].includes(outcome)) health?.signal(provider)
+      }
       if (hash && passed !== true) usedProofs.delete(hash)
     }
   }
@@ -450,7 +465,7 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
     let passed
     try {
       passed = await verifyPart(entry, part, proof, req, widget?.cdata || id, now, (code) => {
-        if ([UNAVAILABLE, RATE_LIMITED, MISCONFIGURED, EXPIRED].includes(code)) reason = code
+        if ([UNAVAILABLE, RATE_LIMITED, MISCONFIGURED, EXPIRED, BYPASSED].includes(code)) reason = code
         if (part.provider === 'turnstile' && ['turnstile-rejected', 'turnstile-hostname', 'turnstile-config', 'turnstile-expired', 'turnstile-service-unavailable'].includes(code)) diagnostic = code
         if (part.provider === 'recaptcha' && /^recaptcha-(token-invalid|token-expired|hostname-mismatch|action-mismatch|risk-score-rejected|configuration|rate-limited|service-unavailable)$/.test(code)) diagnostic = code
       })
@@ -459,7 +474,7 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
       admitted.release()
     }
     // The provider gave no answer: still refused, but not as a wrong answer.
-    if ([UNAVAILABLE, RATE_LIMITED].includes(reason) && passed !== true) passed = 'unavailable'
+    if ([UNAVAILABLE, RATE_LIMITED, BYPASSED].includes(reason) && passed !== true) passed = 'unavailable'
     if (captchas.get(id) !== entry || !bound(entry, req, Date.now())) {
       captchas.delete(id)
       return { status: entry.independent ? 410 : 401 }
@@ -540,7 +555,7 @@ export function createCaptchaChallenges(env, { types, tianaiTypes, tianaiAll, ty
     if (!cloudTypes.has(provider)) return { result: 'local' }
     try {
       const adapter = await getCloud(provider)
-      return adapter.probe ? await adapter.probe() : adapter.reach ? await adapter.reach() : { result: 'unchecked' }
+      return adapter.probe ? await adapter.probe() : { result: 'unchecked' }
     } catch { return { result: 'unavailable', code: 'network' } }
   }
   return { challenge, verifyCaptcha, verifyCaptchaPart, captchaState, connectivity }

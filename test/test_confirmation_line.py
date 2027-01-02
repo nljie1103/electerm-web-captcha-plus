@@ -50,6 +50,11 @@ QUESTION = {
 WORD = {'zh': '确认执行以上全部操作，请输入 UNINSTALL；其他任意输入取消：'}
 
 
+def exit_code(status):
+    """os.waitstatus_to_exitcode() of Python 3.9; the installer also runs on 3.8."""
+    return os.WEXITSTATUS(status) if os.WIFEXITED(status) else -os.WTERMSIG(status)
+
+
 class ConfirmationLine(unittest.TestCase):
     def setUp(self):
         # What arrives late, and when, is what is tested here.
@@ -68,7 +73,9 @@ class ConfirmationLine(unittest.TestCase):
     def of_source(self, action, *more):
         return ['source', action, '--host', str(self.source), '--systemd', 'electerm-web.service', *more]  # fmt: skip
 
-    def ask(self, args, answer, lang='zh', question=None, slowly=True, columns=80, late=True):
+    def ask(
+        self, args, answer, lang='zh', question=None, slowly=True, columns=80, late=True, early=b''
+    ):
         """(exit code, transcript). The answer is typed at once, or after a
         silence in which everything that was still on its way has arrived."""
         question = question or QUESTION[lang]
@@ -80,6 +87,7 @@ class ConfirmationLine(unittest.TestCase):
             os.chdir(self.host.root)
             os.execvpe(command[0], command, {**self.host.env, 'CAPTCHA_PLUS_LANG': lang})
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 24, columns, 0, 0))
+        os.write(fd, early)
         text, asked, deadline = '', None, time.monotonic() + 60
         while time.monotonic() < deadline:
             ready, _, _ = select.select([fd], [], [], 0.05)
@@ -102,7 +110,7 @@ class ConfirmationLine(unittest.TestCase):
         _, status = os.waitpid(pid, 0)
         self.assertEqual(asked, 0, text)
         self.assertEqual(text.count(question), 1)
-        return os.waitstatus_to_exitcode(status), text.replace('\r\n', '\n')
+        return exit_code(status), text.replace('\r\n', '\n')
 
     def test_every_answer_is_typed_right_after_the_question(self):
         for lang in ('zh', 'en'):
@@ -110,7 +118,9 @@ class ConfirmationLine(unittest.TestCase):
                 (b'y\n', True),
                 (b'Y\n', True),
                 (b'n\n', False),
+                (b'N\n', False),
                 (b'\n', False),
+                (b'x\n', False),
             ):
                 with self.subTest(lang=lang, typed=typed):
                     code, text = self.ask(self.docker('restart'), typed, lang)
@@ -125,7 +135,9 @@ class ConfirmationLine(unittest.TestCase):
     def test_the_check_is_over_and_said_to_be_before_the_plan(self):
         _, text = self.ask(self.docker('restart'), b'n\n')
         before = text.split(QUESTION['zh'])[0]
-        self.assertRegex(before, r'==> 条件检查\n    完成，用时 \d+ 秒\n\n== 执行计划：重启 ==\n')
+        self.assertRegex(
+            before, r'==> 条件检查\n    条件检查完成，用时 \d+ 秒\n\n== 执行计划：重启 ==\n'
+        )
         after = text.split(QUESTION['zh'])[1]
         self.assertNotIn('条件检查', after)
         self.assertNotIn('用时', after.split('== ')[0])
@@ -146,6 +158,41 @@ class ConfirmationLine(unittest.TestCase):
                 self.assertEqual(code, 1, text)
                 self.assertIn('已取消，未做任何更改', text)
                 self.assertEqual((self.host.calls(), store(self.settings)), ([], before))
+
+    def test_keys_pressed_while_it_works_do_not_answer(self):
+        # Before the plan was there nobody can have accepted it, and an Enter
+        # out of impatience does not cancel it either.
+        for early in (b'y\n', b'\n\n'):
+            _, text = self.ask(self.docker('restart'), b'n\n', early=early)
+            self.assertIn(QUESTION['zh'] + 'n\n', text)
+            self.assertEqual(self.host.calls(), [])
+        code, _ = self.ask(self.docker('restart'), b'y\n', early=b'n\n')
+        self.assertEqual((code, len(self.host.calls())), (0, 1))
+
+    def test_output_that_goes_to_a_file(self):
+        for redirect in ('> out.txt 2>&1', '2>&1 | tee out.txt > /dev/null'):
+            command = ' '.join(
+                [sys.executable, str(ROOT / 'scripts/install.py'), *self.docker('restart')]
+            )
+            pid, fd = pty.fork()
+            if pid == 0:
+                os.chdir(self.host.root)
+                env = {**self.host.env, 'CAPTCHA_PLUS_LANG': 'zh'}
+                os.execvpe('bash', ['bash', '-o', 'pipefail', '-c', f'{command} {redirect}'], env)
+            text, answered = '', False
+            while True:
+                try:
+                    text += os.read(fd, 65536).decode('utf8', 'replace')
+                except OSError:
+                    break
+                if QUESTION['zh'] in text and not answered:
+                    answered = True
+                    os.write(fd, b'y\n')
+            os.close(fd)
+            self.assertEqual(exit_code(os.waitpid(pid, 0)[1]), 0, text)
+            self.assertIn(QUESTION['zh'] + 'y', text)
+            self.assertEqual(len(self.host.calls()), 1)
+            self.assertNotIn(QUESTION['zh'], (self.host.root / 'out.txt').read_text())
 
     def test_a_narrow_terminal(self):
         for columns in (40, 24):

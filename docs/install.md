@@ -3,7 +3,7 @@
 For a built Electerm Web with the official login extension API. Linux/macOS with Bash, Python 3, Git and tar are required. Source mode requires Node.js 24+ and npm; Docker mode uses Node inside the official image and requires Docker Engine, a compatible Compose v2+ CLI and Docker permissions. The installer does not install OS packages or elevate the build process. Managing systemd services may request sudo authorization.
 
 ```bash
-git clone --branch v0.16.2 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
+git clone --branch v0.16.3 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
 cd electerm-web-captcha-plus
 ```
 
@@ -52,7 +52,7 @@ None of them includes another. Since v0.14.2 `--online-update` no longer grants 
 Back up existing host data and keys first. Review and trust [bootstrap.sh](../bootstrap.sh). Run in an interactive terminal with curl, Git, Python 3, Bash and tar:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.2/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.3/bootstrap.sh | bash
 ```
 
 This opens the management menu. It first detects deployments read-only (one is selected directly; with several you choose; with none you enter a path or create a new Docker deployment), then shows the system, the deployment, versions, the state of the service, the extension and the Tianai runtime, both permissions, the real client address and the domains. Opening the menu asks GitHub nothing, wakes no sleeping runtime, restarts nothing and changes nothing.
@@ -102,7 +102,7 @@ Installing Tianai does not make it a required sign-in CAPTCHA, and authorizing t
 Explicit arguments run the same single-plan flow. Without a terminal, add `--yes` to accept the plan, after backup:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.2/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml --yes
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.3/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml --yes
 ```
 
 ## Release signatures
@@ -131,7 +131,7 @@ What this does and does not cover:
 
 ```bash
 printf 'nljie1103 namespaces="git" ssh-ed25519 %s\n' AAAAC3NzaC1lZDI1NTE5AAAAIKaMTru/13DQskVAnExoZ6Uw7By3E/iB/4H89y1O6Jk4 > /tmp/captcha-plus-signers
-git -c gpg.ssh.allowedSignersFile=/tmp/captcha-plus-signers tag -v v0.16.2
+git -c gpg.ssh.allowedSignersFile=/tmp/captcha-plus-signers tag -v v0.16.3
 ```
 
 This needs Git 2.34 and OpenSSH 8.2 or newer; the installer's own check needs only Python 3.
@@ -158,7 +158,7 @@ The default installation directory is electerm-web-captcha-plus-installed beside
 
 ```bash
 ./install.sh source status --host /opt/electerm-web
-./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.16.2
+./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.16.3
 ./install.sh source uninstall --host /opt/electerm-web --stopped
 ```
 
@@ -208,7 +208,7 @@ The generated `config.js` checks the image before loading CAPTCHA Plus: an Elect
 
 ```bash
 ./install.sh docker status --compose-file /opt/electerm/docker-compose.yml
-./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.16.2
+./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.16.3
 ./install.sh docker uninstall --compose-file /opt/electerm/docker-compose.yml
 ```
 
@@ -220,7 +220,7 @@ When the official image was started directly with `docker run`, without a Compos
 
 ```bash
 ./install.sh docker install --container electerm-web
-./install.sh docker upgrade --container electerm-web --version v0.16.2
+./install.sh docker upgrade --container electerm-web --version v0.16.3
 ./install.sh docker uninstall --container electerm-web
 ```
 
@@ -239,7 +239,7 @@ This section applies to every Linux host whose Docker is administered as root; n
 Most Docker hosts, including BT/aaPanel's Docker Compose (`/www/server/panel/data/compose/<name>/docker-compose.yaml`), are administered as root, and the official image runs as root inside the container. Run the installer as root there; it then sets up the optional host components as a root **host agent**:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.2/bootstrap.sh | bash -s -- docker upgrade --compose-file /www/server/panel/data/compose/<project>/docker-compose.yaml --online-update
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.3/bootstrap.sh | bash -s -- docker upgrade --compose-file /www/server/panel/data/compose/<project>/docker-compose.yaml --online-update
 ```
 
 **Persistence guard.** On these hosts the agent always runs, whatever else is enabled, and keeps CAPTCHA Plus registered: when the CAPTCHA Plus lines are missing from the Compose file (for example the panel saved its own copy) it puts them back (verified as above); when the container runs without the CAPTCHA Plus mounts (for example the panel recreated it from another copy of the file) it recreates it from the registered file; and when CAPTCHA Plus does not answer inside a newly started container, it **stops the container** rather than leave sign-in protected by the host password alone. A container that somebody restarts or stops while it is being asked is not taken for one without an answer; its next start is checked by itself. It never touches a container while an installer runs. `docker status` shows its last action; uninstall stops it before removing the registration.
@@ -270,7 +270,7 @@ bash -s -- docker revoke-web-repair --compose-file …
 bash -s -- docker revoke-repair --compose-file …
 ```
 
-(A terminal repair neither needs nor uses the console's grant. Prefix each with `curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.2/bootstrap.sh |`.) A repair adds the private proof to the site through the fixed root helper (Nginx tested before reload), writes the matching trust to `host/proxy-trust.env` (root-owned, mounted read-only and read by the generated `config.js`; a value set in the Compose file always wins), restarts the container, and requires the real HTTPS route to prove the client address end to end; any failure rolls everything back. The console prints the exact `docker authorize-repair` command for its own deployment.
+(A terminal repair neither needs nor uses the console's grant. Prefix each with `curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.3/bootstrap.sh |`.) A repair adds the private proof to the site through the fixed root helper (Nginx tested before reload), writes the matching trust to `host/proxy-trust.env` (root-owned, mounted read-only and read by the generated `config.js`; a value set in the Compose file always wins), restarts the container, and requires the real HTTPS route to prove the client address end to end; any failure rolls everything back. The console prints the exact `docker authorize-repair` command for its own deployment.
 
 **Console states.** Access protection shows one of: *Not configured* (no trusted IP source and nothing needs one), *Configuration required* (a local proxy or Docker gateway is in front, or the whitelist needs a source), *Configured, not verified for this connection* (for example the request bypassed Nginx), *Degraded* (the proxy sends no valid proof, for example after the site was regenerated), *Verified*, *Repair failed (rolled back)*, *Repair failed, nothing was changed*, *Repair failed, not undone completely*.
 
@@ -369,9 +369,17 @@ Both show one plan, ask once and check at the end that the official service is b
 
 A standard uninstallation keeps the security settings, and without the extension nothing would end a [temporary change of the sign-in CAPTCHAs](#sign-in-captchas-from-the-command-line). So a change in force is ended first and read back from the settings; only then is anything removed. If that cannot be confirmed, because the service cannot be reached, the settings cannot be read or written, or somebody changed them meanwhile, the command stops with an error, uninstalls nothing and says what to do. If the uninstallation fails later, the original CAPTCHAs stay in force. A different choice made in the web security console, and keys replaced meanwhile, are kept. The complete uninstallation deletes the settings and does not need this.
 
-## Migrating to v0.16.2
+## Migrating to v0.16.3
 
 A normal upgrade is enough. Settings, CAPTCHA credentials, permissions, backups and a finished Nginx repair stay as they are, and so do the sign-in CAPTCHAs that are on.
+
+- **Saving stricter rules signs people out.** A session that does not meet the new requirements ends, its terminals included. The console asks first and says how many ([what ends and what stays](#sessions-after-a-change)).
+- **Fallback** keeps its setting for Turnstile, hCaptcha and reCAPTCHA and does not extend to Tencent and GeeTest. It no longer takes an unreadable answer (HTTP 200 with something else than the vendor's JSON) for an outage.
+- Commercial CAPTCHAs are asked less often: see [CAPTCHA availability and fallback](#captcha-availability-and-fallback).
+- Settings saved by the host terminal are in force at the next sign-in, not only after the restart that follows.
+- Going back: only if the new switch for Tencent and GeeTest was saved, v0.16.2 and earlier refuse the unknown field and do not start. Restore the automatic backup made before the upgrade (menu 4), which brings the version back with its settings.
+
+Coming from v0.16.1 or earlier, also note what v0.16.2 changed:
 
 - Earlier releases took a server error other than HTTP 502, 503 and 504 for the refusal that completes the check of the real visitor address, so a domain could be shown as verified, and a repair as completed, although nothing was proved. Run Detect and Verify once after the upgrade: it says what holds now and dates the last complete verification again. The repair itself does not have to be repeated because of this.
 
@@ -435,11 +443,11 @@ The menu shows three things apart: the **web repair authorization** (whether the
 
 1. **Authorize**: install the fixed root helper in the host terminal and let the console use it. This changes nothing in Nginx; the result says so, and names the next step only where a repair is needed. **Choosing the Nginx component on installation already did this; it does not have to be repeated.** If it was not chosen, authorize it in the menu, or run:
 
-        curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.2/bootstrap.sh | bash -s -- source authorize-repair
+        curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.3/bootstrap.sh | bash -s -- source authorize-repair
 
 2. **Repair**: press Repair now under Access protection → Reverse proxy IP repair (the Electerm password is asked once per session), or run it in the host terminal:
 
-        curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.2/bootstrap.sh | bash -s -- source repair-ip
+        curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.3/bootstrap.sh | bash -s -- source repair-ip
 
    Both run the same job through the same helper. The terminal shows its plan, asks once and uses your own sudo; on a host without a helper it installs one first but grants no passwordless rule.
 
@@ -515,7 +523,7 @@ Afterwards refresh the console, compare the current trusted IP with your own pub
 
 Unlike withdrawing the console's permission, this undoes the repair. Uninstalling with the designated systemd service, or running
 
-    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.2/bootstrap.sh | bash -s -- source revoke-repair
+    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.3/bootstrap.sh | bash -s -- source revoke-repair
 
 removes the passwordless rule first and then, with your own sudo, restores the Nginx site, deletes the private include, helper, plan and backups, and removes the proxy keys from .env if they still hold the authorized values. If an administrator changed the same place since the repair, it stops before changing anything and explains the conflict.
 
@@ -611,12 +619,19 @@ A CAPTCHA the server accepted counts for the **CAPTCHA Verification Validity Per
 
 The extension checks each enabled CAPTCHA service in the background (on by default; console: Human verification → Availability and fallback). States: unknown, healthy, sleeping, starting, degraded, unavailable, recovering, configuration error.
 
-- Only the monitor's own probes change a state. A wrong answer, a rejected token, a refresh or a forged field is never an outage; a login request can at most ask for one earlier probe (at least 10 seconds apart per service).
+- Only the monitor's own probes change a state. A wrong answer, a rejected token, a refresh or a forged field is never an outage; a login request can at most ask for one earlier probe (at least 10 seconds apart per service, and within the budget of a commercial one).
 - A service is unavailable only after consecutive failures (3 by default). Failures while this process is overloaded (event-loop delay or load average too high, issuance near its budget) are inconclusive, so an attacker cannot trigger failover by causing load.
 - The built-in Tianai service is recovered automatically: at most a few restarts (3 by default) per window (300 seconds by default) before it is declared unavailable.
-- Commercial CAPTCHAs (Turnstile, hCaptcha, reCAPTCHA) are probed only when fallback is enabled, at most every 5 minutes (a probe calls the vendor's verification API; reCAPTCHA Enterprise assessments may be billed). Tencent and GeeTest have no usable health signal and are never replaced.
+- **Commercial CAPTCHAs** are probed only when fallback is enabled for them. On average, in the long run, that is one request every 5 minutes, for reCAPTCHA every 10 (its assessments may be billed: about 4,500 a month at most). This is not a minimum: a failure, a recovery or a failed sign-in may bring up to 8 (6) of them forward. The minimum between two requests is one minute. After "too many requests" it waits 5 (10) minutes, doubled each time up to an hour. An outage is therefore noticed, and its end as well, within 3 to 8 minutes, for reCAPTCHA within 13.
+- **Turnstile, hCaptcha and reCAPTCHA** answer a probe about the verification itself. **Tencent and GeeTest** document nothing like that, so for them the monitor asks the verification interface without any key or proof and learns one thing: whether this server gets an answer ("reachable; verification cannot be checked").
+- Not evidence of an outage, whoever reports it: HTTP 429, an unreadable answer, a refused key, a wrong hostname, a risk decision, Tencent's code 21, a ticket its script made by itself (`trerror_`), and a browser that cannot load a widget (such as Tencent's 1002, which is only tried again). A failed probe authorizes the fallback for 30 minutes and no longer, whatever check interval is set; then the original CAPTCHA is asked for again until the outage is confirmed anew. With an interval above 30 minutes a lasting outage therefore needs three new failures each time.
+- **Cannot be noticed:** a widget that fails only in browsers, and a verification that fails while the vendor's server still answers. The original CAPTCHA then stays required; `electerm-captcha recover-captcha` on the host is the way out.
 
-**Fallback is off by default.** Once an administrator enables it (the console warns that it is weaker), a slot whose service is confirmed unavailable is served by an independent character CAPTCHA:
+**Diagnosis.** For each commercial CAPTCHA in use the console (Current status) and `electerm-captcha --captcha-status` show five separate facts, each with its time: whether a browser brought back an answer of the widget, whether this server reaches the vendor, whether the verification interface answers, whether a person really passed, and what the fallback would do; then one next step. They come from sign-ins and tests since the process started, also with monitoring and fallback off, and cost no request. What nobody has observed is shown as not checked or not known.
+
+During an incident of its own GeeTest lets everybody through and marks such answers "bypass status". Since v0.16.3 they do not count as passed; earlier releases accepted them.
+
+**Fallback is off by default, and separately so for Tencent and GeeTest.** A choice made before v0.16.3 does not include these two: they have a switch of their own, because being out of reach is weaker evidence (always at least three failures in a row). Once an administrator enables it (the console warns that it is weaker), a slot whose service is confirmed unavailable is served by an independent character CAPTCHA:
 
 - For a commercial CAPTCHA, only on a login hostname that is expected to be allowed for it. A hostname that is not listed, or that cannot be judged, gets no fallback even during a real outage; a hostname mismatch, a bad key or a wrong setting never counts as an outage (see [Login hostnames and several domains](providers.md#login-hostnames-and-several-domains)).
 - Every other slot stays and must still be passed; in Tianai's "all selected" mode each subtype is its own slot.
@@ -679,20 +694,61 @@ Each kind of sign-in request has its own limit; none replaces the host password.
 - **Trusted IP source.** `direct` takes the TCP peer as the client only when it is not a local hop: a loopback peer, or the container's gateway inside a container (every visitor of a local proxy or of Docker's published port shares it), is never taken for the visitor, and the console reports *local proxy peer* instead. `trusted-proxy` accepts only exact peer addresses; a container gateway is trusted only together with the private proxy token. Cloud CAPTCHA providers receive the verified client address (or the TCP peer when none is verified), never a forwarding header.
 - **Global pause** (`ENABLE_LOGIN_GLOBAL_PAUSE`): too many failures from all addresses within the window pause every sign-in. Only failures after a solved CAPTCHA count, since a request without one costs nothing to send. An address on the IP allowlist, as verified by the trusted IP source, is not held by the pause; it still needs the password, and its own ban still applies. Forwarding headers from outside the trusted proxy never count as the allowlisted address.
 
-## Known limitation: the host's login backoff behind a proxy
+## The host's login backoff behind a proxy
 
-The official host keeps its own sign-in backoff (`src/app/lib/browser-auth.js`, unchanged from 2026-11-25 to at least 6.8.9, commit 006a58b, including every pinned host). It counts failures per TCP peer: after 5 failures within 15 minutes it answers 429 for 1 s, doubling up to 60 s.
+The official host keeps its own sign-in backoff (`src/app/lib/browser-auth.js`, unchanged from 2026-11-25 to at least 8.0.6, including every pinned host). It counts failures per TCP peer: after 5 failures within 15 minutes it answers 429 for 1 s, doubling up to 60 s. Exposed directly, each client has a budget of its own. Behind a proxy every visitor arrives from one address and shares one.
 
-- Exposed directly, each client has its own budget.
-- Behind Nginx every visitor reaches the host from 127.0.0.1 (from the Docker network's gateway, such as 192.0.2.254, for a published container port) and shares one budget. Failures from anyone, including requests the extension refuses because no CAPTCHA was solved, hold everyone, allowlisted administrators too, and one failure a minute keeps the backoff at 60 s. The `login-limiter` integration scenario reproduces this with the official host, Nginx and the extension.
-- The extension cannot change this: the host counts any refusal before the password, and the extension does not patch the host. A complete fix needs the host to key its backoff on the verified client address.
-- Since v0.12.0 the extension's own sign-in limits refuse a flood per verified client with 429 before the password; those refusals count toward the host's backoff too, so behind a proxy without a trusted IP source they still hold everyone. Nginx `limit_req` in front of the host keeps a flood from reaching it at all ([rate-limiting.md](rate-limiting.md), Upstream protection).
+**With a repaired proxy IP each visitor waits for his own failures (since v0.16.3).** When the trusted IP source proves a visitor's address, CAPTCHA Plus keeps the same count, with the same numbers, for that visitor (an IPv6 visitor is his network), and the host does not count those failures for everybody as well. Wrong passwords, refused CAPTCHAs, wrong codes and abandoned sign-ins all count. Another visitor and an allowlisted administrator sign in meanwhile; the one who failed waits, also with the right password. Nobody gets more attempts than the host allows one address.
 
-What helps until then:
+It stays shared, as the host has it, where visitors cannot be told apart:
 
-1. Where administrators sign in from known networks, restrict the site in Nginx (`allow`/`deny`) or put it behind a VPN or an access gateway. This is the only complete protection.
-2. To recover, restart the service (`sudo systemctl restart electerm-web.service`). This clears the backoff and signs everyone out.
-3. Watch the host log: a burst of `Login failed from 127.0.0.1` lines behind a proxy means somebody is filling the shared budget.
+- the proxy IP is not repaired, or a request carries no valid proof; headers a browser sends never count as one;
+- the host has a `browser-auth.js` that CAPTCHA Plus does not know. What it relies on is not in the host's extension contract, so it is used only with files that were checked ([host-extension-api.md](host-extension-api.md));
+- more than 4096 visitors have failed recently: those beyond that share the host's count.
+
+`electerm-captcha limits`, `doctor` and the console (Rate limiting) say which of these holds. Separately from all this, the host answers one sign-in at a time per connection address. A second one in the same instant gets 429 with `Retry-After: 1`, and the sign-in page repeats it by itself.
+
+What to do while it is shared:
+
+1. Repair the proxy IP ([Reverse proxy IP repair](#reverse-proxy-ip-repair)).
+2. Where administrators sign in from known networks, restrict the site in Nginx (`allow`/`deny`) or put it behind a VPN or an access gateway.
+3. To recover at once, restart the service. This clears the backoff and signs everyone out.
+
+## Sessions after a change
+
+A saved change applies to sign-ins that begin after it. Since v0.16.3 a stricter one also applies to browsers that are already signed in: a session ends when a new sign-in would now need something that it never showed. Ending means signing out at the host: the session is refused from then on and its terminals close. The console says before saving how many sessions a change ends, and whether yours is one of them.
+
+| Change | Ends | Stays |
+|:---|:---|:---|
+| Email verification or the authenticator is switched on | sessions without that second factor | sessions that gave it; yours when its code confirmed the change; allowlisted addresses |
+| Another authenticator, or another recipient of the email code | sessions that showed only the old one | yours, confirmed with the new one |
+| “Either one” becomes “both” | sessions that gave only one | sessions that gave both |
+| Allowlist switched off, or an address removed | sessions that skipped something because of it, if anything beyond the password is required now | all others |
+| “Restore previous settings” | as the change it amounts to | as the change it amounts to |
+| CAPTCHAs, limits, bans, SMTP server, texts, anything that is made looser, nothing changed | none | all |
+| A save that is refused (wrong code, conflict, invalid value) | none | all |
+| Console password switched on | no Electerm session; every open console asks for the password | all terminals |
+| A restart: password changed in `.env`, upgrade, proxy repair, changes from the host terminal | all, because the host keeps sessions in memory | none |
+
+Steps of a sign-in that began under other settings (a CAPTCHA, a pending code) do not count any more; the page asks again. If the host does not confirm that a session has ended, the console refuses that session at once, CAPTCHA Plus tries again every 15 seconds, and the console and `doctor` say so. Until the host confirms it, that browser can go on using Electerm Web and its terminals; restarting the service ends it for certain.
+
+CAPTCHA Plus follows at most 4096 signed-in sessions of one process. A session beyond that is not ended by a stricter change and is not in the number the console shows: it lasts until its user signs out, for twelve hours at most, or until a restart. Ending a session relies on the host's own sign-out; the host has no interface for it ([host-extension-api.md](host-extension-api.md)).
+
+If your own session ended and you cannot sign in: a recovery code replaces the authenticator, `electerm-captcha recover-captcha` replaces a CAPTCHA that nobody can pass, and the menu's Backup and Recovery restores earlier settings.
+
+## One site, one process
+
+Run one Electerm Web process for a site. Two that serve it at the same time are **not supported**, whatever is set; a second one that waits on the same machine is (below). The host keeps its sessions, terminals and sign-in backoff in that process, and CAPTCHA Plus its challenges, receipts and limits. With two processes behind a load balancer a signed-in browser is refused whenever the other one answers, sticky routing or not: after a restart or a move the session is gone. Nothing is accepted twice, because each process knows only its own challenges, and authenticator and recovery codes are used up for both; but limits count per process.
+
+CAPTCHA Plus notices another live process on the same settings directory within about a minute and says so in the console (Rate limiting), `limits` and `doctor`. It cannot notice processes that have settings directories of their own, or that run on another machine: to each of them the site looks like its own.
+
+To have a second process ready, set `PLUS_SINGLE_ACTIVE=1` in the environment of both (for two systemd units with one `DB_PATH`, or two containers with one data volume). Only one of them listens at a time; the other one waits with its port closed, so an ordinary `upstream` with both addresses reaches the right one:
+
+```nginx
+upstream electerm { server 127.0.0.1:5577 max_fails=1 fail_timeout=1s; server 127.0.0.1:5578 max_fails=1 fail_timeout=1s; }
+```
+
+It takes over within about a second of a clean stop and within about 16 seconds of a crash, with the settings of that moment; everybody signs in again. Use `Restart=always`: a process that lost its turn ends. When the settings directory cannot be used, nobody answers after 15 seconds rather than two of them. The turn is a file lock: it is right for processes on one machine, not for a network file system. Before an upgrade, a proxy repair or a change from the host terminal, stop the waiting process, and start it again afterwards: the installer restarts one service and expects an answer from it. Do not use this with a Docker deployment that the host agent guards; the agent takes a waiting container for one that does not start.
 
 ## Privileges of the deployment user
 

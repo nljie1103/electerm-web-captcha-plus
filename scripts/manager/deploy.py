@@ -35,15 +35,7 @@ def ref_for(version):
             re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', version),
             'Use an exact release tag, e.g. v0.5.6.',
         )
-        common.run(
-            'git',
-            '-C',
-            common.ROOT,
-            'fetch',
-            '--no-tags',
-            REPO,
-            f'refs/tags/{version}:refs/tags/{version}',
-        )
+        release.fetch(common.ROOT, version, whole=True)
         # The verified commit, not the tag name: what is staged is what was
         # signed (manager/signature.py).
         return release.verified_commit(common.ROOT, version)

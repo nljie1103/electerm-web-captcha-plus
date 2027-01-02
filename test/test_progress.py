@@ -8,6 +8,8 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -236,6 +238,43 @@ class Run(unittest.TestCase):
         # A menu of an earlier release does not append: the run keeps its own.
         _, shown, own = self.main(action, env={'CAPTCHA_PLUS_LOG': str(log)})
         self.assertIn('from the program', own)
+
+
+class BeforeAQuestion(unittest.TestCase):
+    """progress.drained: a question that goes to the terminal itself does not
+    overtake a line that is still in a pipe."""
+
+    def pipe(self, reads):
+        seen = []
+        out, into = os.pipe()
+
+        def reader():
+            for wait in reads:
+                time.sleep(wait)
+                data = os.read(out, 65536)
+                if not data:
+                    return
+                seen.append((data, time.monotonic()))
+
+        thread = threading.Thread(target=reader, daemon=True)
+        with os.fdopen(into, 'w') as stream, patch.object(progress.sys, 'stdout', stream):
+            thread.start()
+            print('a late line')
+            progress.drained(limit=1)
+            after = time.monotonic()
+        thread.join(3)
+        os.close(out)
+        return seen, after
+
+    def test_it_waits_for_the_reader(self):
+        ((data, at), *_), after = self.pipe([0.4, 0])
+        self.assertEqual(data, b'a late line\n')
+        self.assertLess(at, after)
+
+    def test_and_not_for_ever(self):
+        begin = time.monotonic()
+        _, after = self.pipe([2.5, 0])
+        self.assertLess(after - begin, 2)
 
 
 if __name__ == '__main__':

@@ -73,6 +73,38 @@ REASONS = {
     'ip-ban': ('IP 封禁', 'IP ban'),
 }
 
+# Who waits after failed sign-ins (login/visitor-budget.js): level, Chinese, English.
+HOST_DELAY = {
+    'per-visitor': (
+        'ok',
+        '登录失败等待：按访问者分别计算',
+        'Sign-in delay: each visitor on its own',
+    ),
+    'per-address': (
+        'ok',
+        '登录失败等待：按连接地址分别计算',
+        'Sign-in delay: each connection address on its own',
+    ),
+    'shared-unknown-visitors': (
+        'info',
+        '登录失败等待：未验证访问者 IP；经反向代理访问时所有访问者共用，修复代理 IP 后可分别计算',
+        'Sign-in delay: visitor addresses are not verified; behind a reverse proxy all visitors share it until the proxy IP is repaired',
+    ),
+    'shared-host-not-known': (
+        'warn',
+        '登录失败等待：反向代理后的访问者共用，尚未核对此版本的 Electerm Web；请升级 CAPTCHA Plus',
+        'Sign-in delay: shared by all visitors of a reverse proxy, because this Electerm Web version has not been checked; upgrade CAPTCHA Plus',
+    ),
+}
+
+# Seen by the extension itself (runtime/instances.js).
+SEVERAL = (
+    '有多个 Electerm Web 进程正在使用同一份设置：会话、验证码与限流按进程保存，经负载均衡访问时登录会随机失败；'
+    '每个站点请只运行一个进程（备用进程：PLUS_SINGLE_ACTIVE=1）',
+    'Several Electerm Web processes use these settings: sessions, CAPTCHAs and limits are kept per process, so sign-ins '
+    'fail at random behind a load balancer; run one process per site (a waiting second one: PLUS_SINGLE_ACTIVE=1)',
+)
+
 
 def settings_dir(host):
     """The settings directory of a source deployment, from its .env."""
@@ -156,6 +188,11 @@ def render(ui, status, now=None):
         )
         + ui.t('（每个进程分别统计）', ' (counted per process)')
     )
+    if status.get('severalProcesses'):
+        ui.write('  ' + ui.paint('31', ui.t(*SEVERAL)))
+    delay = HOST_DELAY.get((status.get('hostDelay') or {}).get('mode'))
+    if delay:
+        ui.write('  ' + ui.t(delay[1], delay[2]))
     policy = status.get('policy') or {}
     use = status.get('utilization') or {}
 

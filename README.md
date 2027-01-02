@@ -7,7 +7,7 @@
 面向自托管 Electerm Web 的部署管理员，
 在保留官方终端与登录界面的同时，按需增加验证码、二次验证和访问防护。
 
-[![Version](https://img.shields.io/badge/version-v0.16.2-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.16.2)
+[![Version](https://img.shields.io/badge/version-v0.16.3-7356d8?style=for-the-badge)](https://github.com/nljie1103/electerm-web-captcha-plus/releases/tag/v0.16.3)
 [![License](https://img.shields.io/badge/license-MIT-2da44e?style=for-the-badge)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
@@ -77,7 +77,7 @@
 确认信任本项目的 [安装脚本](bootstrap.sh) 后，在服务器终端复制以下一条命令（需要 curl）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.2/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.3/bootstrap.sh | bash
 ```
 
 自动下载固定版本并进入管理菜单：先只读检测常见宿主路径、官方 Compose 项目与容器（唯一匹配时直接选中），显示部署、版本、服务、组件与授权状态。每次更改都先显示一份完整计划，**只确认一次**；确认前不做任何更改：
@@ -152,8 +152,9 @@ node scripts/manage-host.js install /opt/electerm-web
 - 安全控制台的每个请求都要求管理员的真实登录会话；进入时的密码步骤可以关闭，登录会话要求不能关闭（见[说明](docs/install.zh-CN.md#安全控制台)）。
 - 商业验证码测试在独立窗口中加载供应商 SDK，该窗口只能访问测试本身，不能访问控制台的其他内容。验证码由服务端核验，不能用测试密钥保护生产服务。
 - 反向代理部署未配置可信 IP 来源时，所有访客共用代理地址的按 IP 限额（例如验证码签发，可在“限流与资源保护”中调整）；完成 IP 修复后按真实访客地址分别计算。
-- 反向代理之后，官方宿主自带的登录退避把所有访客都算作代理地址，白名单管理员也不例外；扩展无法通过扩展接口改变这一点，应对方法见 [已知限制](docs/install.zh-CN.md#已知限制代理之后的宿主登录退避)。
-- 当前不保证多实例部署；会话撤销与白名单会话持续 IP 校验需要宿主支持，详见 [可能的宿主能力](docs/host-extension-api.md)。
+- 官方宿主自带的登录退避按连接地址计数。代理 IP 修复后，每个访问者只为自己的失败等待；未修复时所有访客仍共用（[说明](docs/install.zh-CN.md#代理之后的宿主登录退避)）。
+- 保存更严格的安全设置时，不符合新要求的登录会话会结束，包括其终端连接；其他修改不影响已有登录（[哪些结束，哪些保留](docs/install.zh-CN.md#修改设置后的登录会话)）。
+- 每个站点请只运行一个进程，备用进程可以等待接管（[说明](docs/install.zh-CN.md#一个站点一个进程)）。白名单会话的持续 IP 校验需要宿主支持，详见 [可能的宿主能力](docs/host-extension-api.md)。
 - 不要删除密钥或数据库来恢复登录；应先限制外部访问，从已知良好的完整备份恢复。
 
 ---
@@ -206,7 +207,7 @@ npm ci --prefix tools/lint && npm run lint
 
 ## 🗺️ 路线图
 
-统一限流与资源保护已在 v0.12.0 发布，见[限流与资源保护](docs/rate-limiting.zh-CN.md)；v0.13.0 是一次质量版本，修复了登录路径上的安全与性能问题并清理了仓库；v0.14.0 加快了验证码加载，并在安装与更新前校验发布签名，见[性能说明](docs/performance.zh-CN.md)与[发布签名](docs/install.zh-CN.md#发布签名)；v0.14.1 修复了反向代理真实 IP 识别、支持 `docker run` 容器，并明确了商业验证码的[登录域名规则](docs/providers.zh-CN.md#登录域名与多域名)；v0.14.2 重整了管理菜单，使在线更新与 Nginx 修复授权相互独立，并增加了完整的备份、恢复与卸载；v0.15.0 让每项验证码独立计时与重试，修复了控制台中的商业验证码测试，并以每个会话一次的密码验证取代每次修改时的重复输入；v0.15.1 完善了源码与 Docker 部署在面板主机上的 Nginx 一键修复；v0.16.0 让修复过程与结果在重启和重新登录之后仍然清楚可见，准确说明商业验证码的失败原因，并可在宿主机[更换不可用的登录验证码](docs/install.zh-CN.md#没有可用的登录验证码)；v0.16.1 让菜单与命令先显示域名和后端地址、按编号选择部署，修复了只更换一个平台时的失败，并可用命令[启用、停用或临时停用登录验证码](docs/install.zh-CN.md#用命令启用停用与恢复登录验证码)；v0.16.2 修正了站点以 HTTP 5xx 应答时反向代理验证的误判，无法确认的修复会回滚并核对。后续计划见[路线图](docs/roadmap.zh-CN.md)。
+统一限流与资源保护已在 v0.12.0 发布，见[限流与资源保护](docs/rate-limiting.zh-CN.md)；v0.13.0 是一次质量版本，修复了登录路径上的安全与性能问题并清理了仓库；v0.14.0 加快了验证码加载，并在安装与更新前校验发布签名，见[性能说明](docs/performance.zh-CN.md)与[发布签名](docs/install.zh-CN.md#发布签名)；v0.14.1 修复了反向代理真实 IP 识别、支持 `docker run` 容器，并明确了商业验证码的[登录域名规则](docs/providers.zh-CN.md#登录域名与多域名)；v0.14.2 重整了管理菜单，使在线更新与 Nginx 修复授权相互独立，并增加了完整的备份、恢复与卸载；v0.15.0 让每项验证码独立计时与重试，修复了控制台中的商业验证码测试，并以每个会话一次的密码验证取代每次修改时的重复输入；v0.15.1 完善了源码与 Docker 部署在面板主机上的 Nginx 一键修复；v0.16.0 让修复过程与结果在重启和重新登录之后仍然清楚可见，准确说明商业验证码的失败原因，并可在宿主机[更换不可用的登录验证码](docs/install.zh-CN.md#没有可用的登录验证码)；v0.16.1 让菜单与命令先显示域名和后端地址、按编号选择部署，修复了只更换一个平台时的失败，并可用命令[启用、停用或临时停用登录验证码](docs/install.zh-CN.md#用命令启用停用与恢复登录验证码)；v0.16.2 修正了站点以 HTTP 5xx 应答时反向代理验证的误判，无法确认的修复会回滚并核对；v0.16.3 让反向代理之后的访客各自计算登录等待，使更严格的设置对[已登录的会话](docs/install.zh-CN.md#修改设置后的登录会话)生效，并分项说明商业验证码的状态。后续计划见[路线图](docs/roadmap.zh-CN.md)。
 
 ---
 

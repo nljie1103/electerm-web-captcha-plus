@@ -6,10 +6,11 @@
 // config.js runs this check first, so such a host refuses to start instead
 // of running without CAPTCHA Plus. test/host-compat.test.js runs it against
 // every pinned host.
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { hostFiles, loginHook } from './host-compat.js'
+import { browserAuthWithUncountedErrors, hostFiles, loginHook } from './host-compat.js'
 
 const required = [
   [hostFiles.extensions, new RegExp(`export\\s+(?:async\\s+)?function\\s+${loginHook}\\b`), 'extensions.js no longer exports ' + loginHook],
@@ -37,9 +38,24 @@ export function hostProblems(dir) {
   return [...new Set(problems)]
 }
 
+// What the check at the start found out about the host this process runs in;
+// null before it, as in a program that only reads the settings.
+let uncountedErrors = null
+export const hostFacts = () => ({ uncountedErrors })
+
+function readFacts(dir) {
+  try {
+    const source = readFileSync(join(typeof dir === 'string' ? dir : fileURLToPath(dir), hostFiles.browserAuth))
+    uncountedErrors = browserAuthWithUncountedErrors.includes(createHash('sha256').update(source).digest('hex'))
+  } catch {
+    uncountedErrors = false
+  }
+}
+
 export function assertCompatibleHost(dir) {
   const problems = hostProblems(dir)
   if (problems.length) {
     throw new Error('Electerm Web CAPTCHA Plus: this Electerm Web would not enforce CAPTCHA Plus (' + problems.join('; ') + '). It does not start without it; upgrade CAPTCHA Plus or keep the previous Electerm Web. See docs/install.md, "Persistence".')
   }
+  readFacts(dir)
 }

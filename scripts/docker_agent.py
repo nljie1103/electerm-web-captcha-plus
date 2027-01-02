@@ -53,6 +53,7 @@ from manager import (  # noqa: E402
     compose_registration,
     docker_host,
     docker_install,
+    git_fetch,
     signature,
 )
 
@@ -235,18 +236,7 @@ def fetch_release(release, tag, work, state):
     repo = Path(work) / 'repo'
     with failing_as('download-failed'):
         git('init', '--quiet', str(repo), env=env)
-        git(
-            '-C',
-            str(repo),
-            'fetch',
-            '--quiet',
-            '--depth',
-            '1',
-            '--no-tags',
-            release.repo,
-            'refs/tags/' + tag + ':refs/tags/' + tag,
-            env=env,
-        )
+        git_fetch.fetch_tag(repo, release.repo, tag, env=env)
     with failing_as('release-signature'):
         commit = signature.verify_release(repo, tag, release.keys, env=env)
     with failing_as('release-integrity'):

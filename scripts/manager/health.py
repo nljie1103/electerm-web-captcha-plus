@@ -18,6 +18,7 @@ import subprocess
 import time
 
 from . import (
+    captcha_diagnosis,
     components,
     compose_registration,
     docker_host,
@@ -55,6 +56,11 @@ PROVIDERS = {
 # probe says that the vendor's service answers, nothing about a visitor.
 PROBES = {
     'HEALTHY': ('ok', '探测正常（不等于真实验证）', 'probe healthy (not a real verification)'),
+    'REACHABLE': (
+        'ok',
+        '可连接，核验功能无法确认',
+        'reachable, its verification cannot be checked',
+    ),
     'SLEEPING': ('ok', '空闲休眠', 'idle'),
     'STARTING': ('ok', '正在启动', 'starting'),
     'UNKNOWN': ('ok', '尚未探测', 'not probed yet'),
@@ -658,6 +664,12 @@ class Check:
             level = 'warn' if level == 'ok' else level
             zh.append('未经真实登录验证')
             en.append('not tested by a real sign-in')
+        found = ((self.live or {}).get('commercial') or {}).get(name)
+        advice = captcha_diagnosis.ADVICE.get((found or {}).get('advice'))
+        if advice and advice[0] != 'ok':
+            level = advice[0] if level != 'error' else level
+            zh.append(advice[1])
+            en.append(advice[2])
         self.add(s, level, f'{label[0]}：' + '，'.join(zh), f'{label[1]}: ' + ', '.join(en))
 
     # Limits --------------------------------------------------------------------
@@ -678,6 +690,19 @@ class Check:
             '限流：' + ('已启用' if data.get('enabled') else '仅强制上限'),
             'Rate limiting: ' + ('on' if data.get('enabled') else 'mandatory ceilings only'),
         )
+        if data.get('severalProcesses'):
+            self.add(s, 'error', *limits_status.SEVERAL)
+        left = (data.get('sessions') or {}).get('notEnded')
+        if left:
+            self.add(
+                s,
+                'warn',
+                f'有 {left} 个登录不符合当前安全策略但尚未能退出，正在重试；如需立即结束，请重启 Electerm Web',
+                f'{left} signed-in browser(s) do not meet the policy and could not be signed out yet; this is retried. To end them at once, restart Electerm Web',
+            )
+        delay = limits_status.HOST_DELAY.get((data.get('hostDelay') or {}).get('mode'))
+        if delay:
+            self.add(s, *delay)
         if (data.get('pressure') or {}).get('saturated'):
             self.add(
                 s,

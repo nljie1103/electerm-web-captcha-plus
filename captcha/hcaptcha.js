@@ -1,5 +1,5 @@
 import { isIP } from 'node:net'
-import { EXPIRED, MISCONFIGURED, probeError, probeHttp, probeSignal, RATE_LIMITED, UNAVAILABLE, siteverifyAnswer } from './errors.js'
+import { EXPIRED, MISCONFIGURED, noAnswer, probeError, probeHttp, probeSignal, RATE_LIMITED, UNAVAILABLE, siteverifyAnswer } from './errors.js'
 import { parseHostnames } from './hostnames.js'
 import { vendorRequest } from './vendor-http.js'
 
@@ -39,7 +39,7 @@ export function createHCaptcha(env, request = vendorRequest) {
     // hCaptcha returns a hostname too, but documents it as derived from the
     // browser and not fit for authentication; which hostnames may use the
     // site key is decided by its own domain allowlist.
-    async verify(proof, ip, _challengeId, diagnose = () => {}) {
+    async verify(proof, ip, _challengeId, diagnose = () => {}, { observe = () => {} } = {}) {
       if (!proof || typeof proof !== 'object' || Array.isArray(proof)
         || Object.keys(proof).length !== 1 || !Object.hasOwn(proof, 'token')
         || typeof proof.token !== 'string' || !proof.token || proof.token.length > 4096) return false
@@ -54,17 +54,25 @@ export function createHCaptcha(env, request = vendorRequest) {
         })
         const result = await siteverifyAnswer(response)
         if (!result) {
-          if (response.status === 429) diagnose(RATE_LIMITED)
-          else if (response.status >= 500) diagnose(UNAVAILABLE)
+          const [code, outcome] = response.status === 429 ? [RATE_LIMITED, 'rate-limited'] : response.status >= 500 ? [UNAVAILABLE, 'service-error'] : [null, 'unexpected']
+          if (code) diagnose(code)
+          observe(outcome)
           return false
         }
-        if (result?.success === true) return true
+        if (result?.success === true) {
+          observe('verified')
+          return true
+        }
         const errors = Array.isArray(result?.['error-codes']) ? result['error-codes'] : []
-        if (errors.some(e => keyErrors.includes(e))) diagnose(MISCONFIGURED)
-        else if (errors.some(e => ['expired-input-response', 'already-seen-response', 'invalid-or-already-seen-response'].includes(e))) diagnose(EXPIRED)
+        const [code, outcome] = errors.some(e => keyErrors.includes(e))
+          ? [MISCONFIGURED, 'config']
+          : errors.some(e => ['expired-input-response', 'already-seen-response', 'invalid-or-already-seen-response'].includes(e)) ? [EXPIRED, 'expired'] : [null, 'refused']
+        if (code) diagnose(code)
+        observe(outcome)
         return false
-      } catch {
+      } catch (e) {
         diagnose(UNAVAILABLE)
+        observe(noAnswer(e))
         return false
       }
     }

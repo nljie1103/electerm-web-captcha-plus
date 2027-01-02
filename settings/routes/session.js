@@ -3,9 +3,10 @@
 // only a genuine session of the administrator (protect in context.js).
 import { route } from './context.js'
 import { logFailure } from '../../failure-log.js'
+import { signedInRoute } from '../../host-compat.js'
 
 export function mountSession(app, ctx) {
-  const { access, consoleSessions, err, json, open, protect, who } = ctx
+  const { access, consoleSessions, err, headers, json, open, protect, requireSession, who } = ctx
   const audit = (event) => {
     let store
     try {
@@ -15,6 +16,7 @@ export function mountSession(app, ctx) {
       store?.close()
     }
   }
+  app.get(signedInRoute, headers, requireSession, (req, res) => res.status(204).end())
   app.get(route + '/api/session', ...protect, (req, res) => res.json(access(req)))
   app.post(route + '/api/session', ...protect, json, (req, res) => {
     const result = consoleSessions.verify(who(req), req.body.password)

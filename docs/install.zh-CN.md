@@ -7,7 +7,7 @@
 先备份现有宿主数据与密钥，确认信任 [bootstrap.sh](../bootstrap.sh)。在有交互终端且已安装 curl、Git、Python 3、Bash、tar 的服务器上执行：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.2/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.3/bootstrap.sh | bash
 ```
 
 执行后进入管理菜单。菜单先只读检测部署（唯一部署直接选中；多个部署时选择；没有检测到时手动输入路径或新建 Docker 部署），再显示系统、部署、版本、服务与扩展状态、天爱运行时、两项授权、真实访客 IP 和关联域名。打开菜单不访问 GitHub，不唤醒天爱，不重启服务，也不修改任何内容。
@@ -57,7 +57,7 @@ curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus
 显式参数执行同样的单一计划流程。没有交互终端时，备份后加 `--yes` 接受计划，例如标准 Compose 安装：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.2/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml --yes
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.3/bootstrap.sh | bash -s -- docker install --compose-file /opt/electerm/docker-compose.yml --yes
 ```
 
 ## 一份计划，一次确认
@@ -101,7 +101,7 @@ curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus
 ## 下载安装管理器
 
 ```bash
-git clone --branch v0.16.2 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
+git clone --branch v0.16.3 --depth 1 https://github.com/nljie1103/electerm-web-captcha-plus.git
 cd electerm-web-captcha-plus
 ```
 
@@ -133,7 +133,7 @@ GitHub 账户 [nljie1103](https://api.github.com/users/nljie1103/ssh_signing_key
 
 ```bash
 printf 'nljie1103 namespaces="git" ssh-ed25519 %s\n' AAAAC3NzaC1lZDI1NTE5AAAAIKaMTru/13DQskVAnExoZ6Uw7By3E/iB/4H89y1O6Jk4 > /tmp/captcha-plus-signers
-git -c gpg.ssh.allowedSignersFile=/tmp/captcha-plus-signers tag -v v0.16.2
+git -c gpg.ssh.allowedSignersFile=/tmp/captcha-plus-signers tag -v v0.16.3
 ```
 
 该命令需要 Git 2.34 与 OpenSSH 8.2 或更高版本；安装器自带的校验只需要 Python 3。
@@ -160,7 +160,7 @@ git -c gpg.ssh.allowedSignersFile=/tmp/captcha-plus-signers tag -v v0.16.2
 
 ```bash
 ./install.sh source status --host /opt/electerm-web
-./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.16.2
+./install.sh source upgrade --host /opt/electerm-web --stopped --version v0.16.3
 ./install.sh source uninstall --host /opt/electerm-web --stopped
 ```
 
@@ -210,7 +210,7 @@ CAPTCHA Plus **注册在部署自己的 Compose 文件中**，因此任何重建
 
 ```bash
 ./install.sh docker status --compose-file /opt/electerm/docker-compose.yml
-./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.16.2
+./install.sh docker upgrade --compose-file /opt/electerm/docker-compose.yml --version v0.16.3
 ./install.sh docker uninstall --compose-file /opt/electerm/docker-compose.yml
 ```
 
@@ -222,7 +222,7 @@ CAPTCHA Plus **注册在部署自己的 Compose 文件中**，因此任何重建
 
 ```bash
 ./install.sh docker install --container electerm-web
-./install.sh docker upgrade --container electerm-web --version v0.16.2
+./install.sh docker upgrade --container electerm-web --version v0.16.3
 ./install.sh docker uninstall --container electerm-web
 ```
 
@@ -241,7 +241,7 @@ CAPTCHA Plus **注册在部署自己的 Compose 文件中**，因此任何重建
 大多数 Docker 主机（包括宝塔的 Docker Compose：`/www/server/panel/data/compose/<名称>/docker-compose.yaml`）由 root 管理，官方镜像在容器内也以 root 运行。在这类主机上以 root 运行安装器，可选的宿主组件由 root **宿主代理**承担：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.2/bootstrap.sh | bash -s -- docker upgrade --compose-file /www/server/panel/data/compose/<project>/docker-compose.yaml --online-update
+curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.3/bootstrap.sh | bash -s -- docker upgrade --compose-file /www/server/panel/data/compose/<project>/docker-compose.yaml --online-update
 ```
 
 **持久化守护。** 在这类主机上，无论是否启用其他功能，宿主代理始终运行并保持 CAPTCHA Plus 注册：Compose 文件中缺少 CAPTCHA Plus 的行时（例如面板保存了自己的副本）把它们加回（同样先校验）；容器在没有 CAPTCHA Plus 挂载的情况下运行时（例如面板用另一份文件重建）按已注册的文件重建；新启动的容器内 CAPTCHA Plus 没有响应时，**停止该容器**，而不是让登录只受宿主密码保护。检查期间容器被人重启或停止时，不会当作没有响应，下次启动时重新检查。安装器运行期间它不会动容器。`docker status` 显示最近一次保护动作；卸载会先停止它，再移除注册。
@@ -272,7 +272,7 @@ bash -s -- docker revoke-web-repair --compose-file …
 bash -s -- docker revoke-repair --compose-file …
 ```
 
-（终端修复不需要也不消耗后台授权。以上命令前均需加 `curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.2/bootstrap.sh |`。）修复通过固定的 root 修复器为站点加入私有证明（Nginx 先测试再重载），把对应信任写入 `host/proxy-trust.env`（root 所有，只读挂载，由生成的 `config.js` 读取；Compose 文件中设置的值始终优先），重启容器，并要求真实 HTTPS 链路端到端证明客户端地址；任一步失败全部回滚。后台会显示适用于当前部署的准确 `docker authorize-repair` 命令。
+（终端修复不需要也不消耗后台授权。以上命令前均需加 `curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.3/bootstrap.sh |`。）修复通过固定的 root 修复器为站点加入私有证明（Nginx 先测试再重载），把对应信任写入 `host/proxy-trust.env`（root 所有，只读挂载，由生成的 `config.js` 读取；Compose 文件中设置的值始终优先），重启容器，并要求真实 HTTPS 链路端到端证明客户端地址；任一步失败全部回滚。后台会显示适用于当前部署的准确 `docker authorize-repair` 命令。
 
 **后台状态。** “访问防护”显示以下之一：*未配置*（没有可信 IP 来源，也无需配置）、*需要配置*（前面有本机代理或 Docker 网关，或白名单需要可信来源）、*已配置，当前连接未验证*（例如请求绕过了 Nginx）、*降级*（代理没有发送有效的私有证明，例如站点配置被重新生成）、*已验证*、*修复失败（已回滚）*、*修复失败，未作更改*、*修复失败，未完全撤销*。
 
@@ -373,9 +373,17 @@ chmod 600 /opt/electerm/.env
 
 标准卸载会保留安全设置，而卸载后没有程序能让[登录验证码的临时更改](#用命令启用停用与恢复登录验证码)到期恢复。因此有进行中的临时更改时，会先结束它并从设置中读回确认，然后才开始移除。无法确认时（服务无法访问、设置无法读取或写入，或期间有人更改了设置），命令报错停止，不卸载任何内容，并说明处理方法。之后的卸载步骤失败时，保持已恢复的原验证码。在网页安全控制台中做出的其他选择与期间更换的密钥会保留。完全卸载会删除这些设置，不需要此步骤。
 
-## 迁移到 v0.16.2
+## 迁移到 v0.16.3
 
 常规升级即可。设置、验证码凭据、授权、备份以及已完成的 Nginx 修复全部保留，已启用的登录验证码不变。
+
+- **保存更严格的设置会使部分用户退出登录。** 不符合新要求的会话会结束，包括其终端连接。控制台会先询问并说明数量（[哪些结束，哪些保留](#修改设置后的登录会话)）。
+- **备用验证**对 Turnstile、hCaptcha 与 reCAPTCHA 保持原有设置，不会自动包含腾讯云与极验。无法识别的响应（HTTP 200，但内容不是平台的 JSON）不再视为故障。
+- 对商业验证码平台的探测次数减少，见[验证码可用性与备用验证](#验证码可用性与备用验证)。
+- 宿主终端保存的设置会在下一次登录时生效，不必等到随后的重启。
+- 退回旧版本：仅当保存过腾讯云与极验的新开关时，v0.16.2 及更早版本会因不认识该字段而拒绝启动。请恢复升级前的自动备份（菜单 4），它会同时恢复版本与设置。
+
+从 v0.16.1 或更早版本升级时，另请注意 v0.16.2 的变化：
 
 - 以前的版本会把 HTTP 502、503、504 之外的服务器错误当作完成真实访客 IP 验证所需的拒绝，因此域名可能在未得到证明时显示为已验证，修复也可能报告成功。升级后请运行一次“检测与验证”：它会说明当前状态，并重新记录上次完整验证的时间。不需要因此重新修复。
 
@@ -439,11 +447,11 @@ chmod 600 /opt/electerm/.env
 
 1. **授权**：在宿主终端安装固定的 root 修复器，并允许控制台使用它。授权本身不修改 Nginx；结果会写明“本次未修改 Nginx 配置”，需要修复时再给出下一步。**首次安装时选择了 Nginx 组件即已完成，不需要重复执行**；当时没有选择时，可在菜单中授权，或运行：
 
-        curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.2/bootstrap.sh | bash -s -- source authorize-repair
+        curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.3/bootstrap.sh | bash -s -- source authorize-repair
 
 2. **修复**：在控制台「访问防护 → 反向代理 IP 一键修复」点击「立即修复」（每个会话只需验证一次 Electerm 密码）；或直接在宿主终端运行：
 
-        curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.2/bootstrap.sh | bash -s -- source repair-ip
+        curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.3/bootstrap.sh | bash -s -- source repair-ip
 
    两者执行同一任务、使用同一修复器。终端方式显示计划并确认一次后以您本人的 sudo 运行；主机尚无修复器时先安装它，但不授予免密规则。
 
@@ -519,7 +527,7 @@ Nginx 前面还有代理时，必须先由 Nginx 还原访客地址，否则所�
 
 与撤销网页修复授权不同，这一操作会还原代理。按指定 systemd 服务卸载，或运行
 
-    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.2/bootstrap.sh | bash -s -- source revoke-repair
+    curl -fsSL https://raw.githubusercontent.com/nljie1103/electerm-web-captcha-plus/v0.16.3/bootstrap.sh | bash -s -- source revoke-repair
 
 会先删除免密规则，再以您的 sudo 恢复 Nginx 站点，删除私有 include、修复器、计划文件和备份；若 .env 中的代理配置仍是授权时的值，一并删除。若管理员在修复之后改过同一位置，会在修改任何内容之前停止并说明冲突。
 
@@ -615,12 +623,19 @@ ALTCHA 的防自动化能力弱于商业验证码。登录后请在控制台“�
 
 扩展在后台独立检测已启用的验证码服务（默认开启，后台「人机验证码 → 可用性与备用验证」）。状态为 未知、正常、休眠、启动中、异常（观察中）、不可用、恢复中、配置错误。
 
-- 只有监测自身的探测会改变状态。用户答错、令牌被拒绝、刷新或伪造字段都不算故障；登录请求最多只能请求提前探测一次（同一服务至少间隔 10 秒）。
+- 只有监测自身的探测会改变状态。用户答错、令牌被拒绝、刷新或伪造字段都不算故障；登录请求最多只能请求提前探测一次（同一服务至少间隔 10 秒，商业平台还受其探测额度限制）。
 - 连续失败达到阈值（默认 3 次）才判定不可用；本机过载（事件循环延迟或负载过高、签发预算接近上限）时的失败视为“无法判断”，攻击者因此无法靠制造负载触发切换。
 - 内置天爱可自动恢复：在每个周期（默认 300 秒）内最多重启有限次数（默认 3 次），仍失败才判定不可用。
-- 商业验证码（Turnstile、hCaptcha、reCAPTCHA）只在开启备用验证后才探测，且最多每 5 分钟一次（探测会调用供应商的校验接口，reCAPTCHA Enterprise 可能计费）。腾讯云与极验没有可用的健康信号，从不切换。
+- **商业验证码**只在对其开启备用验证后才探测。长期平均每 5 分钟一次请求，reCAPTCHA 每 10 分钟一次（其评估可能计费，每月最多约 4500 次）。这是平均值，不是最短间隔：出现故障、正在恢复或登录失败时，最多可将其中 8 次（reCAPTCHA 为 6 次）提前。两次请求之间的最短间隔为 1 分钟。收到“请求过多”后等待 5（10）分钟，之后逐次翻倍，最长 1 小时。因此通常在 3 至 8 分钟内发现故障或恢复，reCAPTCHA 为 13 分钟内。
+- **Turnstile、hCaptcha 与 reCAPTCHA** 的探测能够说明核验功能本身是否正常。**腾讯云与极验**没有公开此类接口，因此监测只在不携带任何密钥与凭证的情况下访问其核验接口，仅能得知本服务器是否得到响应（“可连接，核验功能无法确认”）。
+- 以下情况无论由谁报告都不是故障证据：HTTP 429、无法识别的响应、密钥被拒绝、域名不符、风控判定、腾讯返回码 21、腾讯脚本自行生成的票据（`trerror_`），以及浏览器无法加载组件（例如腾讯 1002，仅重试）。每次失败的探测最多允许使用备用验证 30 分钟，与设置的检测间隔无关；到期后重新要求原验证码，直到再次确认故障。因此检测间隔超过 30 分钟时，持续的故障每次都需要重新连续失败三次才会再次切换。
+- **无法发现的情况：** 仅浏览器端加载失败，或平台服务器仍有响应但核验本身异常。此时仍要求完成原验证码，可在宿主终端运行 `electerm-captcha recover-captcha`。
 
-**备用验证默认关闭。** 管理员开启后（开启时会提示其强度较弱），某个已确认不可用的验证项会临时改由独立的字符验证码承担：
+**诊断。** 对每个正在使用的商业验证码，控制台（当前状态）与 `electerm-captcha --captcha-status` 分别显示五项事实及其时间：是否有浏览器交回组件结果、本服务器能否连接平台、核验接口是否有响应、是否有人真实通过，以及备用验证会如何处理；并给出一条建议。数据来自进程启动以来的登录与测试，监测与备用验证关闭时同样记录，且不产生额外请求。没有观察到的内容显示为“未探测”或“无法确认”。
+
+极验自身发生故障时会放行所有人，并将结果标记为 “bypass status”。自 v0.16.3 起，这类结果不再算作通过；之前的版本会接受。
+
+**备用验证默认关闭，腾讯云与极验另有单独开关。** v0.16.3 之前做出的选择不包含这两个平台：无法连接只是较弱的证据（始终要求至少连续三次失败），因此需要单独开启。管理员开启后（开启时会提示其强度较弱），某个已确认不可用的验证项会临时改由独立的字符验证码承担：
 
 - 商业验证码只在预期已获该平台授权的登录域名上才会替换。未列出或无法判断的域名，即使平台确实发生故障也没有备用验证码；域名不匹配、密钥无效或配置错误从不视为故障（见[登录域名与多域名](providers.zh-CN.md#登录域名与多域名)）。
 - 其他验证项照常保留，全部仍须通过；天爱“全部通过”模式的每个子类型各占一个验证项。
@@ -683,20 +698,61 @@ Docker 容器重建后，宿主约在一秒内完成登记；在此之前天爱�
 - **可信 IP 来源。** `direct` 只在 TCP 对端不是本机中转时才把它当作客户端：回环地址，以及容器内的容器网关（本机代理或 Docker 发布端口的所有访客都共用它）从不被当作访客，后台改为显示“本机代理对端”。`trusted-proxy` 只接受精确的对端地址；容器网关只有在同时带有私有代理令牌时才被信任。云验证码供应商收到的是已验证的客户端地址（未验证时为 TCP 对端），从不是转发头。
 - **全局暂停**（`ENABLE_LOGIN_GLOBAL_PAUSE`）：所有地址在时间窗内失败过多即暂停全部登录。只统计已完成验证码之后的失败，因为未完成验证码的请求没有任何成本。经可信 IP 来源核实、位于 IP 白名单中的地址不受全局暂停影响，但仍须输入密码，其自身的地址封禁照常生效。可信代理之外的转发头永远不会被当作白名单地址。
 
-## 已知限制：代理之后的宿主登录退避
+## 代理之后的宿主登录退避
 
-官方宿主自带登录退避（`src/app/lib/browser-auth.js`，自 2026-11-25 至少到 6.8.9（提交 006a58b）未变，包括所有固定测试的宿主）。它按 TCP 对端地址统计失败：15 分钟内失败 5 次后返回 429，先等待 1 秒，逐次翻倍，最多 60 秒。
+官方宿主自带登录退避（`src/app/lib/browser-auth.js`，自 2026-11-25 至少到 8.0.6 未变，包括所有固定测试的宿主）。它按 TCP 对端地址统计失败：15 分钟内失败 5 次后返回 429，先等待 1 秒，逐次翻倍，最多 60 秒。直接对外提供服务时，每个客户端各有独立额度；位于代理之后时，所有访问者来自同一地址，共用一个额度。
 
-- 直接对外提供服务时，每个客户端各有独立额度。
-- 位于 Nginx 之后时，所有访问者都从 127.0.0.1 到达宿主，共用同一额度。任何人的失败（包括扩展因未完成验证码而拒绝的请求）都会让所有人等待，白名单管理员也不例外；每分钟一次失败即可让退避保持在 60 秒。集成场景 `login-limiter` 用官方宿主、Nginx 与本扩展复现了这一行为。
-- 扩展无法改变这一点：宿主会统计密码之前的任何拒绝，而扩展不修改宿主代码。彻底解决需要宿主按已验证的客户端地址统计退避。
-- 自 v0.12.0 起，扩展自己的登录限流会在校验密码之前按已验证客户端以 429 拒绝洪泛请求；这些拒绝同样计入宿主退避，因此在未配置可信 IP 来源的代理之后仍会让所有人等待。在宿主之前使用 Nginx `limit_req` 可以让洪泛请求根本到不了宿主（见 [rate-limiting.zh-CN.md](rate-limiting.zh-CN.md) 的“上游防护”）。
+**完成代理 IP 修复后，每个访问者只为自己的失败等待（自 v0.16.3 起）。** 可信 IP 来源能证明访问者地址时，CAPTCHA Plus 以相同的规则为该访问者单独计数（IPv6 按网段），宿主不再把这些失败同时算到所有人头上。密码错误、验证码被拒绝、动态码错误以及中途放弃的登录都会计入。其他访问者与白名单管理员可以照常登录；失败的一方即使随后输入正确密码也仍须等待。任何人得到的尝试次数都不会超过宿主给予单个地址的次数。
 
-在此之前可以：
+无法区分访问者时，仍按宿主原有方式共用：
 
-1. 管理员从固定网络登录时，在 Nginx 中限制访问（`allow`/`deny`），或置于 VPN、访问网关之后。这是唯一完整的防护。
-2. 需要恢复时重启服务（`sudo systemctl restart electerm-web.service`），这会清除退避，并使所有人退出登录。
-3. 留意宿主日志：代理之后连续出现 `Login failed from 127.0.0.1`，说明有人在消耗共用额度。
+- 尚未修复代理 IP，或请求没有携带有效证明；浏览器自行发送的请求头永远不算证明；
+- 宿主的 `browser-auth.js` 不在 CAPTCHA Plus 已核对的范围内。所依赖的行为不属于宿主的扩展约定，因此只对核对过的文件启用（[host-extension-api.md](host-extension-api.md)）；
+- 近期失败过的访问者超过 4096 个：超出部分共用宿主的计数。
+
+`electerm-captcha limits`、`doctor` 与控制台（限流与资源保护）会说明当前属于哪种情况。另外，宿主对同一连接地址一次只处理一个登录；同一瞬间的第二个会得到 429 与 `Retry-After: 1`，登录页会自动重试。
+
+仍然共用时可以：
+
+1. 修复代理 IP（[反向代理 IP 一键修复](#反向代理-ip-一键修复)）。
+2. 管理员从固定网络登录时，在 Nginx 中限制访问（`allow`/`deny`），或置于 VPN、访问网关之后。
+3. 需要立即恢复时重启服务，这会清除退避，并使所有人退出登录。
+
+## 修改设置后的登录会话
+
+已保存的修改对之后开始的登录生效。自 v0.16.3 起，更严格的修改也对已经登录的浏览器生效：如果现在重新登录需要某项该会话从未提供过的验证，这个会话就会结束。结束即在宿主处退出登录：会话从此被拒绝，其终端连接关闭。保存前，控制台会说明将结束多少个会话，以及是否包括您自己的会话。
+
+| 修改 | 结束 | 保留 |
+|:---|:---|:---|
+| 开启邮箱验证或身份验证器 | 没有提供过该项二次验证的会话 | 提供过的会话；用动态码确认了此修改的您的会话；白名单地址 |
+| 更换身份验证器，或更换邮箱验证码的收件人 | 只提供过旧验证方式的会话 | 已用新方式确认的您的会话 |
+| “任选一种”改为“两种都要通过” | 只提供过一种的会话 | 两种都提供过的会话 |
+| 关闭白名单，或移除某个地址 | 因白名单跳过了验证、而现在除密码外还需要其他验证的会话 | 其他全部会话 |
+| “恢复上一版配置” | 按其实际效果判断 | 按其实际效果判断 |
+| 验证码、限流、封禁、SMTP 服务器、文字，任何放宽的修改，或没有变化 | 无 | 全部 |
+| 被拒绝的保存（验证码错误、版本冲突、取值无效） | 无 | 全部 |
+| 开启控制台密码 | 不结束 Electerm 会话；所有已打开的控制台需重新输入密码 | 全部终端 |
+| 重启：在 `.env` 中修改密码、升级、代理修复、在宿主终端所做的修改 | 全部，因为宿主把会话保存在内存中 | 无 |
+
+在旧设置下开始的登录步骤（验证码、等待输入的动态码）不再有效，页面会重新要求。如果宿主没有确认会话已结束，控制台会立即拒绝该会话，CAPTCHA Plus 每 15 秒重试一次，并在控制台与 `doctor` 中说明。在宿主确认之前，该浏览器仍可继续使用 Electerm Web 及其终端；重启服务一定可以结束它。
+
+每个进程最多跟踪 4096 个已登录的会话。超出部分不会因更严格的修改而结束，也不计入控制台显示的数量：它们会保留到用户退出登录、最长 12 小时或服务重启。结束会话依靠宿主自己的退出登录功能，宿主没有为此提供接口（[host-extension-api.md](host-extension-api.md)）。
+
+如果您自己的会话已结束而无法登录：恢复码可以代替身份验证器；`electerm-captcha recover-captcha` 可以替换无法通过的验证码；菜单中的“备份与恢复”可以恢复之前的设置。
+
+## 一个站点，一个进程
+
+每个站点请只运行一个 Electerm Web 进程。**不支持**两个进程同时提供服务，任何设置都不能改变这一点；同一台机器上可以有一个处于等待的备用进程（见下文）。宿主把会话、终端与登录退避保存在该进程中，CAPTCHA Plus 也把验证码挑战、回执与限流保存在其中。负载均衡之后有两个进程时，只要由另一个进程应答，已登录的浏览器就会被拒绝；会话保持（sticky）也不能解决，重启或切换后会话即丢失。不会有任何内容被接受两次，因为每个进程只认识自己签发的挑战，动态码与恢复码对两者同时失效；但限流按进程分别计数。
+
+CAPTCHA Plus 会在约一分钟内发现使用同一设置目录的另一个运行中的进程，并在控制台（限流与资源保护）、`limits` 与 `doctor` 中说明。它无法发现使用各自设置目录的进程，或运行在其他机器上的进程：在它们看来，这只是自己的站点。
+
+需要备用进程时，请在两者的环境中设置 `PLUS_SINGLE_ACTIVE=1`（两个共用 `DB_PATH` 的 systemd 服务，或两个共用数据卷的容器）。同一时间只有一个进程监听端口，另一个关闭端口等待，因此包含两个地址的普通 `upstream` 总能到达正确的一个：
+
+```nginx
+upstream electerm { server 127.0.0.1:5577 max_fails=1 fail_timeout=1s; server 127.0.0.1:5578 max_fails=1 fail_timeout=1s; }
+```
+
+正常停止后约一秒内接管，崩溃后约 16 秒内接管，并使用当时的设置；所有人需要重新登录。请使用 `Restart=always`：失去运行权的进程会退出。设置目录无法使用时，15 秒后两者都不再应答，而不会同时应答。运行权依靠文件锁，适用于同一台机器上的进程，不适用于网络文件系统。升级、代理修复或从宿主终端修改设置之前，请先停止处于等待的进程，完成后再启动：安装程序只重启一个服务，并需要得到它的应答。由宿主代理守护的 Docker 部署请勿使用：代理会把等待中的容器视为启动失败。
 
 ## 部署用户的权限
 

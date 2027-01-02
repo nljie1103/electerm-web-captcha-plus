@@ -345,7 +345,11 @@ export function createProtection({ env = {}, clock = () => performance.now(), lo
   // bounded backoff of the host's single account after failures that got
   // past the CAPTCHA; allowlisted addresses are exempt from it, never from
   // the per-client and global limits.
-  function login({ ip, allowlisted = false } = {}) {
+  // verified: the address is the visitor's own (trusted IP source). One such
+  // visitor cannot make everybody wait: it adds only a part of the failures the
+  // account needs, so that several have to fail, and its further ones count for
+  // its own delay (limits/visitor-backoff.js) and ban alone.
+  function login({ ip, allowlisted = false, verified = false } = {}) {
     const operation = 'login'
     const now = clock()
     stats.received(now, operation)
@@ -386,8 +390,10 @@ export function createProtection({ env = {}, clock = () => performance.now(), lo
           return
         }
         if (!failed || !counted || allowlisted || !policy.account.enabled) return
-        while (account.failures.length && account.failures[0] <= at - policy.account.windowMs) account.failures.shift()
-        account.failures.push(at)
+        while (account.failures.length && account.failures[0].at <= at - policy.account.windowMs) account.failures.shift()
+        const share = Math.max(1, Math.floor((policy.account.failures - 1) / 2))
+        if (verified && account.failures.filter(f => f.id === id).length >= share) return
+        account.failures.push({ at, id: verified ? id : null })
         if (account.failures.length > 200) account.failures.shift()
         const over = account.failures.length - policy.account.failures
         if (over >= 0) account.nextAt = Math.max(account.nextAt, at + Math.min(policy.account.maxDelayMs, SECOND * 2 ** Math.min(over, 20)))

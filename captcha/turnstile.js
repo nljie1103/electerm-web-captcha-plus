@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { isIP } from 'node:net'
-import { RATE_LIMITED, probeError, probeHttp, probeSignal, siteverifyAnswer } from './errors.js'
+import { RATE_LIMITED, noAnswer, probeError, probeHttp, probeSignal, siteverifyAnswer } from './errors.js'
 import { validHostnames } from './hostnames.js'
 import { vendorRequest } from './vendor-http.js'
 
@@ -42,11 +42,12 @@ export function createTurnstile(env, request = vendorRequest) {
     },
     // hostname: where the visitor is signing in. The token must have been
     // issued on exactly that hostname, and it must be one of the configured.
-    async verify(proof, peerIp, challengeId, diagnose = () => {}, { hostname, confirm } = {}) {
-      const reject = (category, reason) => {
+    async verify(proof, peerIp, challengeId, diagnose = () => {}, { hostname, confirm, observe = () => {} } = {}) {
+      const reject = (category, reason, outcome = 'refused') => {
         // Fixed categories only. Never log a token, secret, raw response or IP.
         console.warn('[Turnstile] assessment rejected:', reason)
         diagnose(category)
+        observe(outcome)
         return false
       }
       if (!proof || typeof proof !== 'object' || Array.isArray(proof)
@@ -65,21 +66,22 @@ export function createTurnstile(env, request = vendorRequest) {
           idempotent: true,
           signal: AbortSignal.timeout(8000)
         })
-        if (response.status === 429) return reject(RATE_LIMITED, 'siteverify-rate-limited')
+        if (response.status === 429) return reject(RATE_LIMITED, 'siteverify-rate-limited', 'rate-limited')
         const result = await siteverifyAnswer(response)
-        if (!result && !response.ok) return reject('turnstile-service-unavailable', 'siteverify-http')
+        if (!result && !response.ok) return reject('turnstile-service-unavailable', 'siteverify-http', response.status >= 500 ? 'service-error' : 'unexpected')
         if (result?.success !== true) {
           const errors = Array.isArray(result?.['error-codes']) ? result['error-codes'] : []
-          if (errors.includes('timeout-or-duplicate')) return reject('turnstile-expired', 'timeout-or-duplicate')
-          if (errors.includes('invalid-input-secret') || errors.includes('missing-input-secret')) return reject('turnstile-config', 'secret-config')
-          if (errors.includes('internal-error')) return reject('turnstile-service-unavailable', 'internal-error')
+          if (errors.includes('timeout-or-duplicate')) return reject('turnstile-expired', 'timeout-or-duplicate', 'expired')
+          if (errors.includes('invalid-input-secret') || errors.includes('missing-input-secret')) return reject('turnstile-config', 'secret-config', 'config')
+          if (errors.includes('internal-error')) return reject('turnstile-service-unavailable', 'internal-error', 'service-error')
           return reject('turnstile-rejected', 'siteverify-denied')
         }
-        if (!hostnames.includes(result.hostname) || (hostname !== undefined && result.hostname !== hostname)) return reject('turnstile-hostname', 'hostname-mismatch')
+        if (!hostnames.includes(result.hostname) || (hostname !== undefined && result.hostname !== hostname)) return reject('turnstile-hostname', 'hostname-mismatch', 'hostname')
         if (result.action !== action || result.cdata !== challengeId) return reject('turnstile-rejected', 'binding-mismatch')
         confirm?.(result.hostname)
+        observe('verified')
         return true
-      } catch { return reject('turnstile-service-unavailable', 'network-or-response') }
+      } catch (e) { return reject('turnstile-service-unavailable', 'network-or-response', noAnswer(e)) }
     }
   })
 }

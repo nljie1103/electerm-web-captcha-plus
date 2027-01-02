@@ -13,6 +13,9 @@ export const eventLabels = {
   'captcha-fallback-failed': ['No fallback available; sign-in refused', '无可用备用验证码，已拒绝登录'],
   'captcha-failover-enabled': ['Fallback enabled by an administrator', '管理员已开启备用验证'],
   'captcha-failover-disabled': ['Fallback disabled by an administrator', '管理员已关闭备用验证'],
+  'captcha-failover-suspended': ['Fallback paused: no recent evidence of an outage', '备用验证已暂停：缺少近期故障证据'],
+  'captcha-failover-reachability-enabled': ['Fallback extended to Tencent and GeeTest', '备用验证已包含腾讯云验证码与极验'],
+  'captcha-failover-reachability-disabled': ['Fallback no longer covers Tencent and GeeTest', '备用验证不再包含腾讯云验证码与极验'],
   // v0.15.0: the console's own door and the changes that matter most.
   'console-password-verified': ['Console password verified', '控制台密码验证成功'],
   'console-password-failure': ['Wrong console password', '控制台密码错误'],
@@ -25,6 +28,9 @@ export const eventLabels = {
   'totp-replaced': ['Authenticator replaced', '已更换身份验证器'],
   'ip-whitelist-enabled': ['IP whitelist switched on', '已开启 IP 白名单'],
   'ip-whitelist-disabled': ['IP whitelist switched off', '已关闭 IP 白名单'],
+  // v0.16.3: a stricter policy and the browsers already signed in.
+  'sessions-ended': ['Sessions that no longer met the policy were ended', '已结束不符合新策略的登录会话'],
+  'session-end-failed': ['Some sessions could not be ended yet', '部分登录会话暂未能结束'],
   'ip-whitelist-changed': ['IP whitelist changed', '已修改 IP 白名单'],
   'captcha-disabled': ['Every CAPTCHA switched off', '已关闭全部验证码'],
   'captcha-provider-removed': ['A required CAPTCHA removed', '已移除一项必需验证码'],

@@ -15,7 +15,7 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import common, deploy, lang, signature
+from . import common, deploy, git_fetch, lang, progress, signature
 
 TAG = re.compile(r'v([0-9]+)\.([0-9]+)\.([0-9]+)')
 
@@ -97,6 +97,34 @@ def verified_commit(repo, tag, keys=signature.RELEASE_KEYS):
         ) from None
 
 
+# Why, and what to do; each with a text of its own in messages.py.
+NOT_DOWNLOADED = {
+    'timeout': 'Could not download {} from GitHub: it took too long; check the network of this server and try again',
+    'network': 'Could not download {} from GitHub: the connection failed three times; check the network, DNS and proxy of this server and try again',
+    'refused': 'Could not download {} from GitHub: this release does not exist or the server was refused; check the version, the clock of this server and its proxy',
+}
+
+
+def _again(seconds):
+    progress.show(
+        '    '
+        + lang.t(
+            f'下载中断，{seconds} 秒后重试',
+            f'The download was interrupted; trying again in {seconds} s',
+        )
+    )
+
+
+def fetch(repo, tag, **options):
+    """The release into a repository, or an InstallError that says what to do."""
+    try:
+        git_fetch.fetch_tag(repo, deploy.REPO, tag, retry=_again, **options)
+    except git_fetch.FetchError as exc:
+        raise common.InstallError(
+            NOT_DOWNLOADED[exc.kind].format(tag), 'release-unreachable'
+        ) from None
+
+
 @contextmanager
 def checkout(tag, timeout=300):
     """A private, detached checkout of exactly `tag`, verified; removed afterwards."""
@@ -106,21 +134,7 @@ def checkout(tag, timeout=300):
     try:
         try:
             subprocess.run(['git', 'init', '--quiet', str(repo)], check=True, timeout=timeout)
-            subprocess.run(
-                [
-                    'git',
-                    '-C',
-                    str(repo),
-                    'fetch',
-                    '--quiet',
-                    '--depth',
-                    '1',
-                    deploy.REPO,
-                    f'refs/tags/{tag}:refs/tags/{tag}',
-                ],
-                check=True,
-                timeout=timeout,
-            )
+            fetch(repo, tag, limit=timeout)
             commit = verified_commit(repo, tag)
             subprocess.run(
                 [

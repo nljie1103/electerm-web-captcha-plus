@@ -1,5 +1,6 @@
 """Install-time web repair authorization: inference, confirmation, F20 (offline)."""
 
+import io
 import json
 import subprocess
 import sys
@@ -398,6 +399,8 @@ class ConfigureTests(unittest.TestCase):
             None,
         )
         tty = mock_open(read_data=''.join(answers))
+        # Answers from memory, as io.StringIO: nothing is waiting at a terminal.
+        tty.return_value.fileno.side_effect = io.UnsupportedOperation
         installs = []
         with patch.object(
             host_env, 'detect_host', return_value=Path('/srv/electerm-web')

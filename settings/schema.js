@@ -44,6 +44,7 @@ export const securityFields = Object.freeze({
   CAPTCHA_HEALTH_MONITOR: field('1', { group: 'availability' }),
   CAPTCHA_AUTO_RECOVERY: field('1', { group: 'availability' }),
   CAPTCHA_FAILOVER: field('0', { group: 'availability' }),
+  CAPTCHA_FAILOVER_REACHABILITY: field('0', { group: 'availability' }),
   CAPTCHA_HEALTH_INTERVAL_SECONDS: field('60', { group: 'availability', range: [15, 3600] }),
   CAPTCHA_HEALTH_TIMEOUT_SECONDS: field('10', { group: 'availability', range: [2, 60] }),
   CAPTCHA_RECOVERY_ATTEMPTS: field('3', { group: 'availability', range: [0, 10] }),

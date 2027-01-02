@@ -169,14 +169,24 @@ test('a missing configuration, an unlisted hostname and a policy change end a te
 test('GeeTest and Tencent document no credential check: reachable is all that is claimed', async (t) => {
   const asked = []
   const { start, status } = await open(t, async (url, options) => {
-    asked.push([String(url), options.method])
-    return String(url).includes('/validate') ? json({ status: 'success', result: 'success' }) : json({})
+    asked.push([String(url), options.method, String(options.body)])
+    return String(url).includes('?captcha_id=') ? json({ status: 'success', result: 'success' }) : json({ status: 'error', code: '-50002' })
   })
   const run = await start('geetest')
   await pause(20)
-  assert.deepEqual(asked, [['https://gcaptcha4.geetest.com/', 'GET']], 'no request with a made-up proof')
+  assert.deepEqual(asked, [['https://gcaptcha4.geetest.com/validate', 'POST', '']], 'the verification interface itself, with no key, ID or made-up proof')
   const [part] = (await status()).parts
   assert.deepEqual([part.connectivity, part.verification], ['passed', 'waiting'])
   assert.equal((await run.verify({ lot_number: 'lot', captcha_output: 'out', pass_token: 'pass', gen_time: '1' })).status, 200)
   assert.equal((await status()).parts[0].verification, 'passed')
+})
+
+test('a server error of the vendor is not shown as reached', async (t) => {
+  for (const [answer, expected] of [[() => json({}, 503), ['failed', 'http-503']], [() => json({}, 404), ['unknown', 'http-404']], [() => json({}), ['unknown', 'unexpected-answer']]]) {
+    const { start, status } = await open(t, async () => answer())
+    await start('geetest')
+    await pause(20)
+    const [part] = (await status()).parts
+    assert.deepEqual([part.connectivity, part.connectivityCode], expected)
+  }
 })

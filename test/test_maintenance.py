@@ -253,6 +253,36 @@ class HealthCheck(unittest.TestCase):
             self.assertEqual(found[0], level)
             self.assertIn(words, found[1])
 
+    def test_a_diagnosis_names_the_next_step(self):
+        for advice, level, words in (
+            ('network', 'error', 'this server gets no answer'),
+            ('browser', 'warn', 'shown several times but never answered'),
+            ('bypass', 'warn', 'GeeTest is in its emergency mode'),
+            ('none', 'ok', 'passed in a real sign-in'),
+        ):
+            summary = {
+                **SUMMARY,
+                'captcha': {'types': ['turnstile'], 'saved': True},
+                'login': {'at': 1, 'current': True},
+            }
+            live = {
+                'providers': {'turnstile': {'state': 'UNKNOWN'}},
+                'commercial': {'turnstile': {'advice': advice}},
+            }
+            found = self.find(self.rows(summary, live=live), 'Cloudflare Turnstile')
+            self.assertEqual(found[0], level, advice)
+            self.assertIn(words, found[1])
+
+    def test_several_processes_and_sessions_that_did_not_end_are_named(self):
+        rows = self.rows(SUMMARY, live={'severalProcesses': True, 'sessions': {'notEnded': 2}})
+        self.assertEqual(self.find(rows, 'Several Electerm Web processes')[0], 'error')
+        self.assertEqual(
+            self.find(rows, '2 signed-in browser(s) do not meet the policy')[0], 'warn'
+        )
+        for mode, level in (('per-visitor', 'ok'), ('shared-host-not-known', 'warn')):
+            rows = self.rows(SUMMARY, live={'hostDelay': {'mode': mode}})
+            self.assertEqual(self.find(rows, 'Sign-in delay')[0], level)
+
     def test_a_sleeping_tianai_is_healthy(self):
         summary = {**SUMMARY, 'captcha': {'types': ['tianai'], 'saved': True}}
         rows = self.rows(summary, live={'providers': {'tianai': {'state': 'SLEEPING'}}})

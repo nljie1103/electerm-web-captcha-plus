@@ -10,12 +10,13 @@ no value of a credential is shown.
 
 import time
 
-from . import common, limits_status, login_captcha, messages, overview
+from . import captcha_diagnosis, common, limits_status, login_captcha, messages, overview
 from .target import READ_ERRORS
 
 # captcha/health.js, for a provider that is monitored.
 MONITOR = {
     'HEALTHY': ('探测正常', 'the last probe succeeded', '32'),
+    'REACHABLE': ('可连接，核验功能无法确认', 'reached, its verification cannot be checked', '33'),
     'SLEEPING': ('休眠，登录需要时唤醒', 'sleeping until a sign-in needs it', '32'),
     'STARTING': ('启动中', 'starting', '33'),
     'RECOVERING': ('恢复中', 'recovering', '33'),
@@ -183,6 +184,11 @@ def evidence_text(ui, summary):
     )
 
 
+def stale(service):
+    age = limits_status.age(service) if service else None
+    return age is None or age > limits_status.STALE_SECONDS
+
+
 def read(target):
     """inspect of the installed release; for one before 0.16.1 what its
     read-only summary knows, with 'earlier'."""
@@ -260,6 +266,13 @@ def show(ui, target):
     for line in overview.aligned(pairs, 2):
         ui.write('  ' + line)
     ui.write('')
+    commercial = {} if stale(service) else (service.get('commercial') or {})
+    for n in (n for n in selected or () if n in commercial):
+        ui.write('  ' + login_captcha.name(n))
+        ui.write('    ' + captcha_diagnosis.facts(ui, commercial[n]))
+        ui.write('    ' + t('建议：', 'Next: ') + captcha_diagnosis.advice(ui, commercial[n]))
+    if commercial:
+        ui.write('')
     ui.write(
         '  '
         + t(

@@ -24,7 +24,7 @@ import SecondFactorSection from './console/sections/second-factor.jsx'
 import { Glyph, sections, Overview } from './console-ui.jsx'
 import { useHostJob } from './host-job.js'
 import { authorizeRepairCommand } from './repair-command.js'
-import { policyChanges, weakening } from './policy-changes.js'
+import { policyChanges, sessionFields, weakening } from './policy-changes.js'
 import { RepairNotice } from './repair-result.jsx'
 import { smtpFields } from './schema.js'
 import { totpEnrollment } from './totp-label.js'
@@ -33,7 +33,8 @@ import UpdatePanel from './update-panel.jsx'
 export default function SecuritySettings({ lang }) {
   // null until the server has said what this session may do.
   const [access, setAccess] = useState(null)
-  // null, or why the session ended: 'session', or the host task it ended for.
+  // null, or why the session ended: 'session', 'policy' for a stricter one that
+  // was saved here, or the host task it ended for.
   const [ended, setEnded] = useState(null)
   const hostTask = useRef(() => null)
   const endSession = () => setEnded(previous => previous || hostTask.current() || 'session')
@@ -438,20 +439,42 @@ export default function SecuritySettings({ lang }) {
     }
     return errors[detail?.error] || byStatus[response.status] || t('Save failed.', '保存失败。')
   }
-  // Lowering protection is confirmed once, with everything it changes.
-  const confirmWeakening = async (changed) => {
-    const list = policyChanges(data.policy, { ...data.policy, ...changed }).filter(change => weakening[change])
-    if (!list.length) return true
+  // What lowers protection, and which signed-in browsers a change would end, is
+  // confirmed once, before it is saved. The server counts the sessions.
+  const confirmSave = async (changed, { restore = false, sessions = null } = {}) => {
+    const list = restore ? [] : policyChanges(data.policy, { ...data.policy, ...changed }).filter(change => weakening[change])
+    if (!restore && sessionFields.some(key => Object.hasOwn(changed, key))) {
+      const check = await request(url + '/check', 'POST', { revision: data.revision, patch: changed })
+      // A refused check is explained by the save itself.
+      if (check.ok) sessions = (await check.json()).sessions
+    }
+    const ending = sessions?.end || 0
+    if (!list.length && !ending) return true
     return modal.confirm({
-      title: t('These changes lower the protection of your sign-in', '以下修改会降低登录防护'),
-      content: <ul className="console-confirm-list">{list.map(change => <li key={change}>{t(...weakening[change])}</li>)}</ul>,
-      okText: t('Save anyway', '仍然保存'),
+      title: list.length ? t('These changes lower the protection of your sign-in', '以下修改会降低登录防护') : t('This change ends existing sign-ins', '此修改会结束已有的登录'),
+      content: (
+        <>
+          {list.length > 0 && <ul className="console-confirm-list">{list.map(change => <li key={change}>{t(...weakening[change])}</li>)}</ul>}
+          {ending > 0 && (
+            <p data-sessions-ending={ending}>
+              {t(ending + ' signed-in browser(s) do not meet the new requirements and will be signed out; their terminals close.', '有 ' + ending + ' 个已登录的浏览器不符合新要求，保存后将退出登录，其终端连接也会关闭。')}
+              {sessions.own && ' ' + t('This browser is one of them: you will sign in again with the new requirements.', '其中包括当前浏览器：保存后需要按新要求重新登录。')}
+            </p>
+          )}
+        </>
+      ),
+      okText: list.length ? t('Save anyway', '仍然保存') : t('Save and sign out', '保存并退出这些登录'),
       cancelText: t('Cancel', '取消'),
       okButtonProps: { danger: true },
       centered: true,
       maskClosable: false
     })
   }
+  const savedText = ({ ended = 0, failed = 0 } = {}) => [
+    t('Saved and active. The next login uses the new policy.', '保存成功，配置已生效，下次登录立即使用新验证策略。'),
+    ended > 0 && t(ended + ' signed-in browser(s) that did not meet it were signed out.', '已退出 ' + ended + ' 个不符合新要求的登录。'),
+    failed > 0 && t(failed + ' signed-in browser(s) could not be signed out yet; this is being retried. To end them at once, restart Electerm Web.', '有 ' + failed + ' 个登录暂未能退出，正在重试；如需立即结束，请重启 Electerm Web。')
+  ].filter(Boolean).join(zh ? '' : ' ')
   // One request, one revision. The answer is the committed state.
   const commit = async (body, restore = false) => {
     setRecoveryCodes([])
@@ -462,8 +485,9 @@ export default function SecuritySettings({ lang }) {
     }
     const before = data.policy.ENABLE_CONSOLE_PASSWORD
     const snap = await response.json()
+    if (snap.sessions?.own) setEnded('policy')
     applySnapshot(snap)
-    setMessage({ type: 'success', text: t('Saved and active. The next login uses the new policy.', '保存成功，配置已生效，下次登录立即使用新验证策略。') })
+    setMessage({ type: snap.sessions?.failed ? 'warning' : 'success', text: savedText(snap.sessions) })
     // The server ends every console session that has not given the password
     // when this is switched on, this one included.
     if (before === '0' && snap.settings.ENABLE_CONSOLE_PASSWORD !== '0') setAccess({ passwordRequired: true, passwordVerified: false })
@@ -484,6 +508,7 @@ export default function SecuritySettings({ lang }) {
           setRestoreRequirements(requirements)
           return
         }
+        if (!await confirmSave({}, { restore: true, sessions: requirements.sessions })) return
       }
       // Keep server-side verification mandatory. When a new local QR secret is
       // present, catch obvious typing errors before submitting the configuration.
@@ -494,7 +519,7 @@ export default function SecuritySettings({ lang }) {
           return
         }
       }
-      if (!restore && !await confirmWeakening(patch)) return
+      if (restore ? restoreRequirements && !await confirmSave({}, { restore: true, sessions: restoreRequirements.sessions }) : !await confirmSave(patch)) return
       const saved = await commit(restore
         ? { totpProof: totpProof || undefined, emailEnrollmentId: emailEnrollment?.id, emailProof: emailProof || undefined }
         : {
@@ -510,7 +535,7 @@ export default function SecuritySettings({ lang }) {
   // One group of the page on its own: the rest of the draft stays a draft.
   const writeGroup = (keys, { withEmailProof = false } = {}) => run(async () => {
     const part = Object.fromEntries(keys.filter(key => Object.hasOwn(patch, key)).map(key => [key, patch[key]]))
-    if (!Object.keys(part).length || !await confirmWeakening(part)) return
+    if (!Object.keys(part).length || !await confirmSave(part)) return
     if (!await commit({ patch: part, ...(withEmailProof ? { emailEnrollmentId: emailEnrollment?.id, emailProof } : {}) })) return
     setPatch(previous => Object.fromEntries(Object.entries(previous).filter(([key]) => !Object.hasOwn(part, key))))
     // The server forgets a code sent for the previous revision.
@@ -793,7 +818,7 @@ export default function SecuritySettings({ lang }) {
                     onAccepted={hideRevealed}
                   />
                 )}
-                {activeSection === 'overview' && <><Overview data={data} t={t} navigate={navigate} /><Alert className="console-guidance" type="info" showIcon message={t('Changes apply to the next login immediately.', '保存后立即生效，下次登录采用新验证策略。')} description={t('New email and authenticator bindings require proof. Changes that lower protection are confirmed first. Keep host recovery access.', '新增邮箱及身份验证器绑定须通过验证，降低防护的修改需先确认。请保留主机恢复权限。')} /></>}
+                {activeSection === 'overview' && <><Overview data={data} t={t} navigate={navigate} /><Alert className="console-guidance" type="info" showIcon message={t('Changes apply to the next login immediately.', '保存后立即生效，下次登录采用新验证策略。')} description={t('New email and authenticator bindings require proof. Changes that lower protection, or that end existing sign-ins because they no longer meet the requirements, are confirmed first. Other changes end no session. Keep host recovery access.', '新增邮箱及身份验证器绑定须通过验证。降低防护的修改，以及会使已有登录因不符合新要求而退出的修改，保存前需先确认；其他修改不影响已有登录。请保留主机恢复权限。')} /></>}
 
                 <NetworkSection />
                 <LimitsSection />

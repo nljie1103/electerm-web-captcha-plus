@@ -20,6 +20,9 @@ export const UNAVAILABLE = 'captcha-unavailable'
 export const RATE_LIMITED = 'captcha-rate-limited'
 export const MISCONFIGURED = 'captcha-config'
 export const EXPIRED = 'captcha-expired'
+// The provider lets everybody through during an incident of its own and says
+// so: nobody was verified (GeeTest v4, reason "bypass status").
+export const BYPASSED = 'captcha-bypassed'
 
 /**
  * The answer of a siteverify API (Cloudflare, hCaptcha), or null when there is
@@ -45,7 +48,16 @@ export function probeHttp(response) {
 }
 
 export function probeError(e) {
+  // Something answered, but not the service in its documented form (a filter in
+  // the network, for example): no evidence of anything.
+  if (e instanceof SyntaxError) return { result: 'inconclusive', code: 'unexpected-answer' }
   return { result: 'unavailable', code: e?.name === 'TimeoutError' || e?.name === 'AbortError' ? 'timeout' : 'network' }
+}
+
+/** How a request without an answer ended (captcha/outcomes.js). */
+export function noAnswer(e) {
+  if (e instanceof SyntaxError) return 'unexpected'
+  return ['TimeoutError', 'AbortError'].includes(e?.name) || e?.code === 'ETIMEDOUT' ? 'timeout' : 'network'
 }
 
 export const probeSignal = signal => signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000)

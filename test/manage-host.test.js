@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { addressOf, createTurn, isWaiting, leaseMs } from '../runtime/instances.js'
 const script = fileURLToPath(new URL('../scripts/manage-host.js', import.meta.url))
 test('installer registers and unregisters only its own config, preserves unrelated host config and data', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'ext-installer-'))
@@ -127,4 +128,56 @@ test('verify asks the service at its own address, never its neighbour on the sam
   // The other way round, also without any neighbour.
   const alone = await listen(403, '127.0.0.2')
   assert.equal(await verify('HOST=127.0.0.2\nPORT=' + alone.address().port + '\n'), 0)
+})
+
+test('verify accepts a closed port only while that very process waits for its turn', async (t) => {
+  const { createServer } = await import('node:http')
+  const { spawn } = await import('node:child_process')
+  const root = mkdtempSync(join(tmpdir(), 'ext-verify-waiting-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  fixtureHost(root)
+  const dir = join(root, 'db/captcha-plus')
+  mkdirSync(dir, { recursive: true })
+  // Ports nobody listens on: bound once by the system, then closed.
+  const ports = []
+  for (let i = 0; i < 2; i++) {
+    const server = createServer(() => {})
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    ports.push(server.address().port)
+    await new Promise(resolve => server.close(resolve))
+  }
+  const active = createTurn(dir, { address: addressOf({ PORT: ports[0] }) })
+  await active.wait()
+  t.after(() => active.release())
+  let pauses = 0, turn
+  const waiting = new Promise((resolve) => {
+    turn = createTurn(dir, { address: addressOf({ PORT: ports[1] }), pause: () => {
+      if (!pauses++) resolve()
+      return new Promise(done => setTimeout(done, 50))
+    } })
+  })
+  t.mock.method(console, 'log', () => {})
+  const over = turn.wait()
+  await waiting
+  const verify = (port, one) => {
+    writeFileSync(join(root, '.env'), `PORT=${port}\nDB_PATH=db\n${one ? 'PLUS_SINGLE_ACTIVE=1\n' : ''}`)
+    return new Promise((resolve) => {
+      const child = spawn(process.execPath, [script, 'verify', root], { env: { ...process.env, MAINPID: '' } })
+      const timer = setTimeout(() => child.kill('SIGKILL'), 4000)
+      child.on('exit', (code) => {
+        clearTimeout(timer)
+        resolve(code)
+      })
+    })
+  }
+  assert.equal(await verify(ports[1], true), 0)
+  // Still looking when the time is up: the active one that does not listen, and
+  // a process that is not meant to wait.
+  assert.equal(await verify(ports[0], true), null)
+  assert.equal(await verify(ports[1], false), null)
+  assert.equal(isWaiting(dir, addressOf({ PORT: ports[1] }), Date.now() + leaseMs + 1000), false, 'one that died does not wait')
+  active.release()
+  await over
+  assert.equal(isWaiting(dir, addressOf({ PORT: ports[1] })), false)
+  turn.release()
 })

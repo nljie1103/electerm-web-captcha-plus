@@ -11,6 +11,7 @@ export function policyChanges(before, after) {
     if (on(before, key, fallback) !== on(after, key, fallback)) changes.push(name + (on(after, key, fallback) ? '-enabled' : '-disabled'))
   }
   flag('CAPTCHA_FAILOVER', 'captcha-failover')
+  flag('CAPTCHA_FAILOVER_REACHABILITY', 'captcha-failover-reachability')
   flag('ENABLE_CONSOLE_PASSWORD', 'console-password', '1')
   flag('ENABLE_EMAIL_2FA', 'email-2fa')
   flag('ENABLE_TOTP', 'totp')
@@ -21,6 +22,9 @@ export function policyChanges(before, after) {
   if (on(before, 'ENABLE_IP_WHITELIST') && on(after, 'ENABLE_IP_WHITELIST') && (before.IP_WHITELIST || '') !== (after.IP_WHITELIST || '')) changes.push('ip-whitelist-changed')
   return changes
 }
+
+/** Settings that can end signed-in sessions (login/sessions.js). */
+export const sessionFields = Object.freeze(['ENABLE_EMAIL_2FA', 'AUTH_EMAIL', 'ENABLE_TOTP', 'TOTP_SECRET', 'MFA_MODE', 'ENABLE_IP_WHITELIST', 'IP_WHITELIST'])
 
 /**
  * The changes that lower or redirect protection, with the text the console

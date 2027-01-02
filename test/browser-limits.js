@@ -170,7 +170,12 @@ limits_status.render(Ui(), json.load(sys.stdin))
   // A runtime that belongs to another user, while no CAPTCHA uses Tianai.
   await other.route('**/captcha-settings/api/health', async (route) => {
     const answer = await (await route.fetch()).json()
-    await route.fulfill({ json: { ...answer, tianai: { state: 'disabled', support: { state: 'restricted', reason: 'not-in-policy' }, lastError: { code: 'runtime-wrong-owner', at: Date.now() }, recoveries: { attempts: 1, last: { at: Date.now(), ok: false, code: 'startup-exit' } } } } })
+    const at = Date.now()
+    const commercial = {
+      geetest: { browser: { state: 'no-answer-yet', at }, server: { state: 'reached', at }, interface: { state: 'unconfirmed' }, verified: { state: 'not-seen' }, fallback: { state: 'not-included' }, advice: 'bypass', lastProblem: { outcome: 'bypass', at } },
+      turnstile: { browser: { state: 'answered', at }, server: { state: 'service-error', at }, interface: { state: 'service-error', at }, verified: { state: 'yes', at }, fallback: { state: 'active' }, advice: 'vendor', lastProblem: null }
+    }
+    await route.fulfill({ json: { ...answer, commercial, tianai: { state: 'disabled', support: { state: 'restricted', reason: 'not-in-policy' }, lastError: { code: 'runtime-wrong-owner', at: Date.now() }, recoveries: { attempts: 1, last: { at: Date.now(), ok: false, code: 'startup-exit' } } } } })
   })
   await other.goto(origin + '/captcha-settings/')
   const menu = other.getByRole('navigation')
@@ -207,4 +212,35 @@ limits_status.render(Ui(), json.load(sys.stdin))
     assert.deepEqual(await list.evaluate(el => [getComputedStyle(el).display, getComputedStyle(el).gridTemplateColumns.split(' ').length]), ['grid', columns])
   }
   await fits(other, 'tianai-zh')
+  // Five facts and one next step for each commercial CAPTCHA in use. What
+  // nobody has seen is grey: no green for an assumption.
+  const diagnosis = other.locator('[data-captcha-diagnosis]')
+  const shown = provider => diagnosis.locator('[data-provider="' + provider + '"]')
+  assert.match(await shown('geetest').textContent(), /^极验四代验证码浏览器组件已下发，尚无结果.*服务器连接平台可连接.*核验接口无法确认.*真实通过启动以来没有备用验证未包含此平台最近问题容灾放行，未核验 · .*建议极验处于容灾放行状态/)
+  assert.match(await shown('turnstile').textContent(), /核验接口返回服务错误.*真实通过有.*备用验证使用中建议平台返回服务错误/)
+  assert.deepEqual(await shown('geetest').locator('.ant-tag-green').allTextContents(), ['可连接'])
+  assert.doesNotMatch((await diagnosis.textContent()).replaceAll('electerm-captcha recover-captcha', ''), /[a-z]+-[a-z]+/, 'no internal code among the words')
+  // The switch for the two that only tell whether they can be reached: it
+  // needs the fallback itself, is asked about, and nothing is on before both.
+  await nav.getByRole('button', { name: 'CAPTCHA', exact: true }).click()
+  const fallback = page.getByRole('switch', { name: 'Fallback to character CAPTCHA', exact: true })
+  const reach = page.getByRole('switch', { name: 'Fallback for Tencent and GeeTest', exact: true })
+  assert.deepEqual([await fallback.isChecked(), await reach.isChecked(), await reach.isDisabled()], [false, false, true])
+  const agree = async (words) => {
+    const dialog = page.getByRole('dialog')
+    await dialog.getByText(words).last().waitFor()
+    await dialog.getByRole('button', { name: 'Confirm', exact: true }).click()
+    await dialog.waitFor({ state: 'hidden' })
+  }
+  await fallback.click()
+  await agree(/Enable fallback\?/)
+  await page.getByText(/Tencent and GeeTest are not included\./).waitFor()
+  await reach.click()
+  await agree(/Include Tencent and GeeTest\?/)
+  await page.getByText(/Not noticed automatically: a widget that fails only in browsers/).waitFor()
+  await page.getByRole('button', { name: 'Save settings', exact: true }).click()
+  await page.getByText('Saved and active. The next login uses the new policy.', { exact: true }).waitFor({ timeout: 15000 })
+  const policy = (await (await page.request.get(origin + '/captcha-settings/api/health')).json()).policy
+  assert.deepEqual([policy.failover, policy.failoverReachability], [true, true])
+  assert.deepEqual([await fallback.isChecked(), await reach.isChecked(), await reach.isDisabled()], [true, true, false])
 })

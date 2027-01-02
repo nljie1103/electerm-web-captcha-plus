@@ -50,6 +50,7 @@ const rules = {
   CAPTCHA_HEALTH_MONITOR: flag('Invalid flag'),
   CAPTCHA_AUTO_RECOVERY: flag('Invalid flag'),
   CAPTCHA_FAILOVER: flag('Invalid flag'),
+  CAPTCHA_FAILOVER_REACHABILITY: flag('Invalid flag'),
   SMTP_PORT: port,
   ...Object.fromEntries(hostnameFields.map(key => [key, parseHostnames])),
   TENCENT_REGION: (value) => {

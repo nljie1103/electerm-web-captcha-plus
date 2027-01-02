@@ -19,10 +19,11 @@ export default function HostnamesSection() {
   const refused = rows.filter(row => row.state === 'unauthorized')
   const undecided = rows.filter(row => !row.expected.length)
   const failoverOn = policy.CAPTCHA_FAILOVER === '1'
-  const never = ['tencent', 'geetest']
+  const limited = ['tencent', 'geetest']
+  const included = policy.CAPTCHA_FAILOVER_REACHABILITY === '1'
   // Why a visitor on the current hostname would (not) get a fallback.
-  const fallback = row => never.includes(row.id)
-    ? t('Never: this provider has no fallback', '禁止：该平台不支持备用验证')
+  const fallback = row => limited.includes(row.id) && !(failoverOn && included)
+    ? t('Turned off for this provider', '未对该平台开启')
     : row.state === 'unauthorized'
       ? t('Prohibited: this hostname is not listed', '禁止：当前域名未列出')
       : row.state === 'unknown'

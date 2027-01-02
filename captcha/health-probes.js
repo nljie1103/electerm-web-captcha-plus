@@ -2,12 +2,16 @@
 // fallback renderers when failover is authorized. Each probe is a functional
 // check where the provider allows one, never a user's challenge.
 import { createAltcha } from './altcha.js'
+import { createGeeTest, validateTencentConfig } from './cloud.js'
+import { providerFingerprint } from './configuration.js'
 import { generateCharacterCaptcha, verifyCharacterCaptcha } from './character.js'
 import { generateCharacterCaptchaJs, validatePng } from './character-js.js'
 import { createHCaptcha } from './hcaptcha.js'
+import { reachability } from './reachability.js'
 import { createRecaptcha } from './recaptcha.js'
 import { createTurnstile } from './turnstile.js'
 import { parseCaptchaTypes } from './types.js'
+import { vendorRequest } from './vendor-http.js'
 import { makeCaptcha } from '../login/legacy-captcha.js'
 
 // A renderer works if it draws a valid image whose answer verifies, and a
@@ -31,6 +35,9 @@ async function attempt(fn, code) {
   }
 }
 
+// Tencent's own adapter loads its SDK; the check needs neither that nor the keys.
+const createTencentCheck = (env, request = vendorRequest) => ({ probe: reachability('tencent', request, validateTencentConfig(env).region) })
+const factories = { turnstile: createTurnstile, hcaptcha: createHCaptcha, recaptcha: createRecaptcha, tencent: createTencentCheck, geetest: createGeeTest }
 const cache = new WeakMap()
 // Commercial adapters per settings object; a configuration error is itself
 // the probe result, never an outage.
@@ -39,7 +46,7 @@ function commercial(env, provider, request) {
   if (!byEnv) cache.set(env, byEnv = new Map())
   if (!byEnv.has(provider)) {
     try {
-      byEnv.set(provider, { turnstile: createTurnstile, hcaptcha: createHCaptcha, recaptcha: createRecaptcha }[provider](env, request))
+      byEnv.set(provider, factories[provider](env, request))
     } catch { byEnv.set(provider, null) }
   }
   const adapter = byEnv.get(provider)
@@ -68,11 +75,10 @@ export function healthProviders(env, { tianai, failover = false, renderers = { n
       list.push({ id: 'slider', probe: () => attempt(slider, 'renderer-failed') })
     } else if (type === 'altcha') {
       list.push({ id: 'altcha', probe: () => attempt(() => (altcha || createAltcha()).generate(), 'generate-failed') })
-    } else if (['turnstile', 'hcaptcha', 'recaptcha'].includes(type)) {
-      list.push({ id: type, commercial: true, probe: commercial(env, type, request) })
     } else {
-      // Tencent and GeeTest: no documented health signal; never failed over.
-      list.push({ id: type, commercial: true })
+      // An assessment of reCAPTCHA Enterprise may be billed (captcha/health.js,
+      // probeBudget). Tencent and GeeTest: reachability only.
+      list.push({ id: type, commercial: true, ...(type === 'recaptcha' && { chargeable: true }), probe: commercial(env, type, request), settings: providerFingerprint(env, type) })
     }
   }
   if (failover) {

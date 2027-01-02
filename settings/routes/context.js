@@ -46,7 +46,9 @@ export function createRouteContext(requireSession, bootstrap, runtime, options) 
   // of the Electerm session (and, for anything but reading, of the request's
   // origin), then the one identity that administers this deployment.
   const protect = [headers, requireSession, (req, res, next) => {
-    if (!sessionBinding(req)) return err(res, 401, 'session-required')
+    // A session that a stricter policy ended stays refused here, also if the
+    // host could not be told (login/sessions.js).
+    if (!sessionBinding(req) || runtime.sessionRefused?.(req)) return err(res, 401, 'session-required')
     if (req.auth?.id !== administrator) return err(res, 403, 'administrator-required')
     next()
   }]

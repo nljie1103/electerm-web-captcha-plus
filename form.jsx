@@ -48,7 +48,15 @@ export function createForm(host, early = null) {
     }, [])
     async function signIn(body) {
       try {
-        const { status, ok, data: detail, retryAfter: seconds } = await postJson(url('/api/login'), body, { timeoutMs: deadlines.login })
+        let answer
+        for (let repeats = 0; ; repeats++) {
+          answer = await postJson(url('/api/login'), body, { timeoutMs: deadlines.login })
+          // Electerm Web checks one sign-in at a time for all visitors of a
+          // proxy, and refuses the others before anything has looked at them.
+          if (answer.status !== 429 || answer.data || answer.retryAfter !== 1 || repeats === 3) break
+          await new Promise(resolve => setTimeout(resolve, 1000))
+        }
+        const { status, ok, data: detail, retryAfter: seconds } = answer
         captchaConsumed.current = false
         if (status === 202) return detail || 'loginFailed'
         if (!ok) {

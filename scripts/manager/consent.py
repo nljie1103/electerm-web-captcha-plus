@@ -13,7 +13,9 @@ Called outside a planned run (a module used on its own), approved() shows a
 plan for that one operation and asks once; without a terminal it declines.
 """
 
+import contextlib
 import os
+import termios
 
 from . import common, lang, progress
 
@@ -112,6 +114,10 @@ def prompt(word=None):
 
 
 def ask(reader, writer, text, word=None):
+    """Keys pressed before the question was there do not answer it: an Enter
+    from waiting would cancel, and nobody can have accepted an unseen plan."""
+    with contextlib.suppress(OSError, ValueError, AttributeError, termios.error):
+        termios.tcflush(reader.fileno(), termios.TCIFLUSH)
     writer.write(text + prompt(word))
     writer.flush()
     answer = reader.readline()

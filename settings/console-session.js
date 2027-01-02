@@ -11,7 +11,8 @@
 // flag to forge, copy to another browser or carry to another deployment. The
 // record cannot outlive the session: without the session no request gets
 // here, and a new sign-in gets a new, random session.
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { createHash } from 'node:crypto'
+import { passwordCheck } from '../login/password-check.js'
 
 const minute = 60_000
 // The host ends every session after twelve hours at the latest.
@@ -21,21 +22,9 @@ const maxSessions = 256
 const sessionFailures = 5
 const sessionWindow = 5 * minute
 const globalFailures = 20
-// Passwords are compared in blocks of one size, with their length in front:
-// the time says neither how long the right one is nor where a wrong one
-// differs. Nothing is derived from a password or kept beyond the one the host
-// already holds.
-const longest = 4096
-const block = 4 + 3 * longest
-function blockOf(value) {
-  const bytes = Buffer.alloc(block)
-  bytes.writeUInt32BE(Buffer.byteLength(value))
-  bytes.write(value, 4)
-  return bytes
-}
 
 export function createConsoleSessions({ password, now = Date.now } = {}) {
-  const expected = blockOf(password)
+  const right = passwordCheck(password)
   const sessions = new Map()
   let failures = []
   // The session cookie itself is not kept, only its digest.
@@ -59,7 +48,7 @@ export function createConsoleSessions({ password, now = Date.now } = {}) {
         recent.length >= globalFailures ? recent[recent.length - globalFailures].at + minute : 0
       )
       if (until > at) return { retryAfter: Math.ceil((until - at) / 1000) }
-      if (typeof supplied !== 'string' || supplied.length > longest || !timingSafeEqual(expected, blockOf(supplied))) {
+      if (!right(supplied)) {
         failures.push({ key, at })
         return { ok: false }
       }

@@ -2,13 +2,16 @@
 // and the built-in Tianai runtime. Shown on the CAPTCHA page.
 import React, { useEffect, useState } from 'react'
 import { Alert, Button, Input, Select, Space, Switch, Table, Tag } from 'antd'
+import { adviceTexts, blindSpots, factNames, factTexts, outcomeTexts } from '../../captcha-diagnosis.js'
 import { reasonRemedy, reasonText, supportNames } from '../../runtime-text.js'
+import { providers } from '../../../ui/provider-names.js'
 import { useConsole } from '../context.js'
 
-const stateColors = { HEALTHY: 'green', SLEEPING: 'blue', STARTING: 'processing', DEGRADED: 'orange', RECOVERING: 'orange', UNAVAILABLE: 'red', CONFIG_ERROR: 'red', RESTRICTED: 'red', UNKNOWN: 'default' }
+const stateColors = { HEALTHY: 'green', REACHABLE: 'blue', SLEEPING: 'blue', STARTING: 'processing', DEGRADED: 'orange', RECOVERING: 'orange', UNAVAILABLE: 'red', CONFIG_ERROR: 'red', RESTRICTED: 'red', UNKNOWN: 'default' }
 const stateNames = {
   UNKNOWN: ['Unknown', '未知'],
   HEALTHY: ['Healthy', '正常'],
+  REACHABLE: ['Reachable; verification cannot be checked', '可连接，核验功能无法确认'],
   SLEEPING: ['Sleeping', '休眠'],
   STARTING: ['Starting', '启动中'],
   DEGRADED: ['Degraded', '异常（观察中）'],
@@ -28,10 +31,7 @@ const runtimeNames = {
 }
 const supportColors = { supported: 'green', pending: 'processing', restricted: 'default', unknown: 'default' }
 const providerNames = {
-  'tianai': ['Tianai', '天爱'],
-  'turnstile': ['Cloudflare Turnstile', 'Cloudflare Turnstile'],
-  'hcaptcha': ['hCaptcha', 'hCaptcha'],
-  'recaptcha': ['reCAPTCHA', 'reCAPTCHA'],
+  ...Object.fromEntries(providers.map(([id, en, zh]) => [id, [en, zh]])),
   'renderer:native': ['Fallback renderer (native)', '备用渲染器（原生）'],
   'renderer:js': ['Fallback renderer (pure JavaScript)', '备用渲染器（纯 JavaScript）']
 }
@@ -83,6 +83,42 @@ function SupportNotice({ support, readOnly, t }) {
         </>
       )}
     />
+  )
+}
+
+// Each commercial CAPTCHA in use: what is known, and what to do. A fact that
+// nobody has observed is grey, never green.
+function Diagnosis({ commercial, t, lang }) {
+  const names = Object.keys(commercial || {})
+  if (!names.length) return null
+  return (
+    <div data-captcha-diagnosis>
+      <h4>{t('Commercial CAPTCHAs', '商业验证码诊断')}</h4>
+      <p className="plus-security-muted">{t('Counted by this process since it started, from sign-ins and tests. Being reachable does not prove the keys, and neither proves a real sign-in.', '由当前进程自启动起根据登录与测试统计。可连接不代表密钥有效，二者都不代表真实登录可以通过。')}</p>
+      {names.map((id) => {
+        const found = commercial[id]
+        const problem = found.lastProblem && outcomeTexts[found.lastProblem.outcome]
+        return (
+          <div key={id} className="plus-captcha-diagnosis" data-provider={id} data-advice={found.advice}>
+            <strong>{t(...(providerNames[id] || [id, id]))}</strong>
+            <dl className="plus-runtime-status">
+              {Object.keys(factNames).map((fact) => {
+                const [en, zh, color] = factTexts[fact][found[fact]?.state] || ['—', '—', 'default']
+                return (
+                  <React.Fragment key={fact}>
+                    <dt>{t(...factNames[fact])}</dt>
+                    <dd><Tag color={color}>{t(en, zh)}</Tag>{found[fact]?.at ? when(found[fact].at, lang) : ''}</dd>
+                  </React.Fragment>
+                )
+              })}
+              {problem && <><dt>{t('Last problem', '最近问题')}</dt><dd>{t(...problem) + ' · ' + when(found.lastProblem.at, lang)}</dd></>}
+              <dt>{t('Next step', '建议')}</dt>
+              <dd>{t(...(adviceTexts[found.advice] || adviceTexts.test))}</dd>
+            </dl>
+          </div>
+        )
+      })}
+    </div>
   )
 }
 
@@ -186,8 +222,21 @@ export default function AvailabilitySection() {
             />
             {t('Replace an unavailable CAPTCHA with a character CAPTCHA', '验证码服务不可用时临时替换为字符验证码')}
           </Space>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <Switch
+              style={{ flexShrink: 0 }}
+              aria-label={t('Fallback for Tencent and GeeTest', '备用验证包含腾讯云验证码与极验')}
+              checked={flag('CAPTCHA_FAILOVER') && flag('CAPTCHA_FAILOVER_REACHABILITY')}
+              disabled={busy || !monitor || !flag('CAPTCHA_FAILOVER')}
+              onChange={async (v) => {
+                if (v && !await confirmAction(t('Include Tencent and GeeTest? Neither offers a check of the verification itself, so this server only notices that it gets no answer from their servers, or a server error, several times in a row. Meanwhile their slot is a character CAPTCHA, which is weaker against automated attacks.', '将腾讯云验证码与极验纳入备用验证？这两个平台没有提供核验功能的检测接口，本服务器只能在连续多次得不到平台响应或收到服务错误时判定故障。故障期间对应验证项会替换为字符验证码，其抗自动化能力较弱。'), true)) return
+                update('CAPTCHA_FAILOVER_REACHABILITY', v ? '1' : '0')
+              }}
+            />
+            <span>{t('Include Tencent and GeeTest, when this server cannot reach them', '包含腾讯云验证码与极验（仅在本服务器持续无法连接时）')}</span>
+          </div>
         </Space>
-        {flag('CAPTCHA_FAILOVER') && <Alert type="warning" showIcon message={t('Fallback is weaker than the original CAPTCHA. It applies only to the unavailable slot and ends after the service passes several consecutive checks. Tencent and GeeTest are never replaced.', '备用字符验证码的强度低于原验证码。仅替换不可用的验证项，服务连续通过多次检测后自动恢复。腾讯与极验不会被替换。')} />}
+        {flag('CAPTCHA_FAILOVER') && <Alert type="warning" showIcon message={t('Fallback is weaker than the original CAPTCHA. It applies only to the unavailable slot and ends after the service passes several consecutive checks.', '备用字符验证码的强度低于原验证码。仅替换不可用的验证项，服务连续通过多次检测后自动恢复。') + (flag('CAPTCHA_FAILOVER_REACHABILITY') ? '' : t(' Tencent and GeeTest are not included.', '腾讯云验证码与极验未包含在内。'))} description={t(...blindSpots) + t(' An outage is usually noticed within 3 to 8 minutes (reCAPTCHA up to 13), and its end as well.', '通常在 3 至 8 分钟内发现故障并恢复（reCAPTCHA 最长约 13 分钟）。')} />}
         <div className="console-limit-grid">
           {advanced.map(([key, en, cn]) => (
             <label key={key}>{t(en, cn)}<Input aria-label={t(en, cn)} type="number" min={1} value={policy[key] || ''} disabled={busy || !monitor} onChange={e => update(key, e.target.value)} /></label>
@@ -214,6 +263,7 @@ export default function AvailabilitySection() {
             ]}
           />
         )}
+        {health && <Diagnosis commercial={health.commercial} t={t} lang={lang} />}
         <p className="plus-security-muted">{t('Changes take effect after saving. The status table shows the running service, not unsaved changes.', '修改在保存后生效；状态表反映正在运行的服务，不包含未保存的修改。')}</p>
       </section>
     </>

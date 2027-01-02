@@ -20,6 +20,8 @@ const messages = {
   'tencent-1006': ['腾讯验证码未能取得验证配置（1006）：可能是网络或服务暂时异常，也可能是本站的验证码设置有误。请重试；若仍出现，请联系管理员。', 'Tencent could not load this CAPTCHA\'s configuration (1006). It may be a temporary network or service problem, or a setting of this site. Retry; if it stays, contact the administrator.'],
   // The server asked and got no answer: not a wrong or rejected answer.
   'captcha-unavailable': ['验证服务暂时无法响应，请稍后重试。', 'The verification service did not respond. Try again later.'],
+  // GeeTest's own emergency mode: nobody was verified.
+  'captcha-bypassed': ['验证平台暂时处于应急状态，没有真正完成验证，请重试；若仍出现，请稍后再试或联系管理员。', 'The verification service is in its emergency mode and verified nothing. Retry; if it stays, try later or contact the administrator.'],
   'captcha-rate-limited': ['验证服务请求过于频繁，请稍后重试。', 'The verification service received too many requests. Try again later.'],
   // Settings of this site, not an outage and not a wrong answer.
   'captcha-config': ['验证码平台配置有误，请联系管理员。', 'The verification service is not configured correctly. Contact the administrator.'],

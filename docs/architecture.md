@@ -57,16 +57,30 @@ console (settings/native.js) ▶ appExtend ─▶ settings/routes.js
    keeps the password. A request refused at that point
    counts toward its address's ban but not toward the global pause, which an
    allowlisted address is not held by (docs/install.md, Login protection).
-   The host's own backoff counts every refusal per TCP peer (known
-   limitation in docs/install.md).
+   The host's own backoff counts every refusal per TCP peer. For a visitor
+   whose address is verified `login/visitor-budget.js` keeps that count
+   instead (`limits/visitor-backoff.js`, the host's numbers): it answers the
+   failure itself and lets the hook reject, which the host does not count.
+   Its contract does not say so, hence only with a `browser-auth.js` whose
+   digest `host-compat.js` lists; otherwise the host counts as it always has.
 3. `verify` runs after a correct password. With email OTP or TOTP enabled it
    starts a second step; the host issues its session only when that step
    succeeds. A whitelisted address skips CAPTCHA and MFA but not the
    password.
 4. Saving settings prepares a complete new policy first and swaps it in
    atomically; outstanding challenges, receipts and pending second steps from
-   the old policy become invalid. Existing host sessions are not revoked,
-   because the host owns them (see [host-extension-api.md](host-extension-api.md)).
+   the old policy become invalid. `login/sessions.js` remembers how each
+   session was obtained (exempt by the allowlist, or which second factors, as
+   fingerprints) and, after a committed change, signs those out at the host
+   that do not meet the new policy: `hostSignOut` in `host-compat.js` sends the
+   host's own `/api/logout` for that session over loopback and then checks that
+   the host refuses it. The session that made the change goes last, after its
+   answer. What cannot be ended is refused by the console and tried again.
+5. Settings that something else saved (the host terminal, another process) are
+   adopted before the next sign-in and within ten seconds
+   (`settings/follow-store.js`). `runtime/instances.js` notices a second live
+   process on the settings directory and, with `PLUS_SINGLE_ACTIVE=1`, lets only
+   one of them go on to listen (docs/install.md, One site, one process).
 
 ## The login page's files and requests
 
@@ -142,7 +156,7 @@ test receipt is no sign-in receipt.
 
 ## Availability and fallback
 
-`captcha/health.js` keeps one state per enabled provider (UNKNOWN, HEALTHY,
+`captcha/health.js` keeps one state per enabled provider (UNKNOWN, HEALTHY, REACHABLE,
 SLEEPING, STARTING, DEGRADED, UNAVAILABLE, RECOVERING, CONFIG_ERROR) and per
 fallback renderer (`renderer:native`, `renderer:js`).
 
@@ -150,16 +164,34 @@ fallback renderer (`renderer:native`, `renderer:js`).
   two at a time, each with a timeout); a login request may only ask for an
   earlier probe (`signal`, at least 10 s apart per provider). Wrong answers,
   rejected tokens, refreshes and request fields never reach the monitor.
-- A probe result is ok, sleeping, starting, unavailable, config,
-  rate-limited or inconclusive. Unavailable while this process is overloaded
+- A probe result is ok, reachable, sleeping, starting, unavailable, config,
+  rate-limited, restricted or inconclusive. Unavailable while this process is overloaded
   (event-loop p99 above 250 ms, load average above three times the CPUs,
   issuance near its global budget) counts as inconclusive.
 - `failures` consecutive conclusive failures, then bounded recovery (Tianai
   restarts, `attempts` per `cooldown` window), then UNAVAILABLE. An outage
   stays confirmed through RECOVERING until `successes` consecutive healthy
-  probes (hysteresis).
-- Commercial providers are probed only when failover is authorized, at most
-  every 5 minutes; Tencent and GeeTest have no health signal and stay UNKNOWN.
+  probes (hysteresis). Rate-limited and inconclusive results neither begin nor
+  end one. A commercial CAPTCHA is replaced for at most 30 minutes after the last
+  failed probe (`evidenceMs`), whatever the interval, and `failoverActive` asks
+  this for every challenge; local services keep theirs for three intervals if
+  that is longer.
+- Commercial providers are probed only when failover is authorized for them,
+  within `probeBudget`: a bucket that refills every 5 minutes (reCAPTCHA 10)
+  and holds 8 (6) requests. That is an average; the minimum between two of them
+  is one minute, whatever asks for them;
+  after HTTP 429 a wait that doubles up to an hour.
+- Tencent and GeeTest: `captcha/reachability.js` asks the documented
+  verification interface without key, ID or proof. An answer in its documented
+  form is REACHABLE, never HEALTHY; only no answer or HTTP 5xx, three times in
+  a row, is an outage, and only `CAPTCHA_FAILOVER_REACHABILITY` lets it replace
+  them.
+- A state belongs to the settings it was seen under (`providerFingerprint`):
+  other keys start from UNKNOWN, and a probe that began before is dropped.
+- `captcha/outcomes.js` counts what became of real verifications, in fixed
+  categories and without a request of its own; `captcha/diagnosis.js` makes five
+  separate facts and one advice of it for the console and, through the status
+  file, for the terminal (`scripts/manager/captcha_diagnosis.py`).
 
 `login/captcha.js` decides failover per requirement when it issues a
 challenge, from `health.failoverActive(provider)` (monitored, authorized,
@@ -397,8 +429,9 @@ cover unit and regression tests on both supported hosts, the installer with
 mocked system calls, a real Chromium with stubbed vendor SDKs, the real Java
 Tianai service, and real systemd, sudo, Nginx and Docker scenarios in
 disposable containers. One of them, `login-limiter`, records how the official
-host's own login backoff behaves behind Nginx (a known limitation, not a
-behaviour of this extension) and checks the extension's own per-client
-sign-in limit there. `test/limits.test.js` covers the engine (tests D44–D52,
+host's own login backoff behaves behind Nginx and checks that after the proxy
+repair each visitor waits for his own failures only; `workers` runs two
+processes of one site, and `mixed-deployments` a source and a Docker deployment
+on one machine, which must not affect each other. `test/limits.test.js` covers the engine (tests D44–D52,
 including 1000 simultaneous identities). See [AGENTS.md](../AGENTS.md) for the release
 gate.

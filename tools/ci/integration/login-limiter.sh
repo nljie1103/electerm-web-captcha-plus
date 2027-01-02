@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
 # F21 evidence: the official host's own login-failure backoff
 # (src/app/lib/browser-auth.js, keyed on req.socket.remoteAddress), observed
-# with real systemd, Nginx and the official host. It is not something this
-# extension can change through the extension API; the scenario records the
-# behaviour docs/install.md describes, so a host change shows up here.
+# with real systemd, Nginx and the official host, and the separate budget
+# CAPTCHA Plus keeps per verified visitor (login/visitor-budget.js). The
+# scenario records the behaviour docs/install.md describes, so a host change
+# shows up here.
 #   direct    without a proxy, clients on different addresses have separate
 #             budgets
 #   proxied   behind Nginx every client reaches the host from 127.0.0.1 and
 #             shares one budget: failures from one client hold everyone, even
 #             with the right password; one request a minute keeps the 60 s
 #             backoff armed; restarting the service clears it
-#   captcha   with CAPTCHA Plus, a login rejected at the CAPTCHA stage counts
-#             toward that budget, and an allowlisted administrator verified
-#             through the proxy is held by it like everyone else
+#   unproved  CAPTCHA Plus before the proxy repair: nobody can tell visitors
+#             apart, so they keep sharing the host's budget
+#   captcha   after the repair each visitor waits for his own failures, wrong
+#             password or refused CAPTCHA, while another visitor and the
+#             allowlisted administrator sign in; a made-up address header
+#             changes nothing
 #   limits    CAPTCHA Plus's own per-client sign-in limit (v0.12.0) answers
 #             429 with Retry-After for the real client behind the proxy,
 #             while another client is not affected
@@ -101,6 +105,15 @@ step 'CAPTCHA Plus: installed, trusted client IP, image CAPTCHA, allowlist'
 log=$(with_tty y bash "$EXT_SRC/install.sh" source install --host "$HOST_DIR" --systemd electerm-web.service --web-repair 2>&1) || { echo "$log"; fail 'install failed'; }
 expect_confirmations 1 "$log" 'install'
 wait_capability
+
+step 'CAPTCHA Plus before the repair: visitors are not proved, one budget'
+restart_host
+for _ in 1 2 3 4 5; do expect 401 127.0.0.2 proxied wrong 'attacker failure'; sleep 0.6; done
+expect 429 127.0.0.3 proxied "$password" 'another client, not told apart'
+pass 'without a verified address every client still shares one budget'
+restart_host
+
+step 'CAPTCHA Plus: trusted client IP, image CAPTCHA, allowlist'
 enqueue_repair
 result=$(wait_repair)
 [ "${result%% *}" = succeeded ] || { worker_journal; fail "repair job: $result"; }
@@ -114,16 +127,48 @@ expect 401 127.0.0.3 proxied "$password" 'right password without a CAPTCHA'
 expect 200 127.0.0.4 proxied "$password" 'allowlisted administrator'
 pass 'CAPTCHA required; the allowlisted address signs in with the password alone'
 
-step 'CAPTCHA Plus: CAPTCHA-stage rejections fill the host budget'
+step 'CAPTCHA Plus: each verified visitor waits for his own failures'
+# only_attacker_waits <what>: after five failures of 127.0.0.2.
+only_attacker_waits() {
+  local got
+  got=$(login 127.0.0.2 proxied "$password")
+  [ "${got%% *}" = 429 ] && [ "${got##* }" -ge 1 ] || fail "$1: the client that failed got $got, expected 429 and a wait"
+  expect 200 127.0.0.4 proxied "$password" "$1: allowlisted administrator"
+  expect 401 127.0.0.3 proxied "$password" "$1: another client, refused for its missing CAPTCHA only"
+}
 restart_host
 # 0.6 s apart: CAPTCHA Plus allows 2 sign-in attempts a second per client
 # (RL_IP_LOGIN_PER_SECOND), checked in the next step.
 for _ in 1 2 3 4 5; do expect 401 127.0.0.2 proxied "$password" 'right password, no CAPTCHA'; sleep 0.6; done
-expect 429 127.0.0.4 proxied "$password" 'allowlisted administrator'
-pass 'five CAPTCHA-stage rejections hold the allowlisted administrator'
+only_attacker_waits 'CAPTCHA-stage rejections'
+pass 'five CAPTCHA-stage rejections hold only the client that sent them'
+node --input-type=module -e "
+const { openSecurityStore } = await import('$EXT_DIR/settings/store.js')
+const store = openSecurityStore('$settings')
+try { store.save(store.read().revision, { CAPTCHA_TYPE: 'none' }) } finally { store.close() }"
 restart_host
-expect 200 127.0.0.4 proxied "$password" 'after a restart'
-pass 'restarting the service lets the administrator in again'
+for _ in 1 2 3 4 5; do expect 401 127.0.0.2 proxied wrong 'wrong password'; sleep 0.6; done
+got=$(login 127.0.0.2 proxied "$password")
+[ "${got%% *}" = 429 ] || fail "the client that failed got $got with the right password, expected 429"
+expect 200 127.0.0.3 proxied "$password" 'another client, right password'
+expect 200 127.0.0.4 proxied "$password" 'allowlisted administrator'
+# Three more failures, each after its wait: 8 s now, so the next question comes
+# before they are over.
+for _ in 1 2 3; do
+  while got=$(login 127.0.0.2 proxied wrong); [ "${got%% *}" = 429 ]; do sleep "${got##* }"; done
+  [ "${got%% *}" = 401 ] || fail "a wrong password after the wait got $got, expected 401"
+done
+# A visitor cannot choose whom the failures count for.
+got=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --noproxy '*' --interface 127.0.0.2 --resolve "$domain:443:127.0.0.1" \
+  -H "Origin: https://$domain" -H 'Content-Type: application/json' -H 'X-Electerm-Client-IP: 127.0.0.9' -H 'X-Forwarded-For: 127.0.0.9' \
+  --data '{"password":"wrong"}' "https://$domain/api/login")
+[ "$got" = 429 ] || fail "a made-up address header got $got, expected 429"
+pass 'wrong passwords hold only the client that sent them'
+grep -q '"mode":"per-visitor"' "$settings/limits-status.json" || fail 'the status does not name separate budgets'
+node --input-type=module -e "
+const { openSecurityStore } = await import('$EXT_DIR/settings/store.js')
+const store = openSecurityStore('$settings')
+try { store.save(store.read().revision, { CAPTCHA_TYPE: 'image' }) } finally { store.close() }"
 
 step 'CAPTCHA Plus: its own per-client sign-in limit behind the proxy'
 restart_host

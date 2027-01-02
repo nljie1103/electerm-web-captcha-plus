@@ -39,9 +39,10 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 ## 登录流程
 
 1. 登录表单向 `challenge` 请求已配置的各验证码部分。每部分在服务端生成，并绑定浏览器 Cookie 与 TCP 对端；服务端接受的部分在有效期内有效（`login/validity.js`），之后单独失效：依赖它的回执被撤回，其他部分保留，该部分重新验证后签发新回执。回执只能使用一次。
-2. `beforePassword` 先执行登录防护（临时 IP 封禁、全局暂停；IPv6 访问者与限流一样按 `RL_IPV6_PREFIX` 网段计算）与登录限流（按客户端、全局、并发及按账号退避；被拒绝时返回 429 与 `Retry-After`），再要求每个已配置部分都有有效且未使用的回执，之后宿主才校验密码。如有部分在此前过期，响应会指明是哪一项（`captcha-expired`），页面只重做该项并保留密码。在这一步被拒绝的请求计入该地址的封禁，但不计入全局暂停；白名单地址不受全局暂停影响（见 docs/install.zh-CN.md 的“登录保护”）。宿主自带的退避按 TCP 对端统计所有拒绝（见该文档的已知限制）。
+2. `beforePassword` 先执行登录防护（临时 IP 封禁、全局暂停；IPv6 访问者与限流一样按 `RL_IPV6_PREFIX` 网段计算）与登录限流（按客户端、全局、并发及按账号退避；被拒绝时返回 429 与 `Retry-After`），再要求每个已配置部分都有有效且未使用的回执，之后宿主才校验密码。如有部分在此前过期，响应会指明是哪一项（`captcha-expired`），页面只重做该项并保留密码。在这一步被拒绝的请求计入该地址的封禁，但不计入全局暂停；白名单地址不受全局暂停影响（见 docs/install.zh-CN.md 的“登录保护”）。宿主自带的退避按 TCP 对端统计所有拒绝。对地址已验证的访问者，改由 `login/visitor-budget.js` 按访问者执行该计数（`limits/visitor-backoff.js`，数值与宿主相同）：它自行应答失败并让钩子抛出异常，而宿主不统计异常。宿主的约定没有写明这一点，因此只在 `browser-auth.js` 的摘要列于 `host-compat.js` 时启用，否则仍由宿主照常统计。
 3. 密码正确后执行 `verify`。启用邮箱 OTP 或 TOTP 时开始第二步，只有第二步通过宿主才签发会话。白名单地址跳过验证码与二次验证，但不跳过密码。
-4. 保存配置时先完整准备新策略再原子替换；旧策略下未完成的挑战、回执及第二步全部失效。已有宿主会话不会被撤销，因为会话归宿主管理（见 [host-extension-api.md](host-extension-api.md)）。
+4. 保存配置时先完整准备新策略再原子替换；旧策略下未完成的挑战、回执及第二步全部失效。`login/sessions.js` 记录每个会话如何获得（由白名单豁免，或提供过哪些二次验证，仅保存指纹），并在修改提交后让不符合新策略的会话在宿主处退出登录：`host-compat.js` 的 `hostSignOut` 通过回环地址以该会话请求宿主自己的 `/api/logout`，再确认宿主已拒绝该会话。发起修改的会话在收到响应后最后处理。未能结束的会话由控制台拒绝并重试。
+5. 由其他途径保存的设置（宿主终端、另一个进程）会在下一次登录前、且在十秒内生效（`settings/follow-store.js`）。`runtime/instances.js` 发现同一设置目录上的第二个运行中进程；设置 `PLUS_SINGLE_ACTIVE=1` 时只让其中一个开始监听（docs/install.zh-CN.md 的“一个站点，一个进程”）。
 
 ## 登录页的文件与请求
 
@@ -72,12 +73,15 @@ Electerm Web CAPTCHA Plus 是官方 Electerm Web 的登录安全扩展，只使�
 
 ## 可用性与备用验证
 
-`captcha/health.js` 为每个已启用的验证码服务和每个备用渲染器（`renderer:native`、`renderer:js`）维护一个状态：UNKNOWN、HEALTHY、SLEEPING、STARTING、DEGRADED、UNAVAILABLE、RECOVERING、CONFIG_ERROR。
+`captcha/health.js` 为每个已启用的验证码服务和每个备用渲染器（`renderer:native`、`renderer:js`）维护一个状态：UNKNOWN、HEALTHY、REACHABLE、SLEEPING、STARTING、DEGRADED、UNAVAILABLE、RECOVERING、CONFIG_ERROR。
 
 - 只有监测自身的探测会改变状态。探测按定时器运行（同时最多两个，各有超时）；登录请求只能请求提前探测（`signal`，同一服务至少间隔 10 秒）。答错、被拒绝的令牌、刷新和请求字段都不会到达监测。
-- 探测结果为 ok、sleeping、starting、unavailable、config、rate-limited 或 inconclusive。本进程过载（事件循环 p99 超过 250 毫秒、负载超过 CPU 数的三倍、签发接近全局预算）时的 unavailable 记为 inconclusive。
-- 连续 `failures` 次确定的失败后先进行有限的恢复（重启天爱，每个 `cooldown` 周期最多 `attempts` 次），仍失败才进入 UNAVAILABLE。故障一经确认，在 RECOVERING 期间保持确认，直到连续 `successes` 次正常（防止反复切换）。
-- 商业验证码只在备用验证获授权时探测，最多每 5 分钟一次；腾讯与极验没有健康信号，保持 UNKNOWN。
+- 探测结果为 ok、reachable、sleeping、starting、unavailable、config、rate-limited、restricted 或 inconclusive。本进程过载（事件循环 p99 超过 250 毫秒、负载超过 CPU 数的三倍、签发接近全局预算）时的 unavailable 记为 inconclusive。
+- 连续 `failures` 次确定的失败后先进行有限的恢复（重启天爱，每个 `cooldown` 周期最多 `attempts` 次），仍失败才进入 UNAVAILABLE。故障一经确认，在 RECOVERING 期间保持确认，直到连续 `successes` 次正常（防止反复切换）。rate-limited 与 inconclusive 既不开始也不结束故障。商业验证码在最后一次失败的探测之后最多替换 30 分钟（`evidenceMs`），与检测间隔无关，每次签发时都由 `failoverActive` 判断；本机服务的判断保留三个检测间隔（若更长）。
+- 商业验证码只在对其授权备用验证时探测，并受 `probeBudget` 限制：额度每 5 分钟恢复一次（reCAPTCHA 为 10 分钟），最多累积 8（6）次。这是平均值；无论由谁请求，两次之间的最短间隔为 1 分钟；收到 HTTP 429 后等待时间逐次翻倍，最长 1 小时。
+- 腾讯云与极验：`captcha/reachability.js` 不携带密钥、ID 或凭证访问公开的核验接口。得到符合文档格式的响应记为 REACHABLE，从不记为 HEALTHY；只有连续三次无响应或 HTTP 5xx 才算故障，且只有 `CAPTCHA_FAILOVER_REACHABILITY` 才允许替换。
+- 状态属于得出它时的设置（`providerFingerprint`）：更换密钥后从 UNKNOWN 开始，更换前发出的探测结果会被丢弃。
+- `captcha/outcomes.js` 以固定类别统计真实核验的结果，自身不产生请求；`captcha/diagnosis.js` 据此给出五项独立事实与一条建议，供控制台以及（通过状态文件）终端使用（`scripts/manager/captcha_diagnosis.py`）。
 
 `login/captcha.js` 在签发挑战时按验证项决定是否切换，依据 `health.failoverActive(provider)`（已监测、已授权、已确认）；商业验证码还要求 `captcha/hostnames.js` 确认当前登录域名属于该平台的预期域名。域名不在预期列表中时完全不签发，且这两种情况都不会到达监测。被替换的验证项保留自己的键，并从第一个正常的渲染器（先原生、再纯 JavaScript）获得独立的字符挑战（答案、编号、有效期）；没有可用渲染器则拒绝签发（fail closed）。服务器记录每个键由哪种方式承担（`entry.effective`），核验只依据该记录。核验时服务无法应答返回 503 `captcha-unavailable`，从不算作答错。
 
@@ -151,4 +155,4 @@ CAPTCHA Plus 默认保持注册：宿主自身的更新、重新构建、容器�
 
 ## 测试
 
-每个版本都须通过两个阶段：开发机上的本地测试，以及 GitHub Actions 的全部必需检查（`tools/ci/required-checks.txt`）。覆盖两个支持宿主上的单元与回归测试、模拟系统调用的安装器测试、使用模拟厂商 SDK 的真实 Chromium、真实天爱 Java 服务，以及一次性容器中的真实 systemd、sudo、Nginx 与 Docker 场景。其中 `login-limiter` 记录官方宿主自带登录退避在 Nginx 之后的行为（已知限制，并非本扩展的行为），并检查本扩展在该环境下按客户端的登录限制。`test/limits.test.js` 覆盖限流引擎（测试 D44–D52，包括 1000 个同时出现的身份）。发布门禁见 [AGENTS.md](../AGENTS.md)。
+每个版本都须通过两个阶段：开发机上的本地测试，以及 GitHub Actions 的全部必需检查（`tools/ci/required-checks.txt`）。覆盖两个支持宿主上的单元与回归测试、模拟系统调用的安装器测试、使用模拟厂商 SDK 的真实 Chromium、真实天爱 Java 服务，以及一次性容器中的真实 systemd、sudo、Nginx 与 Docker 场景。其中 `login-limiter` 记录官方宿主自带登录退避在 Nginx 之后的行为，并检查代理修复后每个访问者只为自己的失败等待；`workers` 检查一个站点的两个进程，`mixed-deployments` 检查同一台机器上的源码与 Docker 部署互不影响。`test/limits.test.js` 覆盖限流引擎（测试 D44–D52，包括 1000 个同时出现的身份）。发布门禁见 [AGENTS.md](../AGENTS.md)。

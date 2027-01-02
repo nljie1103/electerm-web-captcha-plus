@@ -1,10 +1,8 @@
-import { createHash } from 'node:crypto'
-import { createWriteStream } from 'node:fs'
-import { mkdir, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { existsSync, rmSync } from 'node:fs'
+import { mkdir, mkdtemp, readdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { pipeline } from 'node:stream/promises'
-import { Readable, Transform } from 'node:stream'
 import { execFileSync } from 'node:child_process'
+import { download, DownloadError } from './download.js'
 import { say } from './say.js'
 import { bundledJava, createRuntimeVerifier, diagnoseCommand, findJava, manifestOf, manifestPath, runtimeDir, serviceIntact } from '../runtime/java.js'
 // Idempotent: a bundled runtime that runs and matches its manifest is kept as
@@ -16,6 +14,17 @@ if (!(await serviceIntact())) {
   // Part of the extension: no Java runtime puts it right (sysexits: bad data).
   say('Tianai: its service file (runtime/tianai-service.jar) or the checksum in runtime/SHA256SUMS is missing or damaged; no Java runtime was installed. Install the same release of CAPTCHA Plus again: electerm-captcha repair', '天爱：服务文件 runtime/tianai-service.jar 或 runtime/SHA256SUMS 中的校验值缺失或已损坏，未安装 Java 运行时。请重新安装当前版本的 CAPTCHA Plus：electerm-captcha repair')
   process.exit(65)
+}
+// A run that was killed while it exchanged the two: the previous runtime is
+// still in its directory. Other leftovers of such runs are removed.
+for (const entry of await readdir(runtimeDir).catch(() => [])) {
+  const left = join(runtimeDir, entry)
+  if (!/^install-[A-Za-z0-9]{6}$/.test(entry) || Date.now() - (await stat(left)).mtimeMs < 3_600_000) continue
+  if (!existsSync(join(runtimeDir, 'jre')) && existsSync(join(left, 'previous-jre'))) {
+    await rename(join(left, 'previous-jre'), join(runtimeDir, 'jre'))
+    if (!existsSync(manifestPath) && existsSync(join(left, 'previous-manifest.json'))) await rename(join(left, 'previous-manifest.json'), manifestPath)
+  }
+  await rm(left, { recursive: true, force: true })
 }
 const bundledReady = async () => diagnoseCommand(bundledJava).ok && (await createRuntimeVerifier()()).ok
 if (await bundledReady()) {
@@ -53,33 +62,80 @@ const refused = {
   ENOSPC: [74, 'Tianai: no space is left for the Java runtime (about 200 MB)', '天爱：磁盘空间不足，无法安装 Java 运行时（约需 200 MB）']
 }
 refused.EPERM = refused.EACCES
-const stop = (error) => {
+refused.EDQUOT = refused.ENOSPC
+// Why the archive is not here (sysexits: unavailable, protocol).
+const kept = ['; the previous files are unchanged', '；原有文件保持不变']
+const hosts = 'github.com, release-assets.githubusercontent.com'
+const failures = {
+  'network': [69, 'no connection to ' + hosts + '; check the network, DNS and proxy of this server, then try again', '无法连接 ' + hosts + '，请检查本服务器的网络、DNS 与代理后重试'],
+  'timeout': [69, 'the download took too long or stopped; try again when the connection to ' + hosts + ' is better', '下载超时或中断，请在到 ' + hosts + ' 的网络恢复后重试'],
+  'incomplete': [69, 'the archive arrived incomplete every time; try again later', '多次下载均不完整，请稍后重试'],
+  'http': [69, 'the download server answered HTTP ', '下载服务器返回 HTTP '],
+  'certificate': [76, 'the certificate of the download server was refused; check the clock of this server and any proxy that inspects HTTPS', '下载服务器的证书未通过校验，请检查本服务器的时间，以及是否有代理在拦截 HTTPS'],
+  'redirect': [76, 'the download server sent an address that is not accepted', '下载服务器返回了不被接受的跳转地址'],
+  'too-large': [76, 'the archive is larger than the released one', '下载的文件大于发布的安装包'],
+  'checksum': [76, 'the archive is not the released one (checksum mismatch); nothing of it was used. Check any proxy or mirror in between', '下载的文件与发布的安装包不一致（校验值不符），未使用其任何内容，请检查中间的代理或镜像']
+}
+const why = error => ({ network: ['no connection', '无法连接'], timeout: ['no data for too long', '长时间没有数据'], incomplete: ['incomplete', '下载不完整'] }[error.kind] || ['HTTP ' + error.status, 'HTTP ' + error.status])
+let temp
+const clean = () => {
+  if (temp) rmSync(temp, { recursive: true, force: true })
+}
+// Ended by the administrator, a closed terminal or the installer: nothing is
+// left behind and the previous runtime stays.
+for (const [signal, status] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
+  process.once(signal, () => {
+    clean()
+    process.exit(status)
+  })
+}
+// Whatever happens, this program ends: an unforeseen wait does not hold the
+// installer for ever.
+const longestMs = 20 * 60_000
+setTimeout(() => {
+  say('Tianai: installing Java did not finish in 20 minutes and was ended' + kept[0], '天爱：安装 Java 运行时 20 分钟内没有完成，已终止' + kept[1])
+  clean()
+  process.exit(75)
+}, longestMs).unref()
+function stop(error) {
+  clean()
+  if (error instanceof DownloadError) {
+    const [status, en, zh] = failures[error.kind]
+    const code = error.kind === 'http' ? error.status : ''
+    say('Tianai: the Java runtime could not be downloaded: ' + en + code + kept[0], '天爱：Java 运行时下载失败：' + zh + code + kept[1])
+    process.exit(status)
+  }
   if (!Object.hasOwn(refused, error?.code)) throw error
   const [status, en, zh] = refused[error.code]
   say(en, zh)
   process.exit(status)
 }
-let temp
 try {
   await mkdir(runtimeDir, { recursive: true, mode: 0o700 })
   temp = await mkdtemp(join(runtimeDir, 'install-'))
 } catch (error) { stop(error) }
 try {
   const archive = join(temp, name)
-  const response = await fetch('https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/' + name, { signal: AbortSignal.timeout(180000) })
-  if (!response.ok || !response.body) throw new Error('Java download failed: ' + response.status)
-  const digest = createHash('sha256')
-  let size = 0
-  await pipeline(Readable.fromWeb(response.body), new Transform({ transform(chunk, enc, cb) {
-    size += chunk.length
-    if (size > 100 * 1024 * 1024) return cb(new Error('Runtime archive exceeds limit'))
-    digest.update(chunk)
-    cb(null, chunk)
-  } }), createWriteStream(archive, { mode: 0o600 }))
-  if (digest.digest('hex') !== hash) throw new Error('Java runtime checksum mismatch')
+  say('Tianai: downloading the Java runtime (about 50 MB)', '天爱：正在下载 Java 运行时（约 50 MB）')
+  await download({
+    url: 'https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/' + name,
+    file: archive,
+    sha256: hash,
+    maxBytes: 100 * 1024 * 1024,
+    onRetry(error, seconds) {
+      const [en, zh] = why(error)
+      say('Tianai: download interrupted (' + en + '); trying again in ' + seconds + ' s', '天爱：下载中断（' + zh + '），' + seconds + ' 秒后重试')
+    }
+  })
   const extracted = join(temp, 'extracted')
   await mkdir(extracted)
-  execFileSync('tar', ['-xf', archive, '-C', extracted], { timeout: 120000, stdio: 'inherit' })
+  try {
+    execFileSync('tar', ['-xf', archive, '-C', extracted], { timeout: 120000, stdio: 'inherit' })
+  } catch (error) {
+    // tar says "no space left" in words only.
+    const { bavail, bsize } = await statfs(temp)
+    throw bavail * bsize < 64 * 1024 * 1024 ? Object.assign(error, { code: 'ENOSPC' }) : error
+  }
   const dirs = (await readdir(extracted, { withFileTypes: true })).filter(d => d.isDirectory())
   if (dirs.length !== 1) throw new Error('Unexpected Java archive layout')
   const manifest = await manifestOf(join(extracted, dirs[0].name))
@@ -112,6 +168,7 @@ try {
   }
   say('Tianai: verified private Java runtime installed', '天爱：已校验并安装私有 Java 运行时')
 } catch (error) {
-  if (error?.code === 'ENOSPC') await rm(temp, { recursive: true, force: true })
   stop(error)
-} finally { await rm(temp, { recursive: true, force: true }) }
+} finally {
+  await rm(temp, { recursive: true, force: true })
+}

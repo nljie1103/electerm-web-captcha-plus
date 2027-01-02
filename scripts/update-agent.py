@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -22,7 +23,7 @@ from pathlib import Path
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 from job_errors import CODES, EXIT_HEALTH_CHECK, EXIT_INSTALLER_BUSY, JobError, failing_as
-from manager import signature
+from manager import git_fetch, signature
 
 REPO = 'https://github.com/nljie1103/electerm-web-captcha-plus.git'
 RELEASE = 'https://api.github.com/repos/nljie1103/electerm-web-captcha-plus/releases/latest'
@@ -125,6 +126,20 @@ def not_repaired(result):
     return [list(item) for item in refused][:16]
 
 
+def _asked(request, attempts=3):
+    """The answer of GitHub's API; asked again for what may pass by itself."""
+    for number in range(1, attempts + 1):
+        try:
+            return urllib.request.urlopen(request, timeout=10)
+        except urllib.error.HTTPError as exc:
+            if number == attempts or exc.code < 500:
+                raise
+        except (urllib.error.URLError, OSError):
+            if number == attempts:
+                raise
+        time.sleep(2 * number)
+
+
 def latest_stable():
     request = urllib.request.Request(
         RELEASE,
@@ -133,7 +148,7 @@ def latest_stable():
             'User-Agent': 'Electerm-Web-CAPTCHA-Plus-agent',
         },
     )
-    with urllib.request.urlopen(request, timeout=10) as response:
+    with _asked(request) as response:
         if response.geturl() != RELEASE:
             raise ValueError('Unexpected release URL')
         payload = response.read(1024 * 1024 + 1)
@@ -253,22 +268,7 @@ def upgrade(tag, settings, destination, command, progress=lambda phase: None, ke
         repo = Path(work) / 'repo'
         with failing_as('download-failed'):
             subprocess.run(['git', 'init', '--quiet', str(repo)], check=True, env=env)
-            subprocess.run(
-                [
-                    'git',
-                    '-C',
-                    str(repo),
-                    'fetch',
-                    '--quiet',
-                    '--depth',
-                    '1',
-                    REPO,
-                    'refs/tags/' + tag + ':refs/tags/' + tag,
-                ],
-                check=True,
-                env=env,
-                stdin=subprocess.DEVNULL,
-            )
+            git_fetch.fetch_tag(repo, REPO, tag, env=env)
         # Before anything of the release runs: signed with the key this
         # installed release trusts, for exactly this version.
         with failing_as('release-signature'):

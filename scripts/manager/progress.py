@@ -13,11 +13,15 @@ progress is not active.
 
 import contextlib
 import datetime
+import fcntl
 import os
 import signal
+import stat
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 
 from . import lang
@@ -135,18 +139,19 @@ def stage(name, text):
         return
     end()
     show('==> ' + lang.pick(text))
-    _state.update(stage=name, since=time.monotonic(), said=0)
+    _state.update(stage=name, name=text, since=time.monotonic(), said=0)
 
 
 def end(ok=True, writer=None):
-    """The stage under way is over: how long it took. writer: the terminal
+    """The stage under way is over: which one, and how long it took. writer: the terminal
     itself, where a question follows at once. Standard output may be read and
     passed on by the menu, whose line would then come after the question."""
     if _state.pop('stage', None) is None:
         return
     took = time.monotonic() - _state['since']
-    words = ('完成，用时 ', 'done in ') if ok else ('未完成，用时 ', 'not completed, after ')
-    text = '    ' + lasting(*words, took)
+    words = ('完成，用时 ', ': done in ') if ok else ('未完成，用时 ', ': not completed, after ')
+    zh, en = (lang.pick(_state.get('name') or '', language) for language in ('zh', 'en'))
+    text = '    ' + lasting(zh + words[0], en + words[1], took)
     if writer:
         writer.write(text + '\n')
         write(text + '\n')
@@ -166,14 +171,35 @@ def tick():
         show('    ' + lasting('仍在进行，已用时 ', 'still working, ', passed))
 
 
+def drained(limit=2.0):
+    """Waits until what this run has printed was read, when standard output goes
+    through a pipe (a menu, tee): a question that is written to the terminal
+    itself would otherwise overtake it. Bounded, and no more than this can be
+    known from here: what the reader does with it is the reader's."""
+    with contextlib.suppress(OSError, ValueError):
+        sys.stdout.flush()
+        sys.stderr.flush()
+        number = sys.stdout.fileno()
+        if not stat.S_ISFIFO(os.fstat(number).st_mode):
+            return
+        end_at = time.monotonic() + limit
+        while time.monotonic() < end_at:
+            if not struct.unpack('i', fcntl.ioctl(number, termios.FIONREAD, b'\0' * 4))[0]:
+                time.sleep(0.05)
+                return
+            time.sleep(0.02)
+
+
 @contextlib.contextmanager
 def waiting(writer=None):
     """The administrator is asked something: not a stage, not counted, and
     whatever asks may write to the terminal (writer, when it is open)."""
     if not active():
+        drained()
         yield
         return
     end(writer=writer)
+    drained()
     at, quiet_before = time.monotonic(), _state['quiet']
     _state['quiet'] = False
     try:

@@ -77,10 +77,12 @@ function setup({ types = 'tianai,turnstile,recaptcha,image', failover = true, en
     clock += ms
   }
   // Run probes until each provider's state has settled for the scenario.
+  // The monitor looks every five seconds and asks a vendor again after one
+  // minute at the earliest: four rounds of a minute and a bit.
   async function settle(rounds = 4) {
-    for (let i = 0; i < rounds; i++) {
+    for (let i = 0; i < rounds * 13; i++) {
       await health.tick()
-      advance(16_000)
+      advance(5_000)
     }
   }
   return { env, mfa, health, results, settle, advance, audits, signals }
@@ -200,23 +202,30 @@ test('failover off, unknown, sleeping, starting, degraded, rate limited or misco
   results.tianai = { result: 'ok' }
 })
 
-test('commercial providers are not probed or failed over unless failover is authorized; Tencent never', async () => {
+test('commercial providers are not probed or failed over unless failover is authorized; Tencent and GeeTest by a choice of their own', async () => {
   const off = setup({ types: 'turnstile,recaptcha', failover: false, probes: { turnstile: { result: 'unavailable' } } })
   await off.settle()
   assert.equal(off.health.snapshot().turnstile.code, 'not-probed')
   assert.equal(off.health.failoverActive('turnstile'), false)
   let clock = 0
   const env = { CAPTCHA_TYPE: 'tencent,geetest', CAPTCHA_FAILOVER: '1' }
-  const health = createHealthMonitor({ providers: () => healthProviders(env, { failover: true }), policy: () => healthPolicy(env), now: () => clock })
+  let asked = 0
+  const request = async () => {
+    asked++
+    throw new Error('offline')
+  }
+  const health = createHealthMonitor({ providers: () => healthProviders(env, { failover: true, request }), policy: () => healthPolicy(env), now: () => clock })
   for (let i = 0; i < 5; i++) {
     await health.tick()
     clock += 60_000
   }
   for (const id of ['tencent', 'geetest']) {
     assert.equal(health.state(id), 'UNKNOWN')
-    assert.equal(health.snapshot()[id].code, 'no-health-signal')
+    assert.equal(health.snapshot()[id].code, 'not-probed')
     assert.equal(health.failoverActive(id), false)
   }
+  // An installation that had chosen the fallback before asks them nothing.
+  assert.equal(asked, 0)
 })
 
 test('verification failures, refreshes and forged fields never affect health or the provider served', async () => {
@@ -391,6 +400,27 @@ test('bounded recovery before an outage is confirmed; attempts reset after the c
   // A monitor that is turned off reports nothing as confirmed.
   env.CAPTCHA_HEALTH_MONITOR = '0'
   await health.tick()
+  assert.equal(health.failoverActive('tianai'), false)
+})
+
+test('the services of this machine keep their evidence for three intervals', async () => {
+  const { health, results, advance } = setup({ types: 'tianai,image', env: { CAPTCHA_HEALTH_INTERVAL_SECONDS: '3600' } })
+  results.tianai = { result: 'unavailable', code: 'exited' }
+  const hour = 3_600_000
+  while (!health.failoverActive('tianai')) {
+    await health.tick()
+    advance(5000)
+  }
+  const last = health.snapshot().tianai.lastFailure
+  results.tianai = { result: 'inconclusive' }
+  let passed = 5000
+  for (; passed < 3 * hour - 5000; passed += 5000) {
+    await health.tick()
+    assert.equal(health.failoverActive('tianai'), true)
+    advance(5000)
+  }
+  assert.equal(health.snapshot().tianai.lastFailure, last)
+  advance(15_000)
   assert.equal(health.failoverActive('tianai'), false)
 })
 

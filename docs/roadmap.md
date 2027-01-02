@@ -22,8 +22,12 @@ Open since v0.11.0; neither is implemented:
 
 This extension cannot solve these without a change of the host:
 
-- The host's own login backoff counts by the address of the connection, so behind a proxy it is
-  shared by everybody ([details](install.md#known-limitation-the-hosts-login-backoff-behind-a-proxy)).
+- A stable way to tell the host whose sign-in failed. Since v0.16.3 visitors of a repaired proxy no
+  longer share the host's login backoff, but that rests on behaviour of the host that its contract
+  does not promise and is used only with checked versions
+  ([details](install.md#the-hosts-login-backoff-behind-a-proxy), [interface](host-extension-api.md)).
+- Sessions that several processes can share. Until then a site has one process at a time
+  ([details](install.md#one-site-one-process)).
 - The host does not end when it is asked to stop. While the extension is loaded it ends the host,
   for which it has to read the host's internal list of components; alone, the host still needs
   systemd's full stop timeout.

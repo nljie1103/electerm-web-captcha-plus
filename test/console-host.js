@@ -15,6 +15,8 @@ import { functionalLimits } from './limits-env.js'
 
 const requireHost = createRequire(join(host, 'package.json'))
 const express = requireHost('express')
+const expressWs = requireHost('express-ws')
+const WebSocket = requireHost('ws')
 const { createBrowserAuth } = await import(pathToFileURL(join(host, 'src/app/lib/browser-auth.js')))
 export const origin = 'https://fixture.example'
 export const password = 'fixture-only-settings-password'
@@ -33,6 +35,11 @@ export async function fixture(t, dir, options = {}, overrides = {}) {
   app.post('/api/login', auth.login)
   app.post('/api/logout', auth.logout)
   if (auth.challenge)app.post('/api/login/challenge', auth.challenge)
+  const server = createServer(app)
+  // Terminals, as the host's ws.js has them: this one only answers.
+  const { getWss } = expressWs(app, server, { wsOptions: { verifyClient: auth.verifyClient, perMessageDeflate: false } })
+  getWss().prependListener('connection', auth.trackSocket)
+  app.ws('/terminals/:pid', ws => ws.on('message', data => ws.send('> ' + data)))
   const beforeAuth = process.env.ENABLE_AUTH, beforePassword = process.env.SERVER_PASS
   process.env.ENABLE_AUTH = env.ENABLE_AUTH
   process.env.SERVER_PASS = env.SERVER_PASS
@@ -44,9 +51,12 @@ export async function fixture(t, dir, options = {}, overrides = {}) {
     if (beforePassword === undefined) delete process.env.SERVER_PASS; else
       process.env.SERVER_PASS = beforePassword
   }
-  const server = createServer(app).listen(0, '127.0.0.1')
+  server.listen(0, '127.0.0.1')
   await once(server, 'listening')
-  t.after(() => server.close())
+  t.after(() => {
+    for (const ws of getWss().clients) ws.terminate()
+    server.close()
+  })
   let cookie = ''
   const base = 'http://127.0.0.1:' + server.address().port
   async function req(path, body, headers = {}) {
@@ -63,11 +73,27 @@ export async function fixture(t, dir, options = {}, overrides = {}) {
     assert.equal((await req('/captcha-settings/api/session', { password })).status, 200)
   }
   // Another browser on the same host: the same requests, its own cookie.
-  const browser = () => {
+  const browser = (always = {}) => {
     let own = ''
-    const send = (path, body, headers = {}) => req(path, body, { cookie: own, ...headers })
+    const send = (path, body, headers = {}) => req(path, body, { cookie: own, ...always, ...headers })
     return {
       req: send,
+      // A terminal of this browser: { type(text), closed() }.
+      terminal: async () => {
+        const ws = new WebSocket(base.replace('http', 'ws') + '/terminals/1', { headers: { origin, cookie: own, ...always } })
+        let code = null
+        ws.on('close', c => code = c)
+        await once(ws, 'open')
+        return {
+          closed: () => code,
+          ends: () => code === null ? once(ws, 'close').then(([c]) => c) : code,
+          type: async (text) => {
+            const answer = once(ws, 'message')
+            ws.send(text)
+            return String((await answer)[0])
+          }
+        }
+      },
       cookie: () => own,
       login: async (body = { password }) => {
         const response = await send('/api/login', body)
